@@ -138,3 +138,43 @@ def test_openai_compat_contains_zero_copilot_symbols():
     assert "copilot" not in source.lower()
 
 
+def test_context_window_contains_zero_copilot_symbols():
+    """
+    Verify that context_window.py contains zero hardcoded copilot limits or branches.
+    """
+    import inspect
+    from aja.orchestration import context_window
+    source = inspect.getsource(context_window)
+    assert '"copilot"' not in source.lower()
+    assert "is_copilot" not in source
+
+
+def test_core_ast_zero_copilot_leakage():
+    """
+    AST-level guard asserting that pure core provider modules have zero
+    copilot string constants or identifier leaks.
+    """
+    import ast
+    from pathlib import Path
+
+    project_root = Path(__file__).resolve().parents[3]
+    core_files = [
+        project_root / "libs/aja-core/aja/orchestration/providers/openai_compat.py",
+        project_root / "libs/aja-core/aja/orchestration/context_window.py",
+    ]
+    for p in core_files:
+        assert p.exists(), f"File {p} does not exist"
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert "copilot" not in node.value.lower(), (
+                    f"AST leak detected: string literal '{node.value}' found in {p.name}"
+                )
+            elif isinstance(node, ast.Name):
+                assert "copilot" not in node.id.lower(), (
+                    f"AST leak detected: identifier '{node.id}' found in {p.name}"
+                )
+
+
+
+
