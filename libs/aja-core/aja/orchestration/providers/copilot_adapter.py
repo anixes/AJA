@@ -30,6 +30,8 @@ class CopilotAdapter(OpenAICompatAdapter):
     and protocol translation between Chat Completions and Responses endpoints.
     """
 
+    BASE_URL = "https://api.githubcopilot.com"
+
     def __init__(
         self,
         provider: str = "copilot",
@@ -38,10 +40,60 @@ class CopilotAdapter(OpenAICompatAdapter):
         session_getter: Any = None,
         **kwargs,
     ):
+        base_url = (base_url or self.BASE_URL).rstrip("/")
         super().__init__(provider="copilot", api_key=api_key, base_url=base_url, **kwargs)
         self._refresh_lock = asyncio.Lock()
         self._session_getter = session_getter
         self._session: Optional[aiohttp.ClientSession] = None
+
+    def _resolve_api_key(self, api_key: str) -> str:
+        if api_key and api_key != "no-key-required":
+            raw_token = api_key
+        else:
+            raw_token = os.getenv("COPILOT_GITHUB_TOKEN") or ""
+        return self._resolve_copilot_key(raw_token)
+
+    def _resolve_copilot_key(self, raw_key: str) -> str:
+        """Resolve COPILOT_GITHUB_TOKEN / keyring into an exchange API token."""
+        try:
+            from aja.copilot_auth import (
+                copilot_request_headers,
+                get_copilot_api_token,
+                resolve_copilot_token,
+            )
+
+            raw_token = raw_key if raw_key and raw_key != "no-key-required" else ""
+            if not raw_token:
+                raw_token, _ = resolve_copilot_token()
+            if raw_token:
+                exchanged = get_copilot_api_token(raw_token)
+                self.extra_headers = {
+                    **copilot_request_headers(is_agent_turn=True),
+                    **getattr(self, "extra_headers", {}),
+                }
+                return exchanged or raw_token
+        except Exception as exc:
+            logger.debug("Copilot auth resolution failed: %s", redact_secrets(str(exc)))
+        return raw_key or "no-key-required"
+
+    def _refresh_copilot_auth(self) -> bool:
+        """Invalidate cached copilot credentials and rebuild the client."""
+        try:
+            from aja.copilot_auth import (
+                get_copilot_api_token,
+                invalidate_copilot_cache,
+                resolve_copilot_token,
+            )
+
+            invalidate_copilot_cache()
+            raw_token, _ = resolve_copilot_token()
+            if raw_token:
+                self.api_key = get_copilot_api_token(raw_token) or raw_token
+            self._client = None
+            return True
+        except Exception as exc:
+            logger.debug("Copilot token refresh failed: %s", redact_secrets(str(exc)))
+            return False
 
     def _normalize_copilot_model(self, model: Optional[str]) -> str:
         """Map user-facing aliases to canonical models supported by GitHub Copilot."""

@@ -125,3 +125,16 @@ def test_gateway_caches_adapters():
     assert hasattr(gw, "_adapters")
     assert isinstance(gw._adapters, dict)
 
+
+def test_openai_compat_contains_zero_copilot_symbols():
+    """
+    Verify that OpenAICompatAdapter contains zero copilot symbols or branches.
+    """
+    import inspect
+    from aja.orchestration.providers import openai_compat
+    source = inspect.getsource(openai_compat)
+    assert "_resolve_copilot_key" not in source
+    assert "_refresh_copilot_auth" not in source
+    assert "copilot" not in source.lower()
+
+

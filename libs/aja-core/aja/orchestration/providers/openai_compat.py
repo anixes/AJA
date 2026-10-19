@@ -2,7 +2,7 @@
 OpenAI-compatible provider adapter.
 
 Implements ProviderAdapter against any Chat Completions endpoint
-(OpenAI, OpenRouter, Groq, Together, NVIDIA, llama.cpp, Ollama, Copilot).
+(OpenAI, OpenRouter, Groq, Together, NVIDIA, llama.cpp, Ollama).
 Extracted from the legacy gateway monolith so providers live behind the
 adapter protocol instead of provider-specific branches.
 """
@@ -35,7 +35,6 @@ PROVIDER_BASE_URLS: Dict[str, str] = {
     "openai": "https://api.openai.com/v1",
     "llama_cpp": os.getenv("LLAMA_CPP_URL", "http://localhost:8080/v1"),
     "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434/v1"),
-    "copilot": "https://api.githubcopilot.com",
     "gate": "https://gateway.constellationgate.ai/v1",
     "constellation": "https://gateway.constellationgate.ai/v1",
 }
@@ -46,7 +45,6 @@ _PROVIDER_ENV_KEYS: Dict[str, tuple] = {
     "groq": ("GROQ_API_KEY",),
     "nvidia": ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"),
     "together": ("TOGETHER_API_KEY",),
-    "copilot": ("COPILOT_GITHUB_TOKEN",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_KEY"),
     "gate": ("GATE_API_KEY", "GATEWAY_KEY", "CONSTELLATION_API_KEY"),
     "constellation": ("CONSTELLATION_API_KEY", "GATEWAY_KEY", "GATE_API_KEY"),
@@ -104,54 +102,7 @@ class OpenAICompatAdapter:
                 (os.getenv(name) for name in env_names if os.getenv(name)), ""
             )
 
-        if self.provider == "copilot":
-            return self._resolve_copilot_key(raw_key)
-
         return raw_key or "no-key-required"
-
-    def _resolve_copilot_key(self, raw_key: str) -> str:
-        """Resolve COPILOT_GITHUB_TOKEN / keyring into an exchange API token."""
-        try:
-            from aja.copilot_auth import (
-                copilot_request_headers,
-                get_copilot_api_token,
-                resolve_copilot_token,
-            )
-
-            raw_token = raw_key if raw_key and raw_key != "no-key-required" else ""
-            if not raw_token:
-                raw_token, _ = resolve_copilot_token()
-            if raw_token:
-                exchanged = get_copilot_api_token(raw_token)
-                self.extra_headers = {
-                    **copilot_request_headers(is_agent_turn=True),
-                    **getattr(self, "extra_headers", {}),
-                }
-                return exchanged or raw_token
-        except Exception as exc:  # best-effort: headless / unconfigured hosts
-            logger.debug("Copilot auth resolution failed: %s", redact_secrets(str(exc)))
-        return raw_key or "no-key-required"
-
-    def _refresh_copilot_auth(self) -> bool:
-        """Invalidate cached copilot credentials and rebuild the client."""
-        if self.provider != "copilot":
-            return False
-        try:
-            from aja.copilot_auth import (
-                get_copilot_api_token,
-                invalidate_copilot_cache,
-                resolve_copilot_token,
-            )
-
-            invalidate_copilot_cache()
-            raw_token, _ = resolve_copilot_token()
-            if raw_token:
-                self.api_key = get_copilot_api_token(raw_token) or raw_token
-            self._client = None  # fresh client picks up the new token
-            return True
-        except Exception as exc:  # best-effort
-            logger.debug("Copilot token refresh failed: %s", redact_secrets(str(exc)))
-            return False
 
     # ---------------------------------------------------------------- client
 
@@ -233,7 +184,7 @@ class OpenAICompatAdapter:
         while attempt < attempts:
             try:
                 response = await self._get_client().chat.completions.create(**kwargs)
-                # Some providers (Copilot Claude passthrough, llama.cpp usage
+                # Some providers (e.g. Claude passthrough, llama.cpp usage
                 # chunks) legally return choices: [] — degrade to an empty
                 # LLMResponse instead of IndexError.
                 if not getattr(response, "choices", None):
@@ -343,9 +294,7 @@ class OpenAICompatAdapter:
                     )
                     return LLMResponse(content="", model=model)
 
-                if isinstance(status_code, int) and status_code in (401, 403):
-                    if self._refresh_copilot_auth():
-                        continue
+
 
                 logger.warning(
                     "[%s] Error on attempt %d/%d: %s",
