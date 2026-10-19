@@ -35,6 +35,18 @@ class LLMResponse:
         return bool(self.tool_calls)
 
 
+@dataclass
+class ModelSpec:
+    """Specification of an LLM model, registered dynamically by its provider."""
+    id: str
+    context_window: int = 128000
+    max_output_tokens: int = 4096
+    supports_streaming: bool = True
+    supports_tools: bool = True
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+
 @runtime_checkable
 class ProviderAdapter(Protocol):
     """Protocol every provider adapter must satisfy."""

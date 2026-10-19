@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Type
 
-from aja.orchestration.providers.base import ProviderAdapter
+from aja.orchestration.providers.base import ProviderAdapter, ModelSpec
 
 _REGISTRY: Dict[str, Type] = {}
+_MODEL_SPECS: Dict[str, ModelSpec] = {}
 
 
 def register_adapter(name: str, cls: Type) -> None:
@@ -24,6 +25,18 @@ def get_adapter_class(provider: str) -> Optional[Type]:
 
 def available_adapters() -> list:
     return sorted(_REGISTRY.keys())
+
+
+def register_model_spec(spec: ModelSpec) -> None:
+    _MODEL_SPECS[spec.id.lower()] = spec
+
+
+def resolve_model_spec(model_id: str) -> Optional[ModelSpec]:
+    return _MODEL_SPECS.get(model_id.lower())
+
+
+def available_model_specs() -> Dict[str, ModelSpec]:
+    return dict(_MODEL_SPECS)
 
 
 # Lazy registrations (avoid importing heavy modules at package load).
