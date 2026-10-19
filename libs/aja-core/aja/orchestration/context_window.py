@@ -80,8 +80,6 @@ _MODEL_LIMITS: Dict[str, int] = {
     "llama-3":             8_192,
     "llama":               4_096,
     "gemma":               8_192,
-    # Copilot (routes to underlying Claude / GPT; strict prompt token cap of 12,288)
-    "copilot":            12_288,
 }
 
 # Default when model is unknown.
@@ -116,12 +114,15 @@ def resolve_model_limit(model: str = "", provider: str = "") -> int:
 
            "swarm_settings": {"context_limit_tokens": 1000000}
 
-    2. **Built-in lookup table** — ``_MODEL_LIMITS`` substring match on the
+    2. **Dynamic Provider Registry** — queries ``resolve_model_spec()``
+       registered dynamically by adapters.
+
+    3. **Built-in lookup table** — ``_MODEL_LIMITS`` substring match on the
        lowercased model / provider string.  Updated periodically; not
        exhaustive.
 
-    3. **Safe default floor** — ``_DEFAULT_LIMIT`` (12,288 tokens), used
-       when neither of the above matches.
+    4. **Safe default floor** — ``_DEFAULT_LIMIT`` (12,288 tokens), used
+       when none of the above matches.
 
     The ``_BUDGET_FRACTION`` safety ceiling (80%) is applied in all cases
     to leave headroom for the system prompt and the model's next reply.
@@ -138,10 +139,20 @@ def resolve_model_limit(model: str = "", provider: str = "") -> int:
     except Exception:
         pass  # CONFIG unavailable or misconfigured — continue to next tier
 
-    # --- Tier 2: Built-in lookup table --------------------------------------
+    # --- Tier 2: Dynamic Provider Registry ----------------------------------
+    try:
+        from aja.orchestration.providers import resolve_model_spec
+        for candidate in (model, provider):
+            if candidate:
+                spec = resolve_model_spec(candidate)
+                if spec is not None and spec.context_window > 0:
+                    return int(spec.context_window * _BUDGET_FRACTION)
+    except Exception:
+        pass
+
+    # --- Tier 3: Built-in lookup table --------------------------------------
     model_needle = (model or "").lower()
     provider_needle = (provider or "").lower()
-    is_copilot = "copilot" in provider_needle or "copilot" in model_needle
 
     limit = None
     for key, cap in _MODEL_LIMITS.items():
@@ -149,9 +160,7 @@ def resolve_model_limit(model: str = "", provider: str = "") -> int:
             limit = cap
             break
 
-    if limit is None and is_copilot:
-        limit = _MODEL_LIMITS["copilot"]
-    elif limit is None:
+    if limit is None:
         for key, cap in _MODEL_LIMITS.items():
             if key in provider_needle:
                 limit = cap
@@ -159,9 +168,6 @@ def resolve_model_limit(model: str = "", provider: str = "") -> int:
 
     if limit is None:
         limit = _DEFAULT_LIMIT
-
-    if is_copilot:
-        limit = min(limit, _MODEL_LIMITS["copilot"])
 
     return int(limit * _BUDGET_FRACTION)
 

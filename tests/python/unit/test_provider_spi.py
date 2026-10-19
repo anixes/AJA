@@ -40,3 +40,12 @@ def test_provider_spi_contract_and_dynamic_model_specs():
     assert resolved.max_output_tokens == 4096
     assert resolved.supports_tools is True
     assert "custom-p:fast" in available_model_specs()
+
+
+def test_context_window_dynamic_registry_resolution():
+    from aja.orchestration.context_window import resolve_model_limit
+
+    register_model_spec(ModelSpec(id="custom:deep-ctx", context_window=200000))
+    limit = resolve_model_limit(model="custom:deep-ctx")
+    assert limit == int(200000 * 0.8)
+

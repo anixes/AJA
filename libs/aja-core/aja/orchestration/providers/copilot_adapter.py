@@ -305,3 +305,33 @@ class CopilotAdapter(OpenAICompatAdapter):
             await self._session.close()
             self._session = None
         await super().close()
+
+
+def _register_copilot_model_specs() -> None:
+    try:
+        from aja.orchestration.providers import register_model_spec
+        from aja.orchestration.providers.base import ModelSpec
+
+        for model_id in (
+            "copilot",
+            "copilot:default",
+            "copilot:gpt-4o",
+            "copilot:gpt-4o-mini",
+            "copilot:claude-3.5-sonnet",
+            "copilot-mini",
+            "copilot-fast",
+        ):
+            register_model_spec(
+                ModelSpec(
+                    id=model_id,
+                    context_window=12288,
+                    max_output_tokens=4096,
+                    supports_streaming=True,
+                    supports_tools=True,
+                )
+            )
+    except Exception:
+        pass
+
+
+_register_copilot_model_specs()
