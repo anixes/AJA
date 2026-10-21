@@ -46,6 +46,17 @@ class CopilotAdapter(OpenAICompatAdapter):
         self._refresh_lock = asyncio.Lock()
         self._session_getter = session_getter
         self._session: Optional[aiohttp.ClientSession] = None
+        try:
+            from aja_copilot.circuit_breaker import AuthCircuitBreaker
+            self.circuit_breaker = AuthCircuitBreaker(failure_threshold=3, recovery_timeout=300.0)
+        except ImportError:
+            self.circuit_breaker = None
+
+    def is_circuit_open(self) -> bool:
+        """Return True if the circuit breaker is currently open."""
+        if self.circuit_breaker:
+            return self.circuit_breaker.is_circuit_open()
+        return False
 
     def _resolve_api_key(self, api_key: str) -> str:
         if api_key and api_key != "no-key-required":
@@ -179,30 +190,46 @@ class CopilotAdapter(OpenAICompatAdapter):
         except ImportError:
             pass
 
-        canonical_model = self._normalize_copilot_model(model)
-
-        if not self._should_use_responses_api(canonical_model, messages):
-            # Standard OpenAI-compatible path
-            return await super().chat(
-                model=canonical_model,
-                messages=messages,
-                system=system,
-                tools=tools,
-                temperature=temperature,
-                extra_body=extra_body,
-                retries=retries,
+        if self.is_circuit_open():
+            from aja_copilot.circuit_breaker import CircuitBreakerOpenError
+            raise CircuitBreakerOpenError(
+                "GitHub Copilot circuit breaker is OPEN due to repeated authentication failures (HTTP 401/403)."
             )
 
-        # Copilot Responses preview API path
-        return await self._chat_responses_api(
-            model=canonical_model,
-            messages=messages,
-            system=system,
-            tools=tools,
-            temperature=temperature,
-            extra_body=extra_body,
-            retries=retries,
-        )
+        canonical_model = self._normalize_copilot_model(model)
+
+        try:
+            if not self._should_use_responses_api(canonical_model, messages):
+                # Standard OpenAI-compatible path
+                resp = await super().chat(
+                    model=canonical_model,
+                    messages=messages,
+                    system=system,
+                    tools=tools,
+                    temperature=temperature,
+                    extra_body=extra_body,
+                    retries=retries,
+                )
+            else:
+                # Copilot Responses preview API path
+                resp = await self._chat_responses_api(
+                    model=canonical_model,
+                    messages=messages,
+                    system=system,
+                    tools=tools,
+                    temperature=temperature,
+                    extra_body=extra_body,
+                    retries=retries,
+                )
+            if self.circuit_breaker:
+                self.circuit_breaker.record_success()
+            return resp
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status in (401, 403) or "401" in str(exc) or "403" in str(exc):
+                if self.circuit_breaker:
+                    self.circuit_breaker.record_failure()
+            raise
 
     async def _chat_responses_api(
         self,

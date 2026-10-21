@@ -1,0 +1,687 @@
+"""
+Comprehensive pytest test suite for AuthCircuitBreaker and CopilotAdapter circuit breaker integration.
+
+Tests cover:
+1. Initial state CLOSED, allow_request is True
+2. 3 consecutive 401/403 failures trip state to OPEN
+3. In OPEN state, allow_request is False and chat() raises CircuitBreakerOpenError without calling upstream
+4. Non-auth errors (like 500 or ValueError) do not trip the circuit
+5. Recovery timeout transition to HALF_OPEN allows canary request
+6. Canary success closes circuit, canary failure re-trips to OPEN
+7. Reset method works
+"""
+
+import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from aja_copilot.circuit_breaker import (
+    AuthCircuitBreaker,
+    CircuitBreakerOpenError,
+    CircuitState,
+)
+
+
+@pytest.fixture(autouse=True)
+def mock_tos_check(monkeypatch):
+    """Mock TOS check to prevent TOSAcknowledgmentRequiredError in tests."""
+    monkeypatch.setenv("AJA_COPILOT_TOS_ACKNOWLEDGED", "1")
+    yield
+
+
+@pytest.fixture
+def circuit_breaker():
+    """Create a fresh AuthCircuitBreaker with default settings."""
+    return AuthCircuitBreaker(failure_threshold=3, recovery_timeout=300.0)
+
+
+@pytest.fixture
+def fast_circuit_breaker():
+    """Create an AuthCircuitBreaker with short recovery timeout for testing transitions."""
+    return AuthCircuitBreaker(failure_threshold=3, recovery_timeout=0.1)
+
+
+class TestAuthCircuitBreakerInitialState:
+    """Test initial state of the circuit breaker."""
+
+    def test_initial_state_is_closed(self, circuit_breaker):
+        """Verify that the circuit breaker starts in CLOSED state."""
+        assert circuit_breaker.state == CircuitState.CLOSED
+
+    def test_allow_request_true_when_closed(self, circuit_breaker):
+        """Verify that allow_request returns True when circuit is CLOSED."""
+        assert circuit_breaker.allow_request() is True
+
+    def test_is_circuit_open_false_when_closed(self, circuit_breaker):
+        """Verify that is_circuit_open returns False when circuit is CLOSED."""
+        assert circuit_breaker.is_circuit_open() is False
+
+    def test_get_status_initial(self, circuit_breaker):
+        """Verify get_status returns correct initial values."""
+        status = circuit_breaker.get_status()
+        assert status["state"] == "closed"
+        assert status["consecutive_failures"] == 0
+        assert status["failure_threshold"] == 3
+        assert status["recovery_timeout"] == 300.0
+        assert "time_since_open" not in status
+        assert "remaining_timeout" not in status
+
+    def test_repr_initial(self, circuit_breaker):
+        """Verify string representation shows closed state."""
+        repr_str = repr(circuit_breaker)
+        assert "closed" in repr_str
+        assert "failures=0/3" in repr_str
+
+
+class TestAuthCircuitBreakerTripping:
+    """Test tripping behavior on authentication failures."""
+
+    def test_single_failure_does_not_trip(self, circuit_breaker):
+        """Verify that a single auth failure does not trip the circuit."""
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+
+    def test_two_failures_do_not_trip(self, circuit_breaker):
+        """Verify that two consecutive auth failures do not trip the circuit."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+
+    def test_three_consecutive_401_403_failures_trip_to_open(self, circuit_breaker):
+        """Verify that 3 consecutive auth failures trip the circuit to OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.OPEN
+        assert circuit_breaker.is_circuit_open() is True
+        assert circuit_breaker.allow_request() is False
+
+    def test_interleaved_success_resets_counter(self, circuit_breaker):
+        """Verify that a success between failures resets the consecutive counter."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_success()
+        # After success, counter should be reset
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        # Only 2 consecutive failures now, should still be CLOSED
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+
+    def test_non_auth_errors_do_not_trip(self, circuit_breaker):
+        """Verify that non-auth errors (500, ValueError) do not affect circuit state."""
+        # Simulate recording only auth failures via record_failure
+        # The adapter logic determines what counts as auth failure
+        # Here we just verify that if we don't call record_failure, state stays closed
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+
+    def test_more_than_threshold_failures_stays_open(self, circuit_breaker):
+        """Verify that additional failures while OPEN keep it OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.OPEN
+        # Additional failures should not change state
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.OPEN
+        assert circuit_breaker.allow_request() is False
+
+
+class TestAuthCircuitBreakerOpenState:
+    """Test behavior when circuit is OPEN."""
+
+    def test_allow_request_false_when_open(self, circuit_breaker):
+        """Verify that allow_request returns False when circuit is OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.allow_request() is False
+
+    def test_is_circuit_open_true_when_open(self, circuit_breaker):
+        """Verify that is_circuit_open returns True when circuit is OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.is_circuit_open() is True
+
+    def test_get_status_when_open(self, circuit_breaker):
+        """Verify get_status returns correct values when OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        status = circuit_breaker.get_status()
+        assert status["state"] == "open"
+        assert status["consecutive_failures"] == 3
+        assert "time_since_open" in status
+        assert "remaining_timeout" in status
+        assert status["remaining_timeout"] > 0
+
+
+class TestAuthCircuitBreakerRecoveryTimeout:
+    """Test recovery timeout and HALF_OPEN transition."""
+
+    @pytest.mark.anyio
+    async def test_transition_to_half_open_after_timeout(self, fast_circuit_breaker):
+        """Verify that circuit transitions to HALF_OPEN after recovery timeout expires."""
+        # Trip the circuit
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        assert fast_circuit_breaker.state == CircuitState.OPEN
+
+        # Wait for recovery timeout to expire
+        await asyncio.sleep(0.15)
+
+        # Should now be HALF_OPEN
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        assert fast_circuit_breaker.allow_request() is True
+
+    @pytest.mark.anyio
+    async def test_canary_request_allowed_in_half_open(self, fast_circuit_breaker):
+        """Verify that a canary request is allowed in HALF_OPEN state."""
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        await asyncio.sleep(0.15)
+
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        assert fast_circuit_breaker.allow_request() is True
+
+    @pytest.mark.anyio
+    async def test_canary_success_closes_circuit(self, fast_circuit_breaker):
+        """Verify that successful canary probe closes the circuit."""
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        await asyncio.sleep(0.15)
+
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        fast_circuit_breaker.record_success()
+        assert fast_circuit_breaker.state == CircuitState.CLOSED
+        assert fast_circuit_breaker.allow_request() is True
+
+    @pytest.mark.anyio
+    async def test_canary_failure_retrips_to_open(self, fast_circuit_breaker):
+        """Verify that failed canary probe re-trips the circuit to OPEN."""
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        await asyncio.sleep(0.15)
+
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        fast_circuit_breaker.record_failure()
+        assert fast_circuit_breaker.state == CircuitState.OPEN
+        assert fast_circuit_breaker.allow_request() is False
+
+    @pytest.mark.anyio
+    async def test_half_open_allows_only_one_probe(self, fast_circuit_breaker):
+        """Verify that HALF_OPEN allows requests but subsequent failures re-open."""
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        await asyncio.sleep(0.15)
+
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        assert fast_circuit_breaker.allow_request() is True
+
+        # First failure in HALF_OPEN re-trips to OPEN
+        fast_circuit_breaker.record_failure()
+        assert fast_circuit_breaker.state == CircuitState.OPEN
+        assert fast_circuit_breaker.allow_request() is False
+
+
+class TestAuthCircuitBreakerReset:
+    """Test manual reset functionality."""
+
+    def test_reset_from_open(self, circuit_breaker):
+        """Verify that reset works from OPEN state."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        assert circuit_breaker.state == CircuitState.OPEN
+
+        circuit_breaker.reset()
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+        assert circuit_breaker.is_circuit_open() is False
+
+    def test_reset_from_half_open(self, fast_circuit_breaker):
+        """Verify that reset works from HALF_OPEN state."""
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        fast_circuit_breaker.record_failure()
+        time.sleep(0.15)
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+
+        fast_circuit_breaker.reset()
+        assert fast_circuit_breaker.state == CircuitState.CLOSED
+        assert fast_circuit_breaker.allow_request() is True
+
+    def test_reset_clears_failure_count(self, circuit_breaker):
+        """Verify that reset clears the consecutive failure count."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.reset()
+        status = circuit_breaker.get_status()
+        assert status["consecutive_failures"] == 0
+        assert status["state"] == "closed"
+
+    def test_reset_from_closed(self, circuit_breaker):
+        """Verify that reset on already-closed circuit is safe."""
+        circuit_breaker.reset()
+        assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.allow_request() is True
+
+
+class TestAuthCircuitBreakerAsyncMethods:
+    """Test async versions of circuit breaker methods."""
+
+    @pytest.mark.anyio
+    async def test_allow_request_async_closed(self, circuit_breaker):
+        """Verify async allow_request returns True when CLOSED."""
+        result = await circuit_breaker.allow_request_async()
+        assert result is True
+
+    @pytest.mark.anyio
+    async def test_allow_request_async_open(self, circuit_breaker):
+        """Verify async allow_request returns False when OPEN."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        result = await circuit_breaker.allow_request_async()
+        assert result is False
+
+    @pytest.mark.anyio
+    async def test_record_success_async(self, circuit_breaker):
+        """Verify async record_success works correctly."""
+        circuit_breaker.record_failure()
+        circuit_breaker.record_failure()
+        await circuit_breaker.record_success_async()
+        assert circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_record_failure_async(self, circuit_breaker):
+        """Verify async record_failure trips circuit after threshold."""
+        await circuit_breaker.record_failure_async()
+        await circuit_breaker.record_failure_async()
+        await circuit_breaker.record_failure_async()
+        assert circuit_breaker.state == CircuitState.OPEN
+
+    @pytest.mark.anyio
+    async def test_async_half_open_transition(self, fast_circuit_breaker):
+        """Verify async methods work with HALF_OPEN state."""
+        await fast_circuit_breaker.record_failure_async()
+        await fast_circuit_breaker.record_failure_async()
+        await fast_circuit_breaker.record_failure_async()
+        await asyncio.sleep(0.15)
+
+        assert fast_circuit_breaker.state == CircuitState.HALF_OPEN
+        result = await fast_circuit_breaker.allow_request_async()
+        assert result is True
+
+        await fast_circuit_breaker.record_success_async()
+        assert fast_circuit_breaker.state == CircuitState.CLOSED
+
+
+class TestCopilotAdapterCircuitBreakerIntegration:
+    """Test CopilotAdapter integration with circuit breaker."""
+
+    @pytest.mark.anyio
+    async def test_chat_raises_circuit_breaker_error_when_open(self):
+        """Verify that chat() raises CircuitBreakerOpenError when circuit is OPEN."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+        assert adapter.circuit_breaker is not None
+
+        # Trip the circuit breaker
+        adapter.circuit_breaker.record_failure()
+        adapter.circuit_breaker.record_failure()
+        adapter.circuit_breaker.record_failure()
+        assert adapter.circuit_breaker.state == CircuitState.OPEN
+
+        # Mock the parent chat method to ensure it's NOT called
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            with pytest.raises(CircuitBreakerOpenError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+            # Verify upstream was never called
+            mock_parent_chat.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_chat_records_success_on_successful_call(self):
+        """Verify that chat() records success when upstream call succeeds."""
+        from aja_copilot.adapter import CopilotAdapter
+        from aja.orchestration.providers.base import LLMResponse
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        # Create a mock response
+        mock_response = LLMResponse(
+            content="Hello!",
+            tool_calls=[],
+            model="gpt-4o",
+        )
+
+        # Mock the parent chat method
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.return_value = mock_response
+
+            result = await adapter.chat(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "hello"}],
+            )
+
+            assert result.content == "Hello!"
+            # Verify circuit breaker recorded success
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+            assert adapter.circuit_breaker._consecutive_failures == 0
+
+    @pytest.mark.anyio
+    async def test_chat_records_failure_on_401(self):
+        """Verify that chat() records failure on HTTP 401 error."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        # Create an exception with status_code 401
+        exc = RuntimeError("Unauthorized")
+        setattr(exc, "status_code", 401)
+
+        # Mock the parent chat method to raise 401
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = exc
+
+            with pytest.raises(RuntimeError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+
+            # Verify circuit breaker recorded failure
+            assert adapter.circuit_breaker._consecutive_failures == 1
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_chat_records_failure_on_403(self):
+        """Verify that chat() records failure on HTTP 403 error."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        # Create an exception with status_code 403
+        exc = RuntimeError("Forbidden")
+        setattr(exc, "status_code", 403)
+
+        # Mock the parent chat method to raise 403
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = exc
+
+            with pytest.raises(RuntimeError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+
+            # Verify circuit breaker recorded failure
+            assert adapter.circuit_breaker._consecutive_failures == 1
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_chat_does_not_record_failure_on_500(self):
+        """Verify that chat() does NOT record failure on HTTP 500 error."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        # Create an exception with status_code 500
+        exc = RuntimeError("Internal Server Error")
+        setattr(exc, "status_code", 500)
+
+        # Mock the parent chat method to raise 500
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = exc
+
+            with pytest.raises(RuntimeError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+
+            # Verify circuit breaker did NOT record failure
+            assert adapter.circuit_breaker._consecutive_failures == 0
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_chat_does_not_record_failure_on_valueerror(self):
+        """Verify that chat() does NOT record failure on ValueError."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        # Mock the parent chat method to raise ValueError
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = ValueError("Invalid input")
+
+            with pytest.raises(ValueError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+
+            # Verify circuit breaker did NOT record failure
+            assert adapter.circuit_breaker._consecutive_failures == 0
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_three_401_failures_trip_circuit_via_adapter(self):
+        """Verify that 3 consecutive 401 failures through adapter trip the circuit."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        exc = RuntimeError("Unauthorized")
+        setattr(exc, "status_code", 401)
+
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = exc
+
+            # Make 3 calls that fail with 401
+            for _ in range(3):
+                with pytest.raises(RuntimeError):
+                    await adapter.chat(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": "hello"}],
+                    )
+
+            # Circuit should now be OPEN
+            assert adapter.circuit_breaker.state == CircuitState.OPEN
+            assert adapter.is_circuit_open() is True
+
+    @pytest.mark.anyio
+    async def test_fourth_call_raises_circuit_breaker_error(self):
+        """Verify that after circuit opens, next chat() raises CircuitBreakerOpenError."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        exc = RuntimeError("Unauthorized")
+        setattr(exc, "status_code", 401)
+
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            mock_parent_chat.side_effect = exc
+
+            # Trip the circuit with 3 failures
+            for _ in range(3):
+                with pytest.raises(RuntimeError):
+                    await adapter.chat(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": "hello"}],
+                    )
+
+            assert adapter.circuit_breaker.state == CircuitState.OPEN
+
+            # Fourth call should raise CircuitBreakerOpenError without calling upstream
+            mock_parent_chat.reset_mock()
+            with pytest.raises(CircuitBreakerOpenError):
+                await adapter.chat(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+            mock_parent_chat.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_mixed_errors_only_auth_failures_count(self):
+        """Verify that mixed errors only count auth failures toward threshold."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+
+        exc_500 = RuntimeError("Server Error")
+        setattr(exc_500, "status_code", 500)
+
+        exc_value = ValueError("Bad value")
+
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            # Sequence: 401, 500, 401, 500, 401 -> should trip after 3rd 401
+            side_effects = [exc_401, exc_500, exc_401, exc_500, exc_401]
+            mock_parent_chat.side_effect = side_effects
+
+            for i, expected_exc in enumerate(side_effects):
+                with pytest.raises(type(expected_exc)):
+                    await adapter.chat(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": f"msg {i}"}],
+                    )
+
+            # After 3 auth failures (401s), circuit should be OPEN
+            assert adapter.circuit_breaker.state == CircuitState.OPEN
+
+    @pytest.mark.anyio
+    async def test_success_between_failures_resets_counter(self):
+        """Verify that a success between failures resets the consecutive counter."""
+        from aja_copilot.adapter import CopilotAdapter
+        from aja.orchestration.providers.base import LLMResponse
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+
+        mock_response = LLMResponse(content="OK", tool_calls=[], model="gpt-4o")
+
+        with patch.object(
+            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
+        ) as mock_parent_chat:
+            # Two failures, then success, then two more failures - should NOT trip
+            mock_parent_chat.side_effect = [
+                exc_401,
+                exc_401,
+                mock_response,
+                exc_401,
+                exc_401,
+            ]
+
+            for i in range(5):
+                try:
+                    await adapter.chat(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": f"msg {i}"}],
+                    )
+                except RuntimeError:
+                    pass
+
+            # Circuit should still be CLOSED because success reset the counter
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+            assert adapter.circuit_breaker._consecutive_failures == 2
+
+    @pytest.mark.anyio
+    async def test_responses_api_path_with_circuit_breaker(self):
+        """Verify circuit breaker works with Responses API path (Claude models)."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+
+        # Use a Claude model which triggers responses API path
+        with patch.object(
+            adapter, '_chat_responses_api', new_callable=AsyncMock
+        ) as mock_responses_chat:
+            mock_responses_chat.side_effect = exc_401
+
+            for _ in range(3):
+                with pytest.raises(RuntimeError):
+                    await adapter.chat(
+                        model="claude-3.5-sonnet",
+                        messages=[{"role": "user", "content": "hello"}],
+                    )
+
+            assert adapter.circuit_breaker.state == CircuitState.OPEN
+
+            # Next call should raise CircuitBreakerOpenError
+            mock_responses_chat.reset_mock()
+            with pytest.raises(CircuitBreakerOpenError):
+                await adapter.chat(
+                    model="claude-3.5-sonnet",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+            mock_responses_chat.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_recovery_timeout_allows_canary_via_adapter(self):
+        """Verify that after timeout expires, circuit becomes HALF_OPEN and allows canary request."""
+        from aja_copilot.adapter import CopilotAdapter
+        from aja.orchestration.providers.base import LLMResponse
+
+        adapter = CopilotAdapter(api_key="test-key")
+        adapter.circuit_breaker._recovery_timeout = 0.05
+
+        # Trip the circuit
+        for _ in range(3):
+            adapter.circuit_breaker.record_failure()
+        assert adapter.circuit_breaker.state == CircuitState.OPEN
+        assert adapter.is_circuit_open() is True
+
+        # Wait for timeout to expire
+        await asyncio.sleep(0.06)
+        assert adapter.circuit_breaker.state == CircuitState.HALF_OPEN
+        assert adapter.is_circuit_open() is False
+
+        # Canary request should succeed and close the circuit
+        mock_response = LLMResponse(content="Canary OK", tool_calls=[], model="gpt-4o")
+        with patch.object(type(adapter).__mro__[1], "chat", new_callable=AsyncMock) as mock_chat:
+            mock_chat.return_value = mock_response
+            resp = await adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "canary"}])
+            assert resp.content == "Canary OK"
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED

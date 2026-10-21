@@ -42,13 +42,36 @@ MODEL_ALIASES = {
 
 def clean_code_block(raw_text: str) -> str:
     """Extract code from markdown code fences if present; otherwise return cleaned text."""
-    # Look for ```python ... ``` or generic ``` ... ```
-    pattern = r"```(?:python|py|toml|json|yaml|yml)?\s*\n(.*?)\n```"
-    matches = re.findall(pattern, raw_text, re.DOTALL)
+    if not raw_text:
+        return ""
+
+    # Strip thinking/reasoning XML tags (e.g. <think>...</think>)
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    # Match closed markdown code fences: ```lang\n ... \n```
+    pattern = r"```(?:python|py|toml|json|yaml|yml)?\s*\r?\n(.*?)\r?\n```"
+    matches = re.findall(pattern, cleaned, re.DOTALL)
     if matches:
-        # Return the longest code block found
         return max(matches, key=len).strip() + "\n"
-    return raw_text.strip() + "\n"
+
+    # Match unclosed or EOF-terminated code fences: ```lang\n ... (EOF or trailing ```)
+    open_pattern = r"```(?:python|py|toml|json|yaml|yml)?\s*\r?\n(.*)"
+    open_match = re.search(open_pattern, cleaned, re.DOTALL)
+    if open_match:
+        content = open_match.group(1)
+        # Strip trailing backticks if any
+        content = re.sub(r"\r?\n```\s*$", "", content)
+        content = re.sub(r"```\s*$", "", content)
+        return content.strip() + "\n"
+
+    # Strip leading markdown or accidental backticks from start of text
+    lines = cleaned.splitlines()
+    while lines and lines[0].strip().startswith("```"):
+        lines.pop(0)
+    while lines and lines[-1].strip().startswith("```"):
+        lines.pop()
+
+    return "\n".join(lines).strip() + "\n"
 
 
 def validate_syntax(code: str, file_path: Path) -> Tuple[bool, Optional[str]]:

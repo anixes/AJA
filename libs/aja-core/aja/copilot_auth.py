@@ -17,13 +17,12 @@ warnings.warn(
 )
 
 try:
-    from aja_copilot.auth import *  # noqa: F401, F403
-    from aja_copilot.auth import (
-        copilot_request_headers,
-        get_copilot_api_token,
-        invalidate_copilot_cache,
-        resolve_copilot_token,
-    )
+    import aja_copilot.auth as _auth_mod
+
+    # Re-export all symbols including internal underscored ones for backward compatibility
+    for _name in dir(_auth_mod):
+        if not _name.startswith("__"):
+            globals()[_name] = getattr(_auth_mod, _name)
 except ImportError as exc:
     raise ImportError(
         "GitHub Copilot features require the 'aja-copilot' package. "

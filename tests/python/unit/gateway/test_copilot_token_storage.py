@@ -35,6 +35,12 @@ def _default_no_export(monkeypatch):
     monkeypatch.delenv("AJA_EXPORT_COPILOT_TOKEN", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _mock_no_keyring():
+    with patch("aja_copilot.auth._keyring_get", return_value=None):
+        yield
+
+
 def _clear_token_env(monkeypatch):
     for var in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(var, raising=False)
@@ -127,7 +133,7 @@ def test_resolve_token_not_exported_by_default(monkeypatch):
     invalidate_copilot_cache()
     _clear_token_env(monkeypatch)
 
-    with patch.object(copilot_auth, "_try_gh_cli_token", return_value=TOKEN):
+    with patch("aja_copilot.auth._try_gh_cli_token", return_value=TOKEN):
         token, source = resolve_copilot_token()
 
     assert token == TOKEN
@@ -141,7 +147,7 @@ def test_resolve_token_exported_when_opt_in_flag_set(monkeypatch):
     monkeypatch.setenv("AJA_EXPORT_COPILOT_TOKEN", "1")
 
     try:
-        with patch.object(copilot_auth, "_try_gh_cli_token", return_value=TOKEN):
+        with patch("aja_copilot.auth._try_gh_cli_token", return_value=TOKEN):
             token, _source = resolve_copilot_token()
 
         assert token == TOKEN
