@@ -272,7 +272,7 @@ def compress_history(
       synthetic truncation notice at index 1 referencing PLAN.md.
     - If `system_prompt` and `tools` are passed, calculate explicit overhead
       so tool schemas (~5,000 tokens) do not blow past provider limits.
-    - For small context models like Copilot (12,288 total cap), reserve adequate
+    - For small context models (e.g. <= 16k total cap), reserve adequate
       headroom so multi-turn sessions never cause prompt overflow.
     - Stop when only 2 messages remain (first + last), regardless of budget.
 
@@ -310,7 +310,8 @@ def compress_history(
                 prior_dropped = 1
         history.pop(1)
 
-    is_copilot = "copilot" in (provider or "").lower() or "copilot" in (model or "").lower()
+    raw_limit = resolve_model_limit(model, provider)
+    is_small_window = raw_limit <= 16_384
 
     # Calculate explicit overhead from system prompt and tool schemas if provided
     overhead = 0
@@ -323,22 +324,21 @@ def compress_history(
             pass
 
     # If overhead not explicitly provided, apply realistic reserve for models with small windows
-    if overhead == 0 and is_copilot:
-        # Copilot has a strict 12,288 total token cap. Native tool schemas (~5,100 tokens)
+    if overhead == 0 and is_small_window:
+        # Small window models (<= 16k total cap). Native tool schemas (~5,100 tokens)
         # plus standard system prompt (~1,800 tokens) consume ~6,900 tokens.
         effective_reserve = max(reserve_tokens, 6_500)
     else:
         effective_reserve = reserve_tokens + overhead
 
-    raw_limit = resolve_model_limit(model, provider)
     limit = raw_limit - effective_reserve
     # History floor: guarantee enough budget for multi-turn history even with heavy tool/prompt overhead
     if overhead > 0:
-        history_floor = 800 if is_copilot else 1_500
+        history_floor = 800 if is_small_window else 1_500
         if limit < history_floor:
             limit = history_floor
     else:
-        history_floor = 2_500 if is_copilot else 4_096
+        history_floor = 2_500 if is_small_window else 4_096
         if limit < history_floor:
             limit = max(history_floor, int(raw_limit * 0.35))
 
