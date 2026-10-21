@@ -218,9 +218,12 @@ def get_adapter_class(provider: str) -> Type[ProviderAdapter]:
 
     adapter_cls = _REGISTRY.get(key)
     if adapter_cls is None:
+        hint = ""
+        if key == "copilot":
+            hint = " Provider 'copilot' requires the 'aja-copilot' package. Run 'pip install aja-copilot' to enable it."
         raise ProviderUnavailableError(
             f"Unknown provider {provider!r}. Available providers: "
-            f"{', '.join(available_adapters()) or '<none>'}"
+            f"{', '.join(available_adapters()) or '<none>'}.{hint}"
         )
     return adapter_cls
 
@@ -283,11 +286,6 @@ def _register_defaults() -> None:
     except ImportError:
         pass
 
-    try:
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
-        register_adapter("copilot", CopilotAdapter)
-    except ImportError:
-        pass
 
     try:
         from aja.orchestration.providers.anthropic_adapter import AnthropicAdapter
