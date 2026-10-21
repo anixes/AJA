@@ -19,3 +19,7 @@ copilot = "aja_copilot.adapter:CopilotAdapter"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["aja_copilot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

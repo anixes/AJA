@@ -157,7 +157,10 @@ def test_core_ast_zero_copilot_leakage():
     import ast
     from pathlib import Path
 
-    project_root = Path(__file__).resolve().parents[3]
+    curr = Path(__file__).resolve().parent
+    while curr != curr.parent and not (curr / "pyproject.toml").exists():
+        curr = curr.parent
+    project_root = curr
     core_files = [
         project_root / "libs/aja-core/aja/orchestration/providers/openai_compat.py",
         project_root / "libs/aja-core/aja/orchestration/context_window.py",
