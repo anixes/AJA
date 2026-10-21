@@ -42,6 +42,11 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+try:
+    from aja_copilot.redaction import TokenRedactionFilter
+    logger.addFilter(TokenRedactionFilter())
+except Exception:
+    pass
 
 _EXPORT_TOKEN_FLAG = "AJA_EXPORT_COPILOT_TOKEN"
 _KEYRING_SERVICE = "AJA"
@@ -468,7 +473,12 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode())
         except Exception as exc:
-            raise ValueError(f"Copilot token exchange failed: {exc}") from exc
+            try:
+                from aja_copilot.redaction import redact_text
+                sanitized_msg = redact_text(str(exc))
+            except Exception:
+                sanitized_msg = "[REDACTED error details]"
+            raise ValueError(f"Copilot token exchange failed: {sanitized_msg}") from exc
 
         api_token = data.get("token", "")
         expires_at = data.get("expires_at", 0)
