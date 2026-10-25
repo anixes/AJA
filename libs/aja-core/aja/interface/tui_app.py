@@ -405,7 +405,7 @@ class InputDock(Container):
             id="input-box",
             soft_wrap=True,
             show_line_numbers=False,
-            tab_size=2,
+            tab_behavior="indent",
         )
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
