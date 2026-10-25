@@ -364,8 +364,45 @@ class SlashHintBar(Static):
         self.update("  ".join(parts))
 
 
+class InputTextArea(TextArea):
+    """Custom TextArea for InputDock: Enter submits, Shift/Alt+Enter inserts newline, Tab toggles mode."""
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key in ("shift+enter", "alt+enter"):
+            event.stop()
+            event.prevent_default()
+            start, end = self.selection
+            self._replace_via_keyboard("\n", start, end)
+            return
+
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            content = self.text.strip()
+            if content:
+                parent = self.parent
+                if isinstance(parent, InputDock):
+                    parent.post_message(InputDock.SubmitMessage(content))
+                    self.clear()
+            return
+
+        if event.key == "slash" and not self.text.strip():
+            event.stop()
+            event.prevent_default()
+            self.app.push_screen(CommandPaletteModal())
+            return
+
+        if event.key == "at" and not self.text.strip():
+            event.stop()
+            event.prevent_default()
+            self.app.push_screen(FileMentionModal())
+            return
+
+        await super()._on_key(event)
+
+
 class InputDock(Container):
-    """Input container with SlashHintBar + TextArea for user messages."""
+    """Input container with SlashHintBar + InputTextArea for user messages."""
 
     DEFAULT_CSS = """
     InputDock {
@@ -399,13 +436,13 @@ class InputDock(Container):
 
     def compose(self) -> ComposeResult:
         yield SlashHintBar(id="slash-hint")
-        yield TextArea(
+        yield InputTextArea(
             "",
             placeholder="❯ Ask AJA, type / for commands, @ for files, ! for shell...",
             id="input-box",
             soft_wrap=True,
             show_line_numbers=False,
-            tab_behavior="indent",
+            tab_behavior="focus",
         )
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
@@ -414,33 +451,26 @@ class InputDock(Container):
         hint.update_hint(event.text_area.text)
 
     def on_key(self, event: events.Key) -> None:
-        """Handle key events for submission and modal triggers."""
+        """Handle key events for submission and modal triggers (fallback)."""
         text_area = self.query_one("#input-box", TextArea)
         current_text = text_area.text
 
-        if event.key == "enter":
-            # Shift+Enter or Alt+Enter inserts newline
-            if event.shift or event.alt:
-                text_area.insert("\n")
-                event.stop()
-                event.prevent_default()
-            else:
-                # Regular Enter submits
-                content = current_text.strip()
-                if content:
-                    self.post_message(self.SubmitMessage(content))
-                    text_area.clear()
-                event.stop()
-                event.prevent_default()
-
+        if event.key in ("shift+enter", "alt+enter"):
+            text_area.insert("\n")
+            event.stop()
+            event.prevent_default()
+        elif event.key == "enter":
+            content = current_text.strip()
+            if content:
+                self.post_message(self.SubmitMessage(content))
+                text_area.clear()
+            event.stop()
+            event.prevent_default()
         elif event.key == "slash" and not current_text.strip():
-            # '/' on empty input → Command Palette
             event.stop()
             event.prevent_default()
             self.app.push_screen(CommandPaletteModal())
-
         elif event.key == "at" and not current_text.strip():
-            # '@' on empty input → File Mention
             event.stop()
             event.prevent_default()
             self.app.push_screen(FileMentionModal())
