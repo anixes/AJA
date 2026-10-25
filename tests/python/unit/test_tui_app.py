@@ -5,7 +5,7 @@ Unit tests for the new OpenCode-parity AJATuiApp.
 import pytest
 from unittest.mock import MagicMock, patch
 
-from aja.core.events import ToolFinished, ToolStarted
+from aja.core.events import Delta, Final, ThinkingDelta, ToolFinished, ToolStarted
 from aja.interface.tui_app import (
     AJATuiApp,
     AssistantMessage,
@@ -203,4 +203,59 @@ async def test_tool_execution_card_unique_id_mapping():
 
         # 1 active card remains
         assert len(app._active_tool_cards) == 1
+
+
+@pytest.mark.anyio
+async def test_chronological_streaming_and_mounting_order():
+    """Verify that widgets mount in strict chronological order: Thinking -> Tools -> Assistant Answer."""
+    app = AJATuiApp()
+    async with app.run_test() as pilot:
+        vp = pilot.app.conversation_viewport
+        initial_child_count = len(vp.children)
+
+        # 1. Thinking arrives first
+        app._dispatch_core_event(ThinkingDelta("Searching memory for user identity...", title="Reasoning"))
+        await pilot.pause()
+
+        # 2. Tool starts
+        app._dispatch_core_event(ToolStarted(name="search_vault", args_summary="query='operator'", call_id="c1"))
+        await pilot.pause()
+
+        # 3. Tool finishes
+        app._dispatch_core_event(ToolFinished(name="search_vault", success=True, duration_ms=85.0, call_id="c1"))
+        await pilot.pause()
+
+        # 4. Assistant response stream arrives
+        app._dispatch_core_event(Delta("Hello "))
+        app._dispatch_core_event(Delta("Operator, "))
+        app._dispatch_core_event(Delta("I am AJA."))
+        await pilot.pause()
+
+        # 5. Turn finalizes
+        app._dispatch_core_event(Final("Hello Operator, I am AJA."))
+        await pilot.pause()
+
+        # Verify widgets mounted after initial banner
+        new_widgets = list(vp.children)[initial_child_count:]
+        types = [type(w) for w in new_widgets]
+
+        # Must mount strictly: ThinkingBlock -> ToolExecutionCard -> AssistantMessage
+        assert ThinkingBlock in types
+        assert ToolExecutionCard in types
+        assert AssistantMessage in types
+
+        idx_think = types.index(ThinkingBlock)
+        idx_tool = types.index(ToolExecutionCard)
+        idx_asst = types.index(AssistantMessage)
+
+        # Strict chronological order check (NO DOM INVERSION)
+        assert idx_think < idx_tool < idx_asst
+
+        # Verify tool arguments are rendered (NOT blank {})
+        tool_widget = new_widgets[idx_tool]
+        assert tool_widget.args_summary == "query='operator'"
+
+        # Verify assistant message has finalized text
+        asst_widget = new_widgets[idx_asst]
+        assert "Hello Operator, I am AJA." in asst_widget._rendered_text
 

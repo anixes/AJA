@@ -48,6 +48,7 @@ class ToolStarted:
 
     name: str
     args_summary: str = ""
+    call_id: Optional[str] = None
 
 
 @dataclass
@@ -59,6 +60,7 @@ class ToolFinished:
     duration_ms: float = 0
     diff_output: Optional[str] = None   # unified diff string when tool edited files
     output_path: Optional[str] = None   # file path that was modified
+    call_id: Optional[str] = None
 
 
 @dataclass

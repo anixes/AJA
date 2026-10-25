@@ -198,7 +198,7 @@ class AssistantMessage(Static):
     """
 
     def __init__(self, **kwargs):
-        super().__init__("[dim cyan]AJA is thinking...[/dim cyan]", **kwargs)
+        super().__init__("[bold #2ea043]🤖 AJA:[/] [dim]...[/dim]", **kwargs)
         self._buffer: List[str] = []
         self._rendered_text: str = ""
         self._last_flush_time: float = time.monotonic()
@@ -911,11 +911,10 @@ class AJATuiApp(App):
                 )
                 return
 
-        # 3. LLM Agent Turn with Buffered Stream Processor
-        assistant_msg = AssistantMessage()
-        self._active_assistant_msg = assistant_msg
-        self.conversation_viewport.mount(assistant_msg)
-        self.conversation_viewport.scroll_end(animate=False)
+        # 3. LLM Agent Turn with Dynamic Chronological Mounting
+        self._active_assistant_msg = None
+        self._active_thinking_block = None
+        self._active_tool_cards.clear()
 
         # In PLAN mode, prepend strict planning policy
         effective_prompt = prompt
@@ -945,9 +944,6 @@ class AJATuiApp(App):
                     # Drop stale events from cancelled turn
                     return
                 self._dispatch_core_event(ev)
-                # Stop spinner as soon as first delta or final arrives
-                if self._active_assistant_msg and not spinner._stopped:
-                    spinner.stop_spinning()
         except asyncio.CancelledError:
             self._finalize_turn_widgets(aborted=True)
             raise
@@ -984,6 +980,13 @@ class AJATuiApp(App):
     def _dispatch_core_event(self, ev: CoreEvent) -> None:
         """Route ConversationCore event to the appropriate TUI widget."""
         if isinstance(ev, ThinkingDelta):
+            # Dismiss initial thinking spinner on first thinking delta
+            if self._thinking_spinner:
+                self._thinking_spinner.stop_spinning()
+                if self._thinking_spinner.is_attached:
+                    self._thinking_spinner.remove()
+                self._thinking_spinner = None
+
             # OpenCode parity: stream reasoning tokens into collapsible block
             if self._active_thinking_block is None:
                 block = ThinkingBlock()
@@ -993,19 +996,41 @@ class AJATuiApp(App):
             self._active_thinking_block.append_thinking(ev.text, title=ev.title)
 
         elif isinstance(ev, Delta):
+            # Dismiss initial thinking spinner
+            if self._thinking_spinner:
+                self._thinking_spinner.stop_spinning()
+                if self._thinking_spinner.is_attached:
+                    self._thinking_spinner.remove()
+                self._thinking_spinner = None
+
             # Finalize thinking block on first real response delta
             if self._active_thinking_block:
                 self._active_thinking_block.finalize()
                 self._active_thinking_block = None
-            if self._active_assistant_msg:
-                self._active_assistant_msg.append_delta(ev.text)
+
+            # Lazy-mount AssistantMessage strictly at the bottom (after tools/thinking!)
+            if self._active_assistant_msg is None:
+                assistant_msg = AssistantMessage()
+                self._active_assistant_msg = assistant_msg
+                self.conversation_viewport.mount(assistant_msg)
+                self.conversation_viewport.scroll_end(animate=False)
+
+            self._active_assistant_msg.append_delta(ev.text)
 
         elif isinstance(ev, ToolStarted):
+            # Dismiss initial thinking spinner
+            if self._thinking_spinner:
+                self._thinking_spinner.stop_spinning()
+                if self._thinking_spinner.is_attached:
+                    self._thinking_spinner.remove()
+                self._thinking_spinner = None
+
             if self._active_thinking_block:
                 self._active_thinking_block.finalize()
                 self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.flush()
+
             tool_call_id = getattr(ev, "call_id", None) or getattr(ev, "tool_id", None) or f"{ev.name}_{uuid.uuid4().hex[:6]}"
             card = ToolExecutionCard(tool_name=ev.name, args_summary=ev.args_summary)
             self._active_tool_cards[tool_call_id] = card
@@ -1044,6 +1069,23 @@ class AJATuiApp(App):
                 self._sidebar.add_tool_entry(ev.name, ev.success, ev.duration_ms)
 
         elif isinstance(ev, Final):
+            if self._thinking_spinner:
+                self._thinking_spinner.stop_spinning()
+                if self._thinking_spinner.is_attached:
+                    self._thinking_spinner.remove()
+                self._thinking_spinner = None
+
+            if self._active_thinking_block:
+                self._active_thinking_block.finalize()
+                self._active_thinking_block = None
+
+            # If no delta was emitted but Final has text, mount AssistantMessage now
+            if self._active_assistant_msg is None and (ev.text or "").strip():
+                assistant_msg = AssistantMessage()
+                self._active_assistant_msg = assistant_msg
+                self.conversation_viewport.mount(assistant_msg)
+                self.conversation_viewport.scroll_end(animate=False)
+
             if self._active_assistant_msg:
                 self._active_assistant_msg.finalize(ev.text)
                 self.conversation_viewport.scroll_end(animate=False)
@@ -1327,7 +1369,7 @@ class ThinkingBlock(Container):
 
     ThinkingBlock.finalized .thinking-title {
         color: #8b949e;
-        text-style: normal;
+        text-style: none;
     }
     
     ThinkingBlock.finalized {

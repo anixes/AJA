@@ -32,6 +32,7 @@ from aja.core.events import (
     Delta,
     Error,
     Final,
+    ThinkingDelta,
     ToolFinished,
     ToolStarted,
 )
@@ -423,20 +424,37 @@ class ConversationCore:
 
             async def dispatch(tool_calls=None, **kw):
                 calls = tool_calls or []
-                for tc in calls:
-                    args_summary = tc.get("arguments", "{}")
-                    if not isinstance(args_summary, str):
-                        args_summary = json.dumps(args_summary, default=str)[:200]
-                    queue.put_nowait(ToolStarted(name=tc.get("tool", "?"), args_summary=args_summary[:200]))
+                call_id_map: Dict[int, str] = {}
+                for idx, tc in enumerate(calls):
+                    t_name = tc.get("tool") or tc.get("name") or "?"
+                    raw_args = tc.get("args") or tc.get("arguments") or {}
+                    if isinstance(raw_args, dict):
+                        args_summary = ", ".join(f"{k}={repr(v)[:30]}" for k, v in raw_args.items())
+                    elif isinstance(raw_args, str):
+                        args_summary = raw_args[:100]
+                    else:
+                        args_summary = str(raw_args)[:100]
+
+                    call_id = tc.get("id") or getattr(tc, "id", None) or f"{t_name}_{uuid.uuid4().hex[:6]}"
+                    call_id_map[idx] = call_id
+                    queue.put_nowait(
+                        ToolStarted(
+                            name=t_name,
+                            args_summary=args_summary,
+                            call_id=call_id,
+                        )
+                    )
                 t0 = time.perf_counter()
                 results = await orig_dispatch(tool_calls=calls, **kw)
                 dur_ms = (time.perf_counter() - t0) * 1000.0
-                for r in results or []:
+                for idx, r in enumerate(results or []):
+                    r_call_id = getattr(r, "call_id", None) or call_id_map.get(idx)
                     queue.put_nowait(
                         ToolFinished(
-                            name=getattr(r, "tool", "?"),
+                            name=getattr(r, "tool", getattr(r, "name", "?")),
                             success=bool(getattr(r, "success", True)),
                             duration_ms=round(dur_ms / max(1, len(results or [])), 2),
+                            call_id=r_call_id,
                         )
                     )
                 return results
@@ -448,6 +466,10 @@ class ConversationCore:
             queue.put_nowait(ToolStarted(name="shell", args_summary=cmd[:200]))
             queue.put_nowait(ToolFinished(name="shell", success=bool(success)))
 
+        def _on_thinking(text: str, title: Optional[str] = None):
+            if text and text.strip():
+                queue.put_nowait(ThinkingDelta(text=text, title=title or "Reasoning"))
+
         from aja.orchestration.direct_loop import DirectLoopHooks
 
         hooks = DirectLoopHooks(
@@ -455,6 +477,7 @@ class ConversationCore:
             on_tool_result=None,
             on_synthesis=None,
             on_quota_exceeded=None,
+            on_thinking=_on_thinking,
         )
         outcome: Dict[str, Any] = {}
         history = session["_working_history"]
@@ -527,8 +550,25 @@ class ConversationCore:
                         continue
                     final_text = text
                     break
+
+        # Extract and emit unparsed <think> blocks if present in final text
+        if final_text and "<think>" in final_text:
+            think_match = re.search(r"<think>(.*?)(?:</think>|$)", final_text, flags=re.DOTALL)
+            if think_match:
+                th_text = think_match.group(1).strip()
+                if th_text:
+                    yield ThinkingDelta(text=th_text, title="Thought Process")
+                final_text = re.sub(r"<think>.*?(?:</think>|$)", "", final_text, flags=re.DOTALL).strip()
+
         if final_text:
-            yield Delta(text=final_text)
+            # Stream final_text in paced chunks so TUI Buffered Stream Processor
+            # visibly animates the response smoothly at 60 FPS
+            words = re.findall(r"\S+|\s+", final_text)
+            chunk_size = 3
+            for i in range(0, len(words), chunk_size):
+                chunk = "".join(words[i : i + chunk_size])
+                yield Delta(text=chunk)
+                await asyncio.sleep(0.012)
         session["history"].extend(history[len(session["history"]) :])
         yield Final(text=final_text, artifacts={"turns": res.get("turns"), "status": res.get("status")})
 

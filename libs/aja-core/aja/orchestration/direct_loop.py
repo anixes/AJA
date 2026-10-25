@@ -114,6 +114,10 @@ class DirectLoopHooks:
     """Called as ``on_resource_attribution(attribution)`` upon loop termination."""
     on_quota_exceeded: Optional[Callable[[Exception, Dict[str, Any]], Any]] = None
     """Called as ``on_quota_exceeded(error, snapshot_data)`` when a resource quota or sandbox is breached."""
+    on_thinking: Optional[Callable[[str, Optional[str]], Any]] = None
+    """Called as ``on_thinking(text, title)`` when reasoning content or preliminary thoughts are produced."""
+    on_step_start: Optional[Callable[[int, str], Any]] = None
+    """Called as ``on_step_start(step_index, description)`` at the beginning of an agent turn."""
 
 
 def _default_history_compressor(history, model=None, provider=None):
@@ -573,6 +577,7 @@ async def run_direct_loop(
             return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
         iteration += 1
+        _dispatch_hook(hooks, "on_step_start", iteration, f"Step {iteration}")
         active_chain_idx = 0
 
         response = None
@@ -693,9 +698,30 @@ async def run_direct_loop(
         if isinstance(response, dict):
             content = response.get("content", "")
             tool_calls = response.get("tool_calls", [])
+            reasoning = response.get("reasoning", "")
         else:
             content = response
             tool_calls = []
+            reasoning = ""
+
+        # Extract <think>...</think> reasoning blocks if present
+        raw_text = content or ""
+        if "<think>" in raw_text:
+            think_match = re.search(r"<think>(.*?)(?:</think>|$)", raw_text, flags=re.DOTALL)
+            if think_match:
+                extracted = think_match.group(1).strip()
+                if extracted:
+                    reasoning = f"{reasoning}\n{extracted}".strip() if reasoning else extracted
+                raw_text = re.sub(r"<think>.*?(?:</think>|$)", "", raw_text, flags=re.DOTALL).strip()
+                content = raw_text
+                if isinstance(response, dict):
+                    response["content"] = content
+
+        if reasoning:
+            _dispatch_hook(hooks, "on_thinking", reasoning, f"Step {iteration} Thought Process")
+        elif content and tool_calls:
+            # Model emitted reasoning/plan text prior to issuing tool calls
+            _dispatch_hook(hooks, "on_thinking", content, f"Step {iteration} Action Plan")
 
         # Filter out hallucinated technical text "[Invoking N tool(s)]" when no actual tool calls were returned
         if not tool_calls and content and re.match(r"^\[Invoking \d+ tool\(s\)\]$", content.strip()):
