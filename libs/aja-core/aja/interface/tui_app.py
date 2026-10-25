@@ -14,10 +14,11 @@ Key Features:
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, NamedTuple
 
 from textual import events
 from textual.app import App, ComposeResult
@@ -36,6 +37,7 @@ from aja.core.events import (
     Delta,
     Error,
     Final,
+    ThinkingDelta,
     ToolFinished,
     ToolStarted,
 )
@@ -713,6 +715,7 @@ class AJATuiApp(App):
         self._active_tool_cards: dict[str, ToolExecutionCard] = {}
         self._sidebar: Optional[SidebarPanel] = None
         self._thinking_spinner: Optional[ThinkingSpinner] = None
+        self._active_thinking_block: Optional[ThinkingBlock] = None
 
     @property
     def core(self) -> Any:
@@ -937,17 +940,36 @@ class AJATuiApp(App):
             if spinner.is_attached:
                 await spinner.remove()
             self._thinking_spinner = None
+            if self._active_thinking_block:
+                self._active_thinking_block.finalize()
+                self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.flush()
                 self._active_assistant_msg = None
 
     def _dispatch_core_event(self, ev: CoreEvent) -> None:
         """Route ConversationCore event to the appropriate TUI widget."""
-        if isinstance(ev, Delta):
+        if isinstance(ev, ThinkingDelta):
+            # OpenCode parity: stream reasoning tokens into collapsible block
+            if self._active_thinking_block is None:
+                block = ThinkingBlock()
+                self._active_thinking_block = block
+                self.conversation_viewport.mount(block)
+                self.conversation_viewport.scroll_end(animate=False)
+            self._active_thinking_block.append_thinking(ev.text, title=ev.title)
+
+        elif isinstance(ev, Delta):
+            # Finalize thinking block on first real response delta
+            if self._active_thinking_block:
+                self._active_thinking_block.finalize()
+                self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.append_delta(ev.text)
 
         elif isinstance(ev, ToolStarted):
+            if self._active_thinking_block:
+                self._active_thinking_block.finalize()
+                self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.flush()
             card = ToolExecutionCard(tool_name=ev.name, args_summary=ev.args_summary)
@@ -957,7 +979,20 @@ class AJATuiApp(App):
 
         elif isinstance(ev, ToolFinished):
             card = self._active_tool_cards.pop(ev.name, None)
-            if card:
+            # OpenCode parity: if diff output is present, render syntax-highlighted DiffCard
+            if getattr(ev, "diff_output", None):
+                diff_card = DiffCard(
+                    tool_name=ev.name,
+                    file_path=getattr(ev, "output_path", None) or "modified_file",
+                    diff_text=ev.diff_output,
+                    duration_ms=ev.duration_ms,
+                    success=ev.success,
+                )
+                if card and card.is_attached:
+                    card.remove()
+                self.conversation_viewport.mount(diff_card)
+                self.conversation_viewport.scroll_end(animate=False)
+            elif card:
                 card.finish(success=ev.success, duration_ms=ev.duration_ms)
                 self.conversation_viewport.scroll_end(animate=False)
             # Feed sidebar tool history
@@ -1190,6 +1225,325 @@ class ApprovalGateCard(Container):
         elif event.button.id == "btn-deny":
             self.post_message(self.Decision(self.approval_id, granted=False))
         self.remove()
+
+
+class ThinkingBlock(Container):
+    """
+    Collapsible reasoning/thinking display widget (OpenCode ThinkingMode parity).
+
+    - Receives streaming ThinkingDelta tokens via append_thinking(text, title=None)
+    - Toggles between 'show' and 'hide' mode via mouse click or key
+    - In show mode: renders full text in a bordered box
+    - In hide mode: collapses to a single dim line showing preview and char count
+    - Title is shown in header if reasoning summary has **Bold Title** prefix
+    - Finalized by finalize() which freezes content and changes header color
+    """
+
+    DEFAULT_CSS = """
+    ThinkingBlock {
+        width: 100%;
+        height: auto;
+        margin: 1 0;
+    }
+
+    ThinkingBlock.show-mode {
+        border: round #8b949e;
+        background: #161b22;
+        padding: 0 1;
+    }
+
+    ThinkingBlock.hide-mode {
+        border: none;
+        background: transparent;
+        padding: 0;
+    }
+
+    ThinkingBlock .thinking-title {
+        color: #c9d1d9;
+        text-style: bold;
+    }
+
+    ThinkingBlock .thinking-toggle {
+        color: #58a6ff;
+    }
+
+    ThinkingBlock .thinking-body {
+        width: 100%;
+        height: auto;
+        max-height: 15;
+        overflow-y: scroll;
+        color: #8b949e;
+        padding-top: 1;
+    }
+
+    ThinkingBlock .thinking-collapsed-line {
+        color: #8b949e;
+        height: 1;
+    }
+
+    ThinkingBlock.finalized .thinking-title {
+        color: #8b949e;
+        text-style: normal;
+    }
+    
+    ThinkingBlock.finalized {
+        border: round #30363d;
+    }
+    """
+
+    mode: reactive[str] = reactive("show")
+    is_finalized: reactive[bool] = reactive(False)
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._raw_text: str = ""
+        self._title: Optional[str] = None
+        self._header_label: Optional[Static] = None
+        self._body_widget: Optional[Static] = None
+        self._collapsed_widget: Optional[Static] = None
+
+    def compose(self) -> ComposeResult:
+        self._header_label = Static("", classes="thinking-title", id=f"th-header-{id(self)}")
+        self._body_widget = Static("", classes="thinking-body", id=f"th-body-{id(self)}")
+        self._collapsed_widget = Static("", classes="thinking-collapsed-line", id=f"th-collapsed-{id(self)}")
+        yield self._header_label
+        yield self._body_widget
+        yield self._collapsed_widget
+
+    def on_mount(self) -> None:
+        self._update_classes()
+        self._rebuild_display()
+
+    def _update_classes(self) -> None:
+        self.remove_class("show-mode", "hide-mode", "finalized")
+        if self.is_finalized:
+            self.add_class("finalized")
+        if self.mode == "show":
+            self.add_class("show-mode")
+        else:
+            self.add_class("hide-mode")
+
+    def watch_mode(self, old_mode: str, new_mode: str) -> None:
+        if self.is_attached:
+            self._update_classes()
+            self._rebuild_display()
+
+    def watch_is_finalized(self, old_val: bool, new_val: bool) -> None:
+        if self.is_attached:
+            self._update_classes()
+            self._rebuild_display()
+
+    def _rebuild_display(self) -> None:
+        if not self.is_attached:
+            return
+        if self.mode == "show":
+            if self._header_label:
+                title_text = f"💭 {self._title}..." if self._title else "💭 Thinking..."
+                if self.is_finalized:
+                    title_text = f"💭 {self._title}" if self._title else "💭 Thought Process"
+                self._header_label.update(f"[bold #c9d1d9]{title_text}[/]  [dim #58a6ff][hide][/dim #58a6ff]")
+                self._header_label.display = True
+            if self._body_widget:
+                self._body_widget.update(self._raw_text or "...")
+                self._body_widget.display = True
+            if self._collapsed_widget:
+                self._collapsed_widget.display = False
+        else:
+            if self._header_label:
+                self._header_label.display = False
+            if self._body_widget:
+                self._body_widget.display = False
+            if self._collapsed_widget:
+                char_count = len(self._raw_text)
+                preview = self._raw_text.replace("\n", " ").strip()[:40]
+                if preview:
+                    preview += "..."
+                else:
+                    preview = "..."
+                status = f"({char_count} chars)" if not self.is_finalized else "thought process"
+                self._collapsed_widget.update(f"[dim]💭 {preview} [{status}] [bold #58a6ff][show][/bold #58a6ff][/dim]")
+                self._collapsed_widget.display = True
+
+    def append_thinking(self, text: str, title: Optional[str] = None) -> None:
+        if title and not self._title:
+            self._title = title
+        self._raw_text += text
+        if self.mode == "show" and self._body_widget and self.is_attached:
+            self._body_widget.update(self._raw_text)
+
+    def finalize(self) -> None:
+        self.is_finalized = True
+        self._rebuild_display()
+
+    def toggle_mode(self) -> None:
+        self.mode = "hide" if self.mode == "show" else "show"
+
+    def on_click(self) -> None:
+        self.toggle_mode()
+
+
+class DiffLine(NamedTuple):
+    kind: str          # '+', '-', ' ', '@@', 'header'
+    old_no: Optional[int]
+    new_no: Optional[int]
+    text: str
+
+
+class DiffCard(Container):
+    """
+    Renders a unified diff from ToolFinished.diff_output with syntax highlighting.
+    OpenCode patch-diff parity.
+    """
+
+    DEFAULT_CSS = """
+    DiffCard {
+        background: #0d1117;
+        border: round #30363d;
+        padding: 0;
+        margin: 1 0;
+        height: auto;
+    }
+
+    DiffCard:hover {
+        border: round #58a6ff;
+    }
+
+    DiffCard .diff-header {
+        width: 100%;
+        height: 1;
+        padding: 0 1;
+        background: #161b22;
+        color: #c9d1d9;
+        border-bottom: solid #30363d;
+    }
+
+    DiffCard .diff-body {
+        width: 100%;
+        height: auto;
+        max-height: 20;
+        overflow-y: scroll;
+        padding: 0 1;
+    }
+
+    DiffCard.diff-collapsed .diff-body {
+        display: none;
+    }
+    """
+
+    def __init__(
+        self,
+        tool_name: str,
+        file_path: str,
+        diff_text: str,
+        duration_ms: float = 0.0,
+        success: bool = True,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.tool_name = tool_name
+        self.file_path = file_path
+        self.duration_ms = duration_ms
+        self.success = success
+        self._raw_diff_text = diff_text
+        self._parsed_lines: List[DiffLine] = []
+        self._is_collapsed = False
+        
+        try:
+            self._parsed_lines = self._parse_diff(diff_text)
+        except Exception:
+            self._parsed_lines = [DiffLine(" ", None, None, line) for line in diff_text.splitlines()]
+
+    def compose(self) -> ComposeResult:
+        status_icon = "✔" if self.success else "✘"
+        status_color = "#3fb950" if self.success else "#f85149"
+        
+        yield Static(
+            f"[bold #58a6ff]📄 {self.tool_name}[/] [white]{self.file_path}[/] [{status_color}]{status_icon}[/] [dim]({int(self.duration_ms)}ms)[/]  [dim italic]— click to toggle diff[/dim italic]",
+            classes="diff-header",
+            id=f"diff-hdr-{id(self)}",
+        )
+        yield Static(
+            self._render_diff_lines(),
+            classes="diff-body",
+            id=f"diff-bdy-{id(self)}",
+        )
+
+    def on_click(self) -> None:
+        self.toggle_collapse()
+
+    def toggle_collapse(self) -> None:
+        self._is_collapsed = not self._is_collapsed
+        if self._is_collapsed:
+            self.add_class("diff-collapsed")
+        else:
+            self.remove_class("diff-collapsed")
+
+    def _parse_diff(self, diff_text: str) -> List[DiffLine]:
+        lines = diff_text.splitlines()
+        result: List[DiffLine] = []
+        current_old_line = 0
+        current_new_line = 0
+        hunk_re = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+        for line in lines:
+            match = hunk_re.match(line)
+            if match:
+                start_old = int(match.group(1))
+                start_new = int(match.group(2))
+                current_old_line = start_old
+                current_new_line = start_new
+                result.append(DiffLine("@@", None, None, line))
+                continue
+            
+            if not line:
+                result.append(DiffLine(" ", current_old_line, current_new_line, ""))
+                current_old_line += 1
+                current_new_line += 1
+                continue
+
+            prefix = line[0]
+            content = line[1:] if len(line) > 1 else ""
+
+            if prefix == "+":
+                result.append(DiffLine("+", None, current_new_line, content))
+                current_new_line += 1
+            elif prefix == "-":
+                result.append(DiffLine("-", current_old_line, None, content))
+                current_old_line += 1
+            elif prefix == " ":
+                result.append(DiffLine(" ", current_old_line, current_new_line, content))
+                current_old_line += 1
+                current_new_line += 1
+            else:
+                result.append(DiffLine("header", None, None, line))
+
+        return result
+
+    def _render_diff_lines(self) -> str:
+        markup_parts: List[str] = []
+        for dl in self._parsed_lines:
+            safe_content = dl.text.replace("[", "\\[").replace("]", "\\]")
+            if dl.kind == "@@":
+                markup_parts.append(f"[dim #58a6ff]{safe_content}[/]\n")
+            elif dl.kind == "+":
+                num_str = f"{dl.new_no:>4}" if dl.new_no is not None else "    "
+                markup_parts.append(
+                    f"[on #0d2117][#3fb950]{num_str} + {safe_content}[/][/]\n"
+                )
+            elif dl.kind == "-":
+                num_str = f"{dl.old_no:>4}" if dl.old_no is not None else "    "
+                markup_parts.append(
+                    f"[on #2d1116][#f85149]{num_str} - {safe_content}[/][/]\n"
+                )
+            elif dl.kind == " ":
+                old_num = f"{dl.old_no:>4}" if dl.old_no is not None else "    "
+                markup_parts.append(
+                    f"[dim #555555]{old_num}[/]   [#8b949e]{safe_content}[/]\n"
+                )
+            else:
+                markup_parts.append(f"[dim #c9d1d9]{safe_content}[/]\n")
+
+        return "".join(markup_parts)
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,10 @@ from unittest.mock import MagicMock, patch
 from aja.interface.tui_app import (
     AJATuiApp,
     AssistantMessage,
+    DiffCard,
+    DiffLine,
     ModeBadge,
+    ThinkingBlock,
     ToolExecutionCard,
     WelcomeBanner,
 )
@@ -90,3 +93,72 @@ def test_assistant_message_buffering():
     # Finalize with full markdown
     msg.finalize("# Welcome to AJA\nEverything looks good.")
     assert msg._rendered_text == "# Welcome to AJA\nEverything looks good."
+
+
+def test_thinking_block_lifecycle():
+    """Verify ThinkingBlock reasoning stream accumulation, mode toggle, and finalization."""
+    tb = ThinkingBlock()
+    assert tb.mode == "show"
+    assert tb.is_finalized is False
+
+    tb.append_thinking("Analyzing the problem...", title="Deep Reasoning")
+    tb.append_thinking(" Next step is verified.")
+    assert tb._title == "Deep Reasoning"
+    assert "Analyzing the problem... Next step is verified." in tb._raw_text
+
+    # Mode toggle
+    tb.toggle_mode()
+    assert tb.mode == "hide"
+    tb.toggle_mode()
+    assert tb.mode == "show"
+
+    # Finalize
+    tb.finalize()
+    assert tb.is_finalized is True
+
+
+def test_diff_card_parsing_and_rendering():
+    """Verify DiffCard parses unified diff lines and colors hunks, additions, deletions."""
+    raw_diff = (
+        "@@ -1,3 +1,4 @@\n"
+        " def greet():\n"
+        "-    return 'hello'\n"
+        "+    # greeting\n"
+        "+    return 'hello world'\n"
+    )
+    card = DiffCard(
+        tool_name="replace_file_content",
+        file_path="foo.py",
+        diff_text=raw_diff,
+        duration_ms=85.0,
+        success=True,
+    )
+
+    assert len(card._parsed_lines) == 5
+    assert card._parsed_lines[0].kind == "@@"
+    assert card._parsed_lines[1].kind == " "
+    assert card._parsed_lines[2].kind == "-"
+    assert card._parsed_lines[3].kind == "+"
+    assert card._parsed_lines[4].kind == "+"
+
+    # Verify line numbers
+    assert card._parsed_lines[1].old_no == 1
+    assert card._parsed_lines[2].old_no == 2
+    assert card._parsed_lines[3].new_no == 2
+    assert card._parsed_lines[4].new_no == 3
+
+    # Verify Rich markup generation
+    rendered = card._render_diff_lines()
+    assert "[on #0d2117][#3fb950]" in rendered  # green add
+    assert "[on #2d1116][#f85149]" in rendered  # red del
+    assert "[dim #58a6ff]" in rendered          # hunk header
+
+    # Verify toggle collapse
+    assert card._is_collapsed is False
+    card.toggle_collapse()
+    assert card._is_collapsed is True
+    assert "diff-collapsed" in card.classes
+    card.toggle_collapse()
+    assert card._is_collapsed is False
+    assert "diff-collapsed" not in card.classes
+
