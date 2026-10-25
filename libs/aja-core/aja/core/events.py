@@ -7,10 +7,11 @@ Stdlib-only: this module must stay importable without any AJA heavy deps.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 
 __all__ = [
     "Delta",
+    "ThinkingDelta",
     "ToolStarted",
     "ToolFinished",
     "ApprovalRequested",
@@ -28,6 +29,20 @@ class Delta:
 
 
 @dataclass
+class ThinkingDelta:
+    """Incremental reasoning/thinking token from the model's chain-of-thought.
+
+    Emitted before the final answer delta stream begins.
+    Rendered as a collapsible 'Thinking...' block in the TUI.
+    title is set once when the first reasoning summary header is detected,
+    following OpenCode's reasoningSummary(**Title**\\n\\nbody) convention.
+    """
+
+    text: str
+    title: Optional[str] = None  # bold heading extracted from reasoning summary
+
+
+@dataclass
 class ToolStarted:
     """A tool invocation has been dispatched."""
 
@@ -42,6 +57,8 @@ class ToolFinished:
     name: str
     success: bool
     duration_ms: float = 0
+    diff_output: Optional[str] = None   # unified diff string when tool edited files
+    output_path: Optional[str] = None   # file path that was modified
 
 
 @dataclass
@@ -67,10 +84,12 @@ class Final:
 
     text: str
     artifacts: Dict[str, Any] = field(default_factory=dict)
+    usage: Optional[Any] = None     # token usage object (provider-specific)
 
 
 CoreEvent = Union[
     Delta,
+    ThinkingDelta,
     ToolStarted,
     ToolFinished,
     ApprovalRequested,

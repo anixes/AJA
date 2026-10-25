@@ -306,12 +306,9 @@ class AJAShell(App):
         except Exception as e:
             self.log_aja(f"Execution failed: {e}")
 
+# Re-export modern OpenCode desktop TUI app
+from aja.interface.tui_app import AJATuiApp, run_tui_app
+
 
 if __name__ == "__main__":
-    # Integration point for main.py
-    provider = "google"
-    model = "gemini-2.0-flash"  # Use a stable default
-    key = os.getenv("GEMINI_API_KEY") or "dummy"
-
-    app = AJAShell(provider, key, model)
-    app.run()
+    run_tui_app()

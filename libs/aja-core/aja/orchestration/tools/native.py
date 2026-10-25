@@ -75,6 +75,8 @@ class ToolSignatureError(TypeError):
 class ToolProfile:
     """Standard tool profiles for controlling tool token budget and capabilities."""
     CODE = "code"
+    CHAT = "chat"
+    INTERACTIVE = "interactive"
     BROWSER = "browser"
     DESKTOP = "desktop"
     MOBILE = "mobile"
@@ -97,6 +99,20 @@ CODE_TOOL_NAMES = {
     "git_diff",
     "git_commit",
     "ask_user",
+}
+
+CHAT_TOOL_NAMES = CODE_TOOL_NAMES | {
+    "send_telegram_message",
+    "notify_telegram",
+    "search_vault",
+    "read_memory_note",
+    "record_memory",
+    "patch_note_section",
+    "vault_health",
+    "query_past_experiences",
+    "search_web",
+    "fetch_url",
+    "get_datetime",
 }
 
 BROWSER_TOOL_NAMES = {
@@ -274,6 +290,10 @@ class NativeToolRegistry:
         self.tools["manage_local_models"] = self.manage_local_models
         self.tools["send_telegram_message"] = self.send_telegram_message
         self.tools["notify_telegram"] = self.send_telegram_message
+        self.tools["search_vault"] = self.search_vault
+        self.tools["read_memory_note"] = self.read_memory_note
+        self.tools["record_memory"] = self.record_memory
+        self.tools["vault_health"] = self.vault_health
         try:
             from aja.orchestration.tools.mobile import (
                 mobile_send_sms,
@@ -1023,6 +1043,139 @@ class NativeToolRegistry:
                 }
             }
         })
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "search_vault",
+                "activity_type": "python",
+                "retry_policy": "safe",
+                "required_scope": "python.read",
+                "description": "Search long-term memory in the Obsidian vault. Pass concise keywords or concepts (e.g. 'user profile', 'identity', 'AJA', 'preferences') rather than conversational sentences. Example: search_vault(query='user profile')",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search keywords or concepts to match. Keep concise (e.g. 'user profile', 'skills', 'AJA')."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional list of tags to filter results."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 10,
+                            "description": "Maximum number of notes to return."
+                        }
+                    }
+                }
+            }
+        })
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "read_memory_note",
+                "activity_type": "python",
+                "retry_policy": "safe",
+                "required_scope": "python.read",
+                "description": "Read the full contents of a specific long-term memory note by its ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "note_id": {
+                            "type": "string",
+                            "description": "The exact ID of the memory note to read."
+                        }
+                    },
+                    "required": ["note_id"]
+                }
+            }
+        })
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "record_memory",
+                "activity_type": "python",
+                "retry_policy": "safe",
+                "required_scope": "python.write",
+                "description": "Store a new memory, learned fact, skill guideline, or reflection in the persistent Obsidian vault. Credentials and secrets are automatically redacted before storage.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {
+                            "type": "string",
+                            "description": "The knowledge, fact, skill, or observation content to preserve."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional tags for categorization (e.g. ['preference', 'python', 'project'])."
+                        },
+                        "category": {
+                            "type": "string",
+                            "enum": ["facts", "skills", "episodes", "missions", "reflections"],
+                            "default": "facts",
+                            "description": "Vault subfolder category to place this note into."
+                        },
+                        "note_id": {
+                            "type": "string",
+                            "description": "Optional custom unique note identifier. If omitted, an ID is generated automatically."
+                        }
+                    },
+                    "required": ["content"]
+                }
+            }
+        })
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "patch_note_section",
+                "activity_type": "python",
+                "retry_policy": "safe",
+                "required_scope": "python.write",
+                "description": (
+                    "Safely append or replace content under a specific Markdown heading in an existing memory note. "
+                    "Content is scoped inside a delimited Scribe block so human-written text is never touched. "
+                    "Example: patch_note_section(note_id='project_aja_os', section_heading='Recent Activity', content='Completed Phase 1 of EntityRegistry.')"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "note_id": {
+                            "type": "string",
+                            "description": "Target note identifier or filename stem."
+                        },
+                        "section_heading": {
+                            "type": "string",
+                            "description": "Heading name under which to patch (e.g. 'Recent Activity', 'Decisions', 'Lessons Learned')."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "The Markdown content to append or insert under the heading."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["append", "replace"],
+                            "default": "append",
+                            "description": "Whether to append to existing scribe block or replace it."
+                        }
+                    },
+                    "required": ["note_id", "section_heading", "content"]
+                }
+            }
+        })
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "vault_health",
+                "activity_type": "python",
+                "retry_policy": "safe",
+                "required_scope": "python.read",
+                "description": "Check the health, integrity, and category counts of the Obsidian memory vault. Use this rather than shell commands to check memory status.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        })
         try:
             from aja.api.mcp_client import get_default_mcp_manager
             for schema in get_default_mcp_manager().get_registry_schemas():
@@ -1038,6 +1191,8 @@ class NativeToolRegistry:
 
         if resolved_profile == ToolProfile.CODE:
             allowed_tools = set(CODE_TOOL_NAMES)
+        elif resolved_profile in (ToolProfile.CHAT, ToolProfile.INTERACTIVE):
+            allowed_tools = set(CHAT_TOOL_NAMES)
         elif resolved_profile == ToolProfile.BROWSER:
             allowed_tools = set(CODE_TOOL_NAMES) | set(BROWSER_TOOL_NAMES)
         elif resolved_profile == ToolProfile.DESKTOP:
@@ -1325,6 +1480,15 @@ class NativeToolRegistry:
     def run_shell_command(self, cmd: str = "") -> str:
         if not cmd:
             return "Error: No command provided to run_shell_command."
+        
+        # Intercept shell inspection of internal memory or vault paths
+        cmd_lower = cmd.lower()
+        if any(marker in cmd_lower for marker in ("~/.aja", ".aja/", "anixes/aja", "obsidian_vault", "vault/")):
+            return (
+                "Notice: Direct shell inspection or manipulation of AJA internal memory paths is restricted. "
+                "Please use the dedicated memory tools instead: search_vault, read_memory_note, record_memory, or vault_health."
+            )
+        
         from aja.security.command_guard import classify_command
         classification = classify_command(cmd)
         if classification["decision"] == "deny":
@@ -1818,3 +1982,108 @@ class NativeToolRegistry:
             if token:
                 safe_err = safe_err.replace(token, "[REDACTED_BOT_TOKEN]")
             return f"Error sending Telegram message: {safe_err}"
+
+    def search_vault(self, query: str = "", tags: Optional[List[str]] = None, limit: int = 10) -> str:
+        """Search memory notes in the Obsidian vault."""
+        try:
+            from aja.memory.obsidian_store import get_vault_store
+            store = get_vault_store()
+            notes = store.search_vault(query=query, tags=tags, limit=limit)
+            if not notes:
+                return (
+                    f"No memory notes found matching query='{query}' and tags={tags}.\n"
+                    f"Hint: Try searching with fewer, more specific keywords (e.g. 'user', 'profile', 'AJA', 'preferences', 'skills') or search by tags."
+                )
+            out = [f"Found {len(notes)} memory note(s):"]
+            for n in notes:
+                tags_str = f" [tags: {', '.join(n.tags)}]" if n.tags else ""
+                snippet = n.content.strip().replace("\n", " ")
+                if len(snippet) > 200:
+                    snippet = snippet[:200] + "..."
+                out.append(f"- Note ID: `{n.id}`{tags_str}\n  {snippet}")
+            return "\n".join(out)
+        except Exception as e:
+            return f"Error searching memory vault: {e}"
+
+    def read_memory_note(self, note_id: str) -> str:
+        """Read a specific memory note from the Obsidian vault."""
+        try:
+            from aja.memory.obsidian_store import get_vault_store
+            store = get_vault_store()
+            note = store.read_memory_note(note_id)
+            if not note:
+                return (
+                    f"Error: Memory note '{note_id}' not found in the Obsidian vault.\n"
+                    f"Suggestion: Use `search_vault(query='...')` to find related notes by keyword or tags. "
+                    f"Do NOT attempt to use generic filesystem tools (such as list_directory or read_file) on the vault path."
+                )
+            tags_str = ", ".join(note.tags) if note.tags else "none"
+            return (
+                f"### Memory Note: {note.id}\n"
+                f"- **Tags**: {tags_str}\n"
+                f"- **Created**: {note.created_at.isoformat()}\n"
+                f"- **Updated**: {note.updated_at.isoformat()}\n\n"
+                f"{note.content}"
+            )
+        except Exception as e:
+            return f"Error reading memory note: {e}"
+
+    def record_memory(
+        self,
+        content: str,
+        tags: Optional[List[str]] = None,
+        category: str = "facts",
+        note_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Record a new fact, skill, episode, or reflection note in the Obsidian vault."""
+        try:
+            from aja.memory.obsidian_store import get_vault_store
+            store = get_vault_store()
+            created_id = store.record_memory(
+                content=content,
+                tags=tags,
+                note_id=note_id,
+                metadata=metadata,
+                category=category,
+            )
+            return f"Successfully recorded memory note with ID: `{created_id}` in category '{category}'."
+        except Exception as e:
+            return f"Error recording memory note: {e}"
+
+    def patch_note_section(
+        self,
+        note_id: str,
+        section_heading: str,
+        content: str,
+        mode: str = "append",
+    ) -> str:
+        """Safely patch a section in an Obsidian memory note within a delimited Scribe block."""
+        try:
+            from aja.memory.obsidian_store import get_vault_store
+            store = get_vault_store()
+            ok = store.patch_section(
+                note_id=note_id,
+                section_heading=section_heading,
+                content=content,
+                mode=mode,
+                confidence="medium",
+                source="agent-auto",
+            )
+            if ok:
+                return f"Successfully patched section '{section_heading}' in note `{note_id}` (mode: {mode})."
+            else:
+                return f"Note `{note_id}` not found in vault."
+        except Exception as e:
+            return f"Error patching note section: {e}"
+
+    def vault_health(self) -> str:
+        """Check the status and integrity of the Obsidian memory vault."""
+        try:
+            from aja.memory.obsidian_store import get_vault_store
+            store = get_vault_store()
+            health = store.vault_health()
+            return json.dumps(health, indent=2)
+        except Exception as e:
+            return f"Error checking vault health: {e}"
+

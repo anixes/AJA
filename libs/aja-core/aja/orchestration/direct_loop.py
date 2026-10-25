@@ -43,7 +43,29 @@ import uuid
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["DirectLoopHooks", "ResourceAttribution", "run_direct_loop"]
+__all__ = [
+    "DirectLoopHooks",
+    "ResourceAttribution",
+    "run_direct_loop",
+    "resolve_tool_profile",
+]
+
+
+def resolve_tool_profile(tool_profile: Optional[str] = None, interactive: bool = False) -> str:
+    """Resolve the effective tool profile for an execution loop.
+    
+    Precedence:
+    1. Explicit tool_profile argument
+    2. AJA_TOOL_PROFILE environment variable
+    3. 'chat' if interactive session
+    4. 'code' for background / batch execution
+    """
+    if tool_profile is not None:
+        return tool_profile
+    env_profile = os.environ.get("AJA_TOOL_PROFILE")
+    if env_profile:
+        return env_profile
+    return "chat" if interactive else "code"
 
 
 @dataclass
@@ -115,6 +137,19 @@ def _default_trace_id_fn() -> str:
     from aja.observability.telemetry import get_trace_id
 
     return get_trace_id()
+
+
+def _dispatch_hook(hooks: Any, hook_name: str, *args, **kwargs) -> Any:
+    """Safely dispatch a hook callback without raising AttributeError on partial namespaces."""
+    if not hooks:
+        return None
+    hook = getattr(hooks, hook_name, None)
+    if callable(hook):
+        try:
+            return hook(*args, **kwargs)
+        except Exception as e:
+            logger.debug("%s hook failed: %s", hook_name, e)
+    return None
 
 
 def _extract_bash_commands(content: str) -> List[str]:
@@ -465,7 +500,7 @@ async def run_direct_loop(
             {"role": "user", "content": f"Please execute this task directly: {objective}"}
         ]
 
-    effective_profile = tool_profile if tool_profile is not None else os.environ.get("AJA_TOOL_PROFILE", "code")
+    effective_profile = resolve_tool_profile(tool_profile=tool_profile, interactive=interactive)
     try:
         tool_schemas = tools_registry.get_schemas(interactive=interactive, profile=effective_profile)
     except TypeError:
@@ -534,11 +569,7 @@ async def run_direct_loop(
             quota_tracker.check_time_limit()
         except TimeQuotaExceededError as e:
             logger.warning("[DirectLoop] Time quota exceeded: %s", e)
-            if hooks and hooks.on_quota_exceeded:
-                try:
-                    hooks.on_quota_exceeded(e, quota_tracker.get_attribution_data())
-                except Exception as hook_err:
-                    logger.debug("on_quota_exceeded hook failed: %s", hook_err)
+            _dispatch_hook(hooks, "on_quota_exceeded", e, quota_tracker.get_attribution_data())
             return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
         iteration += 1
@@ -716,11 +747,7 @@ async def run_direct_loop(
                         quota_tracker.record_subprocess_call()
                     except SubprocessQuotaExceededError as e:
                         logger.warning("[DirectLoop] Subprocess quota exceeded: %s", e)
-                        if hooks and hooks.on_quota_exceeded:
-                            try:
-                                hooks.on_quota_exceeded(e, quota_tracker.get_attribution_data())
-                            except Exception as hook_err:
-                                logger.debug("on_quota_exceeded hook failed: %s", hook_err)
+                        _dispatch_hook(hooks, "on_quota_exceeded", e, quota_tracker.get_attribution_data())
                         return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
                 # 2. File write / modification / deletion tools
@@ -756,11 +783,7 @@ async def run_direct_loop(
                         quota_tracker.check_and_reserve_write(size_bytes=size_bytes, target_path=target_path)
                     except (DiskQuotaExceededError, SandboxViolationError) as e:
                         logger.warning("[DirectLoop] Disk/Sandbox quota violation on tool '%s': %s", t_name_lower, e)
-                        if hooks and hooks.on_quota_exceeded:
-                            try:
-                                hooks.on_quota_exceeded(e, quota_tracker.get_attribution_data())
-                            except Exception as hook_err:
-                                logger.debug("on_quota_exceeded hook failed: %s", hook_err)
+                        _dispatch_hook(hooks, "on_quota_exceeded", e, quota_tracker.get_attribution_data())
                         return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
                 # 3. Read / inspection tools (sandboxing)
@@ -782,11 +805,7 @@ async def run_direct_loop(
                             )
                         except SandboxViolationError as e:
                             logger.warning("[DirectLoop] Sandbox violation on read tool '%s': %s", t_name_lower, e)
-                            if hooks and hooks.on_quota_exceeded:
-                                try:
-                                    hooks.on_quota_exceeded(e, quota_tracker.get_attribution_data())
-                                except Exception as hook_err:
-                                    logger.debug("on_quota_exceeded hook failed: %s", hook_err)
+                            _dispatch_hook(hooks, "on_quota_exceeded", e, quota_tracker.get_attribution_data())
                             return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
                 quota_tracker.record_tool_call()
@@ -1225,11 +1244,7 @@ async def run_direct_loop(
                 quota_tracker.record_subprocess_call()
             except SubprocessQuotaExceededError as e:
                 logger.warning("[DirectLoop] Subprocess quota exceeded for bash command: %s", e)
-                if hooks and hooks.on_quota_exceeded:
-                    try:
-                        hooks.on_quota_exceeded(e, quota_tracker.get_attribution_data())
-                    except Exception as hook_err:
-                        logger.debug("on_quota_exceeded hook failed: %s", hook_err)
+                _dispatch_hook(hooks, "on_quota_exceeded", e, quota_tracker.get_attribution_data())
                 return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
             if dry_run:

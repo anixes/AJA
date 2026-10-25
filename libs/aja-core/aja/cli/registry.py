@@ -38,11 +38,19 @@ _ALIASES: Dict[str, str] = {
     "workspace": "serve",
     "workspaces": "serve",
     "live": "chat",
-    "ui": "chat",
-    "tui": "chat",
+    "ui": "tui",
+    "tui": "tui",
     "direct": "chat",
     "daemon": "serve",
+    "repl": "chat",
 }
+
+
+def _launch_tui():
+    """Launches the modern OpenCode-parity Textual desktop TUI app."""
+    from aja.interface.tui_app import run_tui_app
+
+    run_tui_app()
 
 
 def _launch_repl():
@@ -147,7 +155,10 @@ class CommandRegistry:
 
     def dispatch(self, args: List[str], agent_mode: bool = False):
         if not args:
-            _launch_repl()
+            if sys.stdout.isatty() and not agent_mode and "--repl" not in sys.argv:
+                _launch_tui()
+            else:
+                _launch_repl()
             return
 
         raw_cmd = args[0].lower()
@@ -219,6 +230,9 @@ class CommandRegistry:
                 no_plan=no_plan,
                 model=model,
             )
+
+        elif cmd == "tui":
+            _launch_tui()
 
         elif cmd == "chat":
             _launch_repl()
@@ -311,6 +325,11 @@ class CommandRegistry:
                 print_error("Usage: aja pickup <code>")
             else:
                 cmd_pickup(args[1])
+
+        elif cmd == "index-vault":
+            from aja.cli.commands.index_vault import cmd_index_vault
+
+            cmd_index_vault(args[1:])
 
         elif cmd == "reindex-embeddings":
             from aja.cli.commands.reindex_embeddings import cmd_reindex_embeddings

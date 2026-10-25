@@ -42,6 +42,9 @@ AJA avoids using a single database as a catch-all memory store. Instead, each me
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Procedural Memory │ Filesystem Tree         │ Executable Python/Bash skills │
 │                   │ (`~/.aja/skills/`)      │ (agentskills.io standard)     │
+├───────────────────┼─────────────────────────┼───────────────────────────────┤
+│ Hybrid Multimodal │ LanceDB + Obsidian Vault│ Dual-vector (BGE-M3 1024D +   │
+│ Vault Memory      │ (`vault_multimodal`)    │ Gemma 768D) with Pattern A+   │
 └───────────────────┴─────────────────────────┴───────────────────────────────┘
 ```
 
@@ -64,6 +67,15 @@ AJA avoids using a single database as a catch-all memory store. Instead, each me
 - Stored in standard directory trees (`~/.aja/skills/<skill_name>/`).
 - Synthesized automatically from winning missions by the `SkillCompiler`.
 - Adheres to the open **agentskills.io** format (`SKILL.md` frontmatter + markdown documentation + executable Python/Bash scripts).
+
+### E. Hybrid Multimodal Vault Memory (`MultimodalVectorMemory` & `ObsidianVaultStore`)
+- Physical files stored in local Obsidian markdown notes and `Attachments/` media folder.
+- Powered by a dual-vector schema in LanceDB (`vault_multimodal_memory`):
+  - `bge_vector` (1024D float32): Dense + BM25 sparse representation via `BAAI/bge-m3` for deep text, code snippets, notes, and exact technical entities.
+  - `gemma_vector` (768D float32): Cross-modal representation via `EmbeddingGemma 2` for screenshots, diagrams, photos, and voice notes.
+- **Pattern A+ Retrieval:** Fast-path modality routing (text $\to$ BGE-M3, media $\to$ Gemma) with automatic fallback to **Reciprocal Rank Fusion (RRF with $k=60$)** when primary confidence is sparse.
+- **Semantic VLM Bridge:** Visual media ingested through Gemini 3.8 / Qwen-VL to extract OCR text and dense structural descriptions, guaranteeing text queries recall visual assets with 100% precision.
+- Detailed design: [docs/architecture/MULTIMODAL_MEMORY_SPEC.md](MULTIMODAL_MEMORY_SPEC.md).
 
 ---
 

@@ -42,20 +42,38 @@ from typing import List, Optional
 logger = logging.getLogger(__name__)
 
 # Model identifiers -----------------------------------------------------------
-# Registry of supported embedding models. All entries MUST be 384-dim so the
-# fixed-size LanceDB Arrow columns (memory/vector.py) stay valid. Switching
-# models changes the vector space: run 'aja reindex-embeddings' afterwards.
+# Registry of supported embedding models.
+# Supports 384-dim (MiniLM, bge-small) and 1024-dim (bge-m3).
+# Switching models changes the vector space: run 'aja reindex-embeddings' afterwards.
 EMBEDDING_MODELS: dict = {
     "all-MiniLM-L6-v2": {
         "st": "all-MiniLM-L6-v2",
         "fastembed": "sentence-transformers/all-MiniLM-L6-v2",
+        "dim": 384,
     },
     "bge-small-en-v1.5": {
         "st": "BAAI/bge-small-en-v1.5",
         "fastembed": "BAAI/bge-small-en-v1.5",
+        "dim": 384,
+    },
+    "bge-m3": {
+        "st": r"E:\Models\bge-m3" if os.path.exists(r"E:\Models\bge-m3") else "BAAI/bge-m3",
+        "fastembed": "BAAI/bge-m3",
+        "dim": 1024,
+    },
+    "embeddinggemma-2": {
+        "st": r"E:\Models\embeddinggemma-2" if os.path.exists(r"E:\Models\embeddinggemma-2") else "google/embeddinggemma-2",
+        "fastembed": "google/embeddinggemma-2",
+        "dim": 768,
     },
 }
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+
+def get_model_dimension(model_key: Optional[str] = None) -> int:
+    """Returns the vector dimension for the given or active embedding model."""
+    key = model_key or get_active_model()
+    spec = EMBEDDING_MODELS.get(key, {})
+    return spec.get("dim", 384)
 
 # Back-compat constants (default model identifiers).
 MINILM_MODEL_NAME = DEFAULT_EMBEDDING_MODEL
@@ -205,13 +223,15 @@ def get_active_backend() -> str:
     return "onnx" if _fastembed_available() else "sentence_transformers"
 
 
-def get_embedding_service() -> "EmbeddingService":
-    """Returns the process-wide EmbeddingService singleton.
+def get_embedding_service(model_name: Optional[str] = None) -> "EmbeddingService":
+    """Returns the process-wide EmbeddingService singleton or model-specific instance.
 
     A shared singleton matters because the vector cache is keyed on text
     alone; per-call instances would fragment it.
     """
     global _SERVICE
+    if model_name:
+        return EmbeddingService(model_name=model_name)
     if _SERVICE is None:
         _SERVICE = EmbeddingService()
     return _SERVICE
@@ -262,12 +282,29 @@ class EmbeddingService:
     directly — the cache is global, but a shared service keeps intent clear.
     """
 
-    def __init__(self, dim: int = 384):
+    def __init__(self, dim: Optional[int] = None, model_name: Optional[str] = None):
         """
         Initializes the service.
-        `dim` is used primarily for the mock fallback if the model is missing.
+        `dim` is used primarily for mock fallback or explicit dimension overrides.
+        `model_name` allows targeting a specific registered model (e.g. 'bge-m3').
         """
-        self.dim = dim
+        self._configured_dim = dim
+        self._model_name = model_name
+        self._local_model = None
+
+    @property
+    def dim(self) -> int:
+        if self._configured_dim is not None:
+            return self._configured_dim
+        return get_model_dimension(self._model_name)
+
+    @dim.setter
+    def dim(self, value: int):
+        self._configured_dim = value
+
+    def get_dimension(self) -> int:
+        """Returns the vector dimension for the active embedding model."""
+        return self.dim
 
     def get_model_name(self) -> str:
         """Returns the identifier of the active embedding model."""
@@ -319,7 +356,8 @@ class EmbeddingService:
         if missing:
             self._load_model()
             batch_texts = [texts[i] for i in missing]
-            if _ONNX_MODEL is not None:
+            active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
+            if _ONNX_MODEL is not None and not self._model_name:
                 import numpy as np
 
                 vectors = list(_ONNX_MODEL.embed(batch_texts))
@@ -327,10 +365,10 @@ class EmbeddingService:
                     v.tolist() if isinstance(v, np.ndarray) else list(v)
                     for v in vectors
                 ]
-            elif _SENTENCE_MODEL is not None:
+            elif active_st is not None:
                 import numpy as np
 
-                vectors = _SENTENCE_MODEL.encode(batch_texts)
+                vectors = active_st.encode(batch_texts)
                 computed = [
                     v.tolist() if isinstance(v, np.ndarray) else list(v)
                     for v in vectors
@@ -345,18 +383,21 @@ class EmbeddingService:
 
     def _load_model(self) -> None:
         global _SENTENCE_MODEL, _ONNX_MODEL, _MODEL_LOADED
-        if _MODEL_LOADED:
+        if self._model_name and self._local_model is not None:
+            return
+        if not self._model_name and _MODEL_LOADED:
             return
 
         if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
-            _MODEL_LOADED = True
+            if not self._model_name:
+                _MODEL_LOADED = True
             return
 
         backend = get_active_backend()
-        model_key = get_active_model()
+        model_key = self._model_name if self._model_name else get_active_model()
         spec = EMBEDDING_MODELS[model_key]
         try:
-            if backend == "onnx":
+            if backend == "onnx" and not self._model_name:
                 try:
                     # fastembed with MiniLM weights => vector-compatible with the
                     # sentence-transformers path (same model, same 384-dim output).
@@ -369,7 +410,7 @@ class EmbeddingService:
                     raise
                 logger.info("Loading ONNX embedding model (%s) via fastembed...", spec["fastembed"])
                 _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"])
-            elif backend == "sentence_transformers":
+            elif backend == "sentence_transformers" or self._model_name:
                 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
                 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
                 with warnings.catch_warnings():
@@ -385,11 +426,16 @@ class EmbeddingService:
                     logger.info("Loading sentence-transformers model (%s)...", spec["st"])
                     # Always prefer local cache to run 100% offline without phoning home
                     try:
-                        _SENTENCE_MODEL = SentenceTransformer(spec["st"], local_files_only=True)
+                        st_inst = SentenceTransformer(spec["st"], local_files_only=True)
                     except TypeError:
-                        _SENTENCE_MODEL = SentenceTransformer(spec["st"])
+                        st_inst = SentenceTransformer(spec["st"])
                     except Exception:
-                        _SENTENCE_MODEL = SentenceTransformer(spec["st"])
+                        st_inst = SentenceTransformer(spec["st"])
+
+                    if self._model_name:
+                        self._local_model = st_inst
+                    else:
+                        _SENTENCE_MODEL = st_inst
             elif backend == "llama_cpp":
                 _MODEL_LOADED = True
                 return
@@ -445,18 +491,19 @@ class EmbeddingService:
                 return vec
             logger.debug("llama.cpp embeddings returned None, falling back to local model.")
 
-        if _ONNX_MODEL is not None:
+        active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
+        if _ONNX_MODEL is not None and not self._model_name:
             import numpy as np
 
             vec = next(iter(_ONNX_MODEL.embed([text])))
             if isinstance(vec, np.ndarray):
                 return vec.tolist()
             return list(vec)
-        if _SENTENCE_MODEL is not None:
+        if active_st is not None:
             # sentence-transformers returns a numpy array, convert to standard python float list
             import numpy as np
 
-            vec = _SENTENCE_MODEL.encode(text)
+            vec = active_st.encode(text)
             if isinstance(vec, np.ndarray):
                 return vec.tolist()
             return list(vec)

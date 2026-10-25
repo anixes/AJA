@@ -241,6 +241,7 @@ graph TD
 | Feature | Description |
 |---------|-------------|
 | **Bi-Temporal Graph Memory** | Dual-timeline SQLite FTS5 knowledge graph eliminating vector memory collisions |
+| **Hybrid Multimodal Memory** | LanceDB dual-vector schema (BGE-M3 1024D for text/code + EmbeddingGemma 768D for vision/audio) with Pattern A+ modality routing and RRF fallback |
 | **System-2 TTC Planner** | Test-time compute candidate branch exploration with automatic failure backtracking |
 | **Autonomous Skill Compiler** | Self-evolution engine compiling successful trajectories into executable skills |
 | **Universal MCP Mesh** | Stateless MCP client supporting dynamic tool discovery and context safety |

@@ -448,7 +448,14 @@ class ConversationCore:
             queue.put_nowait(ToolStarted(name="shell", args_summary=cmd[:200]))
             queue.put_nowait(ToolFinished(name="shell", success=bool(success)))
 
-        hooks = SimpleNamespace(on_command=_on_command, on_tool_result=None, on_synthesis=None)
+        from aja.orchestration.direct_loop import DirectLoopHooks
+
+        hooks = DirectLoopHooks(
+            on_command=_on_command,
+            on_tool_result=None,
+            on_synthesis=None,
+            on_quota_exceeded=None,
+        )
         outcome: Dict[str, Any] = {}
         history = session["_working_history"]
         recall_block = session.get("_recall_block", "")

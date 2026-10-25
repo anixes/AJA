@@ -177,9 +177,9 @@ class SwarmSettings(BaseModel):
     embedding_model: str = Field(
         default="all-MiniLM-L6-v2",
         description=(
-            "Embedding model: 'all-MiniLM-L6-v2' (default) or 'bge-small-en-v1.5'. "
-            "Both are 384-dim. Changing the model REQUIRES reindexing vector "
-            "stores: run 'aja reindex-embeddings' after switching."
+            "Embedding model: 'all-MiniLM-L6-v2' (default), 'bge-small-en-v1.5', or 'bge-m3' (1024-dim). "
+            "Changing the model changes vector dimensionality and requires reindexing: "
+            "run 'aja reindex-embeddings' after switching."
         ),
     )
     context_limit_tokens: Optional[int] = Field(

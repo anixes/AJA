@@ -12,7 +12,8 @@ import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Union
+from pydantic import BaseModel
 
 from fastapi import (
     Depends,
@@ -1818,6 +1819,96 @@ async def telegram_polling_loop():
             print(f"[Telegram Poller] Critical Loop Error: {redact_secrets(str(e))}")
             await asyncio.sleep(10)
         await asyncio.sleep(0.5)
+
+
+# ==============================================================================
+# OpenAI-Compatible Embeddings Endpoint (Smart Connections / Obsidian Link)
+# ==============================================================================
+
+class EmbeddingsRequest(BaseModel):
+    input: Union[str, List[str]]
+    model: Optional[str] = "bge-m3"
+    encoding_format: Optional[str] = "float"
+
+
+_embedding_lock = threading.Lock()
+
+
+@app.get("/v1/models")
+async def list_models():
+    """Returns OpenAI-compatible model listing for embeddings & reasoning."""
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": "bge-m3",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "aja-local",
+                "permission": [],
+                "root": "bge-m3",
+                "parent": None,
+            },
+            {
+                "id": "embeddinggemma-2",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "aja-local",
+                "permission": [],
+                "root": "embeddinggemma-2",
+                "parent": None,
+            },
+        ],
+    }
+
+
+@app.post("/v1/embeddings")
+async def create_embeddings(req: EmbeddingsRequest):
+    """
+    OpenAI-compatible embedding endpoint.
+    Accepts text or list of texts and returns vectors (1024D for BGE-M3, 768D for Gemma).
+    Enables Obsidian Smart Connections, Copilot for Obsidian, and external clients
+    to use AJA's local models directly.
+    """
+    from aja.embeddings.service import get_embedding_service, get_model_dimension
+
+    raw_input = req.input
+    if isinstance(raw_input, str):
+        texts = [raw_input]
+    else:
+        texts = list(raw_input)
+
+    if not texts:
+        return {"object": "list", "data": [], "model": req.model, "usage": {"prompt_tokens": 0, "total_tokens": 0}}
+
+    model_key = req.model or "bge-m3"
+    
+    # Thread-safe lazy forward pass
+    with _embedding_lock:
+        service = get_embedding_service(model_name=model_key)
+        vectors = service.embed_many(texts)
+
+    # Estimate tokens
+    approx_tokens = sum(max(1, len(t) // 4) for t in texts)
+
+    data_items = [
+        {
+            "object": "embedding",
+            "index": i,
+            "embedding": vec,
+        }
+        for i, vec in enumerate(vectors)
+    ]
+
+    return {
+        "object": "list",
+        "data": data_items,
+        "model": model_key,
+        "usage": {
+            "prompt_tokens": approx_tokens,
+            "total_tokens": approx_tokens,
+        },
+    }
 
 
 def start_dashboard():
