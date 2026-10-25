@@ -5,6 +5,7 @@ Unit tests for the new OpenCode-parity AJATuiApp.
 import pytest
 from unittest.mock import MagicMock, patch
 
+from aja.core.events import ToolFinished, ToolStarted
 from aja.interface.tui_app import (
     AJATuiApp,
     AssistantMessage,
@@ -161,4 +162,45 @@ def test_diff_card_parsing_and_rendering():
     card.toggle_collapse()
     assert card._is_collapsed is False
     assert "diff-collapsed" not in card.classes
+
+
+@pytest.mark.anyio
+async def test_tui_app_turn_epoch_cancellation_safety():
+    """Verify turn epoch increments and _finalize_turn_widgets safely resets all active pointers."""
+    app = AJATuiApp()
+    async with app.run_test() as pilot:
+        initial_epoch = app._turn_epoch
+        dock = pilot.app.query_one("#input-dock")
+        dock.post_message(dock.SubmitMessage("test turn 1"))
+        await pilot.pause()
+        assert app._turn_epoch == initial_epoch + 1
+
+        # Simulate aborted turn cleanup
+        app._finalize_turn_widgets(aborted=True)
+        assert app._active_assistant_msg is None
+        assert app._active_thinking_block is None
+        assert app._thinking_spinner is None
+        assert len(app._active_tool_cards) == 0
+
+
+@pytest.mark.anyio
+async def test_tool_execution_card_unique_id_mapping():
+    """Verify multiple concurrent tool calls with the same name do not collide."""
+    app = AJATuiApp()
+    async with app.run_test() as pilot:
+        # Dispatch two tool calls with the same tool_name
+        ev1 = ToolStarted(name="read_file", args_summary="file1.txt")
+        ev2 = ToolStarted(name="read_file", args_summary="file2.txt")
+        app._dispatch_core_event(ev1)
+        app._dispatch_core_event(ev2)
+
+        # Must have 2 distinct active cards (no key collision)
+        assert len(app._active_tool_cards) == 2
+
+        # Finish one tool call
+        ev_fin = ToolFinished(name="read_file", duration_ms=25.0, success=True)
+        app._dispatch_core_event(ev_fin)
+
+        # 1 active card remains
+        assert len(app._active_tool_cards) == 1
 

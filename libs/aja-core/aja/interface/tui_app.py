@@ -17,6 +17,7 @@ import asyncio
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any, List, Optional, NamedTuple
 
@@ -386,18 +387,6 @@ class InputTextArea(TextArea):
                     self.clear()
             return
 
-        if event.key == "slash" and not self.text.strip():
-            event.stop()
-            event.prevent_default()
-            self.app.push_screen(CommandPaletteModal())
-            return
-
-        if event.key == "at" and not self.text.strip():
-            event.stop()
-            event.prevent_default()
-            self.app.push_screen(FileMentionModal())
-            return
-
         await super()._on_key(event)
 
 
@@ -451,7 +440,7 @@ class InputDock(Container):
         hint.update_hint(event.text_area.text)
 
     def on_key(self, event: events.Key) -> None:
-        """Handle key events for submission and modal triggers (fallback)."""
+        """Handle key events for submission (fallback)."""
         text_area = self.query_one("#input-box", TextArea)
         current_text = text_area.text
 
@@ -466,14 +455,6 @@ class InputDock(Container):
                 text_area.clear()
             event.stop()
             event.prevent_default()
-        elif event.key == "slash" and not current_text.strip():
-            event.stop()
-            event.prevent_default()
-            self.app.push_screen(CommandPaletteModal())
-        elif event.key == "at" and not current_text.strip():
-            event.stop()
-            event.prevent_default()
-            self.app.push_screen(FileMentionModal())
 
     def clear_input(self) -> None:
         """Clear the input box."""
@@ -746,6 +727,7 @@ class AJATuiApp(App):
         self._sidebar: Optional[SidebarPanel] = None
         self._thinking_spinner: Optional[ThinkingSpinner] = None
         self._active_thinking_block: Optional[ThinkingBlock] = None
+        self._turn_epoch: int = 0
 
     @property
     def core(self) -> Any:
@@ -846,16 +828,18 @@ class AJATuiApp(App):
         self.input_dock.clear_input()
         self.conversation_viewport.scroll_end(animate=False)
 
-        # Run turn asynchronously in a Textual worker
-        self.run_worker(self._run_agent_turn(prompt), exclusive=True)
+        # Monotonic generation counter ensures worker cancellation never leaks state
+        self._turn_epoch += 1
+        epoch = self._turn_epoch
+        self.run_worker(self._run_agent_turn(prompt, epoch), exclusive=True)
 
-    async def _run_agent_turn(self, prompt: str) -> None:
+    async def _run_agent_turn(self, prompt: str, epoch: int) -> None:
         """Dispatch turn to ConversationCore, handling shell escapes and slash commands.
 
         Triad-corrected lifecycle:
-        - ThinkingSpinner stored in self._thinking_spinner; single removal in finally.
-        - Spinner._timer stored and cancelled via idempotent stop_spinning().
-        - await spinner.remove() called exactly once.
+        - Epoch tracking drops stale events if turn was cancelled mid-stream.
+        - Robust try/except CancelledError/finally cleans up active widgets.
+        - ThinkingSpinner stopped and removed idempotently.
         """
         # 1. Shell command passthrough (!<cmd>)
         if prompt.startswith("!"):
@@ -950,7 +934,6 @@ class AJATuiApp(App):
             text=effective_prompt,
         )
 
-        # Mount ThinkingSpinner — Triad: single removal in finally only
         spinner = ThinkingSpinner()
         self._thinking_spinner = spinner
         await self.conversation_viewport.mount(spinner)
@@ -958,24 +941,45 @@ class AJATuiApp(App):
 
         try:
             async for ev in self.core.handle(inbound):
+                if self._turn_epoch != epoch:
+                    # Drop stale events from cancelled turn
+                    return
                 self._dispatch_core_event(ev)
                 # Stop spinner as soon as first delta or final arrives
                 if self._active_assistant_msg and not spinner._stopped:
                     spinner.stop_spinning()
+        except asyncio.CancelledError:
+            self._finalize_turn_widgets(aborted=True)
+            raise
         except Exception as e:
             self.conversation_viewport.add_error_card("TURN_ERROR", f"{type(e).__name__}: {e}")
         finally:
-            # Idempotent stop + single await remove (Triad CRITICAL-2)
-            spinner.stop_spinning()
-            if spinner.is_attached:
-                await spinner.remove()
+            if self._turn_epoch == epoch:
+                self._finalize_turn_widgets(aborted=False)
+
+    def _finalize_turn_widgets(self, aborted: bool = False) -> None:
+        """Safely reset and finalize active widgets on completion or worker cancellation."""
+        if self._thinking_spinner:
+            self._thinking_spinner.stop_spinning()
+            if self._thinking_spinner.is_attached:
+                self._thinking_spinner.remove()
             self._thinking_spinner = None
-            if self._active_thinking_block:
-                self._active_thinking_block.finalize()
-                self._active_thinking_block = None
-            if self._active_assistant_msg:
-                self._active_assistant_msg.flush()
-                self._active_assistant_msg = None
+
+        if self._active_thinking_block:
+            self._active_thinking_block.finalize()
+            self._active_thinking_block = None
+
+        if self._active_assistant_msg:
+            self._active_assistant_msg.flush()
+            if aborted and hasattr(self._active_assistant_msg, "renderable"):
+                current_text = str(self._active_assistant_msg.renderable)
+                self._active_assistant_msg.update(f"{current_text} [dim italic](cancelled)[/]")
+            self._active_assistant_msg = None
+
+        for card in list(self._active_tool_cards.values()):
+            if card.is_attached:
+                card.finish(success=False, duration_ms=0, details="[Interrupted by user]")
+        self._active_tool_cards.clear()
 
     def _dispatch_core_event(self, ev: CoreEvent) -> None:
         """Route ConversationCore event to the appropriate TUI widget."""
@@ -1002,13 +1006,23 @@ class AJATuiApp(App):
                 self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.flush()
+            tool_call_id = getattr(ev, "call_id", None) or getattr(ev, "tool_id", None) or f"{ev.name}_{uuid.uuid4().hex[:6]}"
             card = ToolExecutionCard(tool_name=ev.name, args_summary=ev.args_summary)
-            self._active_tool_cards[ev.name] = card
+            self._active_tool_cards[tool_call_id] = card
             self.conversation_viewport.mount(card)
             self.conversation_viewport.scroll_end(animate=False)
 
         elif isinstance(ev, ToolFinished):
-            card = self._active_tool_cards.pop(ev.name, None)
+            tool_call_id = getattr(ev, "call_id", None) or getattr(ev, "tool_id", None)
+            card = None
+            if tool_call_id and tool_call_id in self._active_tool_cards:
+                card = self._active_tool_cards.pop(tool_call_id)
+            else:
+                for k, v in list(self._active_tool_cards.items()):
+                    if v.tool_name == ev.name:
+                        card = self._active_tool_cards.pop(k)
+                        break
+
             # OpenCode parity: if diff output is present, render syntax-highlighted DiffCard
             if getattr(ev, "diff_output", None):
                 diff_card = DiffCard(
