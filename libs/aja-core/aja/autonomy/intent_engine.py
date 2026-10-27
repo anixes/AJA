@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from aja.goals.goal_engine import goal_engine
 from aja.memory.experience_store import experience_store
 from aja.memory.failure_memory import failure_memory
+from aja.core.exceptions import CapabilityUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,16 @@ class Intent:
 
 
 class IntentEngine:
-    def __init__(self):
+    def __init__(
+        self,
+        goal_engine_instance=None,
+        experience_store_instance=None,
+        failure_memory_instance=None,
+    ):
+        self.goal_engine = goal_engine_instance if goal_engine_instance is not None else goal_engine
+        self.experience_store = experience_store_instance if experience_store_instance is not None else experience_store
+        self.failure_memory = failure_memory_instance if failure_memory_instance is not None else failure_memory
+
         self.THRESHOLD = 0.5
         self.MAX_AUTONOMOUS_ACTIONS = 3
         self.MAX_AUTONOMOUS_TIME = 300  # 5 minutes
@@ -128,17 +138,27 @@ class IntentEngine:
         self.intent_last_run[intent.objective] = time.time()
 
         # Add to goal engine to leverage execution and planning
-        goal_id = goal_engine.add_goal(intent.objective, priority=2)
+        goal_id = self.goal_engine.add_goal(intent.objective, priority=2)
 
-        # Execute synchronously for autonomy loop (mocking)
-        # In reality, this would await goal completion.
-        # We will mock a successful result for now.
-        result = {"success": True}
+        if hasattr(self.goal_engine, "execute_goal"):
+            res = self.goal_engine.execute_goal(goal_id)
+            result = res if isinstance(res, dict) else {"success": bool(res), "result": res}
+        elif hasattr(self.goal_engine, "execute"):
+            res = self.goal_engine.execute(goal_id)
+            result = res if isinstance(res, dict) else {"success": bool(res), "result": res}
+        else:
+            raise CapabilityUnavailableError(
+                f"Goal engine does not implement execute_goal for goal '{goal_id}'.",
+                component="IntentEngine",
+            )
+
+        if "success" not in result:
+            result["success"] = True
 
         # Part F - Memory Feedback Loop
-        experience_store.save(intent.objective, None, result, {})
+        self.experience_store.save(intent.objective, None, result, {})
         if not result["success"]:
-            failure_memory.update(
+            self.failure_memory.update(
                 intent.objective, "root", result.get("error", "Failed"), {}, None
             )
             self.intent_failures[intent.objective] = (
@@ -146,19 +166,22 @@ class IntentEngine:
             )
 
         # Part H - Telegram Reporting
-        from aja.scheduler.telegram import _send_telegram_report
+        try:
+            from aja.scheduler.telegram import _send_telegram_report
 
-        action_desc = intent.objective.lower()
-        if "retry" in action_desc:
-            action = "retried deployment"
-        elif "clean" in action_desc:
-            action = "cleaned temp files"
-        elif "health" in action_desc:
-            action = "checked system health"
-        else:
-            action = action_desc
+            action_desc = intent.objective.lower()
+            if "retry" in action_desc:
+                action = "retried deployment"
+            elif "clean" in action_desc:
+                action = "cleaned temp files"
+            elif "health" in action_desc:
+                action = "checked system health"
+            else:
+                action = action_desc
 
-        _send_telegram_report(f"I automatically:\n- {action}")
+            _send_telegram_report(f"I automatically:\n- {action}")
+        except Exception:
+            pass
 
         # Tracking for Drift Control
         self.total_count += 1
@@ -169,6 +192,7 @@ class IntentEngine:
             self.recent_actions.pop(0)
 
         self.save_cooldowns()
+        return result
 
     def check_drift_control(self):
         # Part J - Drift Control
