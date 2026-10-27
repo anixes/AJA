@@ -57,14 +57,15 @@ except ImportError:
         return "qwen3-8-flash-free"
 
 
-def get_git_branch() -> str:
+def get_git_branch(cwd: Optional[Path] = None) -> str:
     """Safely resolve current git branch using subprocess."""
+    target_cwd = cwd or Path.cwd()
     try:
         result = subprocess.run(
             ["git", "branch", "--show-current"],
             capture_output=True,
             text=True,
-            cwd=PROJECT_ROOT,
+            cwd=target_cwd,
             timeout=5,
         )
         if result.returncode == 0 and result.stdout.strip():
@@ -229,7 +230,7 @@ class AssistantMessage(Static):
         self.update(f"[bold #2ea043]🤖 AJA:[/] {complete_text}")
 
 
-class WelcomeBanner(Static):
+class WelcomeBanner(Container):
     """Stylish welcome banner shown on startup in the viewport."""
 
     DEFAULT_CSS = """
@@ -250,25 +251,14 @@ class WelcomeBanner(Static):
         self.workspace_path = workspace_path
 
     def compose(self) -> ComposeResult:
-        model_display = self.model_name[:36]
-        workspace_display = self.workspace_path[:36]
         yield Static(
-            f"""[bold cyan]╔══════════════════════════════════════════════════════════╗[/bold cyan]
-[bold cyan]║[/bold cyan]                                                          [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]   [bold white]🛸  A J A   O S   —   Assistant of Joint Agents[/bold white]       [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]                                                          [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]   Version: [dim]2.0.0 (OpenCode Desktop Parity)[/dim]                 [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]   Active Model: [green]{model_display:<38}[/green] [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]   Workspace: [yellow]{workspace_display:<41}[/yellow] [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]                                                          [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]   [bold]Interactive Quick Navigation:[/bold]                          [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]     • Type a prompt and press [bold]Enter[/bold] to dispatch turn        [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]     • Press [bold yellow]Tab[/bold yellow] to toggle [bold green][BUILD][/bold green] / [bold yellow][PLAN][/bold yellow] mode              [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]     • Use [bold]/[/bold] for command palette, [bold]@[/bold] for files, [bold]![/bold] for shell [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]     • Click any tool execution card to toggle details     [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]     • Press [bold red]Ctrl+Q[/bold red] to quit                             [bold cyan]║[/bold cyan]
-[bold cyan]║[/bold cyan]                                                          [bold cyan]║[/bold cyan]
-[bold cyan]╚══════════════════════════════════════════════════════════╝[/bold cyan]""",
+            f"[bold #58a6ff]🛸 A J A   O S[/bold #58a6ff]  [dim]— Assistant of Joint Agents (OpenCode Desktop Parity)[/dim]\n"
+            f"[dim]Model:[/] [bold #3fb950]{self.model_name}[/]   [dim]Workspace:[/] [bold #d29922]{self.workspace_path}[/]\n\n"
+            f"[bold #f0f6fc]Quick Navigation:[/]\n"
+            f"  • Type a prompt and press [bold white]Enter[/] to dispatch turn\n"
+            f"  • Press [bold #d29922]Tab[/] to toggle between [bold #3fb950][BUILD][/] and [bold #a371f7][PLAN][/] mode\n"
+            f"  • Use [bold #58a6ff]/[/] for command palette, [bold #58a6ff]@[/] for files, [bold #58a6ff]![/] for shell\n"
+            f"  • Click any tool execution card to toggle details  •  Press [bold #f85149]Ctrl+Q[/] to quit",
             id="welcome-text",
         )
 
@@ -718,8 +708,8 @@ class AJATuiApp(App):
     def __init__(self, chat_id: str = "tui-local") -> None:
         super().__init__()
         self._chat_id = chat_id
-        self._workspace_path = str(PROJECT_ROOT)
-        self._git_branch = get_git_branch()
+        self._workspace_path = str(Path.cwd().resolve())
+        self._git_branch = get_git_branch(Path.cwd())
         self._model_name = resolve_active_model_string()
         self._core: Any = None
         self._active_assistant_msg: Optional[AssistantMessage] = None
@@ -805,14 +795,24 @@ class AJATuiApp(App):
         self.push_screen(SessionListModal())
 
     def set_model(self, model_name: str) -> None:
-        """Update active model and refresh status bar."""
+        """Update active model, refresh status bar, and notify ConversationCore."""
         self._model_name = model_name
-        if hasattr(self, "status_bar"):
-            self.status_bar.model_badge.update(f"Model: {model_name}")
-        if hasattr(self, "conversation_viewport"):
+        if hasattr(self, "status_bar") and self.status_bar:
+            if hasattr(self.status_bar, "model_badge"):
+                if hasattr(self.status_bar.model_badge, "set_model"):
+                    self.status_bar.model_badge.set_model(model_name)
+                else:
+                    self.status_bar.model_badge.update(f"Model: {model_name}")
+        if self._core is not None and hasattr(self._core, "set_active_model"):
+            self._core.set_active_model(model_name)
+        if hasattr(self, "conversation_viewport") and self.conversation_viewport:
             self.conversation_viewport.add_system_message(
                 f"[bold #58a6ff]⚡ Model switched to:[/] [cyan]{model_name}[/]"
             )
+        try:
+            self.notify(f"Active model switched to {model_name}", severity="information")
+        except Exception:
+            pass
 
     def watch_mode(self, old_mode: str, new_mode: str) -> None:
         """React to mode changes — guard against pre-mount reactive firings."""

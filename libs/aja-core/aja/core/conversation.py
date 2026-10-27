@@ -189,6 +189,18 @@ class ConversationCore:
         if loop_overrides:
             self._loop_overrides.update(loop_overrides)
 
+    @property
+    def active_model(self) -> Optional[str]:
+        """Current active model identifier."""
+        return self._model
+
+    def set_active_model(self, model: str, provider: Optional[str] = None) -> None:
+        """Mutate active model and optional provider used by direct loop."""
+        self._model = model
+        if provider:
+            self._provider = provider
+        logger.info("ConversationCore: active model updated to '%s' (provider: %s)", model, self._provider)
+
     # ------------------------------------------------------------------ #
     # Entry point
     # ------------------------------------------------------------------ #
