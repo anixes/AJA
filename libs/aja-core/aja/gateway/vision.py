@@ -1,10 +1,12 @@
+import asyncio
 import logging
 import os
 import uuid
 import httpx
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Any
 from aja.config import PROJECT_ROOT, DATA_DIR
+from aja.core.exceptions import CapabilityUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -12,22 +14,16 @@ class VisionBridge:
     """
     Enriches incoming media with semantic descriptions.
     Enables 'Vision-to-Text' bridge for the AJA Gateway.
-
-    NOTE (unused-but-retained): VisionBridge is instantiated by the gateway
-    orchestrator but its describe/download methods are NOT called anywhere in
-    the live pipeline yet (describe_image returns a placeholder). It is kept
-    as the future fallback describer for non-vision models. The on-disk image
-    cache is bounded: at most ``MAX_CACHE_FILES`` files are retained; older
-    files are swept on every write.
     """
 
     MAX_CACHE_FILES = 50
 
-    def __init__(self, cache_dir: Optional[str] = None):
+    def __init__(self, cache_dir: Optional[str] = None, gateway: Optional[Any] = None):
         if cache_dir is None:
             cache_dir = str(DATA_DIR / "gateway" / "cache" / "images")
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.gateway = gateway
 
     def _sweep_cache(self) -> None:
         """Best-effort eviction keeping only the newest MAX_CACHE_FILES files."""
@@ -46,26 +42,50 @@ class VisionBridge:
 
     async def describe_image(self, image_data: bytes, ext: str = ".jpg") -> str:
         """
-        Processes an image and returns a text description.
-        In the future, this will call a VLM (Vision Language Model).
-        For now, it saves the image and returns a structured placeholder.
+        Processes an image and returns a text description via VLM.
+        Fails loudly if no VLM gateway is configured.
         """
         filename = f"aja_img_{uuid.uuid4().hex[:8]}{ext}"
         filepath = self.cache_dir / filename
-        
-        try:
-            with open(filepath, "wb") as f:
-                f.write(image_data)
-            
-            logger.info(f"AJA Gateway: Image cached at {filepath}")
-            self._sweep_cache()
-            
-            # Placeholder for VLM integration
-            # In a real scenario, we'd call Gemini/Claude-Vision here.
-            return f"[AJA Vision Bridge: Captured image '{filename}'. Semantic description pending VLM connection.]"
-        except Exception as e:
-            logger.error(f"AJA Vision Bridge failure: {e}")
-            return "[AJA Vision Bridge: Failed to process image.]"
+
+        with open(filepath, "wb") as f:
+            f.write(image_data)
+
+        logger.info(f"AJA Gateway: Image cached at {filepath}")
+        self._sweep_cache()
+
+        if self.gateway is None:
+            raise CapabilityUnavailableError(
+                "VLM Gateway not configured for vision analysis. Run `aja doctor`.",
+                component="VisionBridge",
+            )
+
+        if hasattr(self.gateway, "describe_multimodal"):
+            res = self.gateway.describe_multimodal(image_data, prompt="Describe this image in detail.")
+            if asyncio.iscoroutine(res):
+                return await res
+            return str(res)
+        elif hasattr(self.gateway, "chat"):
+            res = self.gateway.chat(
+                model="gemini-2.5-flash",
+                prompt=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Describe this image in detail."},
+                            {"type": "image", "data": image_data},
+                        ],
+                    }
+                ],
+            )
+            if asyncio.iscoroutine(res):
+                return await res
+            return str(res)
+        else:
+            raise CapabilityUnavailableError(
+                "Provided gateway does not support describe_multimodal or chat.",
+                component="VisionBridge",
+            )
 
     async def download_and_describe(self, url: str, headers: Optional[dict] = None) -> str:
         """Downloads an image from a URL and describes it."""
@@ -74,6 +94,8 @@ class VisionBridge:
                 resp = await client.get(url, headers=headers)
                 resp.raise_for_status()
                 return await self.describe_image(resp.content)
+        except CapabilityUnavailableError:
+            raise
         except Exception as e:
             logger.error(f"AJA Vision download failure: {e}")
             return f"[AJA Vision Bridge: Failed to download image from {url}]"
