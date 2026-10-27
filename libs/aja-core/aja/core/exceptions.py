@@ -38,4 +38,6 @@ class ToolNotAvailableError(CapabilityUnavailableError):
 
 class ExecutionFailedError(AJAError):
     """Raised when an operation runs but encounters a non-recoverable execution error."""
-    pass
+    def __init__(self, message: str, component: str = "Unknown"):
+        super().__init__(f"[{component}] {message}")
+        self.component = component
