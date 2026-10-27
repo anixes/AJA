@@ -75,6 +75,20 @@ def get_git_branch(cwd: Optional[Path] = None) -> str:
     return "main"
 
 
+def format_compact_path(path: Path | str) -> str:
+    """Format path replacing home directory with ~ and using forward slashes for clean rendering."""
+    p = Path(path).resolve()
+    try:
+        home = Path.home().resolve()
+        if p == home:
+            return "~"
+        elif p.is_relative_to(home):
+            return f"~/{p.relative_to(home).as_posix()}"
+    except Exception:
+        pass
+    return p.as_posix()
+
+
 # ---------------------------------------------------------------------------
 # Custom Widgets
 # ---------------------------------------------------------------------------
@@ -249,18 +263,18 @@ class WelcomeBanner(Container):
         super().__init__(**kwargs)
         self.model_name = model_name
         self.workspace_path = workspace_path
-
-    def compose(self) -> ComposeResult:
-        yield Static(
+        self.welcome_text = (
             f"[bold #58a6ff]🛸 A J A   O S[/bold #58a6ff]  [dim]— Assistant of Joint Agents (OpenCode Desktop Parity)[/dim]\n"
             f"[dim]Model:[/] [bold #3fb950]{self.model_name}[/]   [dim]Workspace:[/] [bold #d29922]{self.workspace_path}[/]\n\n"
             f"[bold #f0f6fc]Quick Navigation:[/]\n"
             f"  • Type a prompt and press [bold white]Enter[/] to dispatch turn\n"
             f"  • Press [bold #d29922]Tab[/] to toggle between [bold #3fb950][BUILD][/] and [bold #a371f7][PLAN][/] mode\n"
             f"  • Use [bold #58a6ff]/[/] for command palette, [bold #58a6ff]@[/] for files, [bold #58a6ff]![/] for shell\n"
-            f"  • Click any tool execution card to toggle details  •  Press [bold #f85149]Ctrl+Q[/] to quit",
-            id="welcome-text",
+            f"  • Type [bold #58a6ff]/sharks[/] to toggle ASCII shark aquarium  •  Press [bold #f85149]Ctrl+Q[/] to quit"
         )
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.welcome_text, id="welcome-text")
 
 
 class ConversationViewport(VerticalScroll):
@@ -320,7 +334,7 @@ class ConversationViewport(VerticalScroll):
 class SlashHintBar(Static):
     """Single-line hint bar above InputDock shown while typing a slash command."""
 
-    COMMANDS = ["/build", "/plan", "/clear", "/models", "/help", "/vault", "/exit", "/quit"]
+    COMMANDS = ["/build", "/plan", "/clear", "/models", "/sharks", "/help", "/vault", "/exit", "/quit"]
 
     DEFAULT_CSS = """
     SlashHintBar {
@@ -577,9 +591,9 @@ class StatusBar(Horizontal):
 
     DEFAULT_CSS = """
     StatusBar {
+        dock: bottom;
         width: 100%;
-        height: auto;
-        min-height: 1;
+        height: 1;
         background: #161b22;
         border-top: solid #30363d;
         padding: 0 1;
@@ -609,9 +623,9 @@ class HeaderBar(Static):
 
     DEFAULT_CSS = """
     HeaderBar {
+        dock: top;
         width: 100%;
-        height: auto;
-        min-height: 1;
+        height: 1;
         background: #161b22;
         border-bottom: solid #30363d;
         padding: 0 2;
@@ -621,8 +635,11 @@ class HeaderBar(Static):
     """
 
     def __init__(self, workspace_path: str, git_branch: str, **kwargs) -> None:
+        self.workspace_path = workspace_path
+        self.git_branch = git_branch
+        self.header_text = f"🛸 AJA OS  │  Workspace: {workspace_path}  │  Git: {git_branch}"
         super().__init__(
-            f"🛸 AJA OS  │  Workspace: {workspace_path}  │  Git: {git_branch}",
+            self.header_text,
             **kwargs,
         )
 
@@ -658,6 +675,17 @@ class AJATuiApp(App):
     Screen {
         background: #0d1117;
         color: #c9d1d9;
+        overflow: hidden;
+    }
+
+    HeaderBar {
+        dock: top;
+        height: 1;
+    }
+
+    StatusBar {
+        dock: bottom;
+        height: 1;
     }
 
     .user-message {
@@ -708,7 +736,7 @@ class AJATuiApp(App):
     def __init__(self, chat_id: str = "tui-local") -> None:
         super().__init__()
         self._chat_id = chat_id
-        self._workspace_path = str(Path.cwd().resolve())
+        self._workspace_path = format_compact_path(Path.cwd())
         self._git_branch = get_git_branch(Path.cwd())
         self._model_name = resolve_active_model_string()
         self._core: Any = None
@@ -892,6 +920,23 @@ class AJATuiApp(App):
             elif cmd == "/plan":
                 self.mode = "PLAN"
                 return
+            elif cmd == "/sharks":
+                from aja.interface.sharks import SharkTankWidget
+                existing = list(self.conversation_viewport.query(SharkTankWidget))
+                if existing:
+                    for w in existing:
+                        w.remove()
+                    self.conversation_viewport.add_system_message(
+                        "[dim]🌊 ASCII Shark Aquarium closed.[/dim]"
+                    )
+                else:
+                    tank = SharkTankWidget()
+                    self.conversation_viewport.mount(tank)
+                    self.conversation_viewport.scroll_end(animate=False)
+                    self.conversation_viewport.add_system_message(
+                        "[bold cyan]🌊 ASCII Shark Aquarium active![/] [dim]Type /sharks again to close.[/dim]"
+                    )
+                return
             elif cmd == "/help":
                 self.conversation_viewport.add_system_message(
                     "[bold cyan]Available Commands & Shortcuts:[/bold cyan]\n"
@@ -900,6 +945,7 @@ class AJATuiApp(App):
                     "  • [yellow]/build[/] — Switch to BUILD mode (autonomous editing enabled)\n"
                     "  • [yellow]/plan[/] — Switch to PLAN mode (read-only architectural planning)\n"
                     "  • [yellow]/models[/] — Inspect active and council models\n"
+                    "  • [yellow]/sharks[/] — Toggle live ASCII shark aquarium\n"
                     "  • [yellow]/clear[/] — Clear conversation viewport\n"
                     "  • [yellow]/exit[/] (or [yellow]Ctrl+Q[/]) — Exit AJA OS"
                 )
