@@ -14,6 +14,7 @@ import filelock
 import platformdirs
 
 from aja.config_schema import AJAConfig
+from aja.paths import AJAPaths
 
 # Load environment variables from .env file (override stale OS variables)
 load_dotenv(override=True)
