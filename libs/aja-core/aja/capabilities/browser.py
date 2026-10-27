@@ -2,6 +2,7 @@ import subprocess
 import re
 import os
 from .base import Capability, CapabilityResult
+from aja.paths import AJAPaths
 
 class BrowserNavigate(Capability):
     """
@@ -21,11 +22,17 @@ class BrowserNavigate(Capability):
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
 
-        obscura_path = r"E:\obscura\obscura.exe"
+        obscura_path = AJAPaths.get_obscura_path()
+        if not obscura_path or not obscura_path.exists():
+            return CapabilityResult(
+                success=False,
+                output={},
+                error="Obscura browser binary not found. Set AJA_OBSCURA_PATH or install obscura."
+            )
         try:
             # For obscura, navigate is just fetch. 
             # We return success if we can reach it.
-            res = subprocess.run([obscura_path, "fetch", url], capture_output=True, text=True, timeout=20)
+            res = subprocess.run([str(obscura_path), "fetch", url], capture_output=True, text=True, timeout=20)
             if res.returncode == 0:
                 return CapabilityResult(success=True, output={"url": url, "status": "Navigated successfully"})
             return CapabilityResult(success=False, output={}, error=res.stderr)
@@ -51,15 +58,22 @@ class BrowserRead(Capability):
         use_standby = inputs.get("use_standby", True)
         
         # 1. Try Primary: Obscura (Lightweight)
-        obscura_path = r"E:\obscura\obscura.exe"
-        try:
-            res = subprocess.run([obscura_path, "fetch", url], capture_output=True, text=True, timeout=20)
-            if res.returncode == 0 and len(res.stdout.strip()) > 200: # Ensure we got actual content
-                content = self._distill(res.stdout)
-                return CapabilityResult(success=True, output={"content": content, "url": url, "engine": "obscura"})
-        except Exception as e:
-            if not use_standby:
-                return CapabilityResult(success=False, output={}, error=f"Obscura failed: {str(e)}")
+        obscura_path = AJAPaths.get_obscura_path()
+        if obscura_path and obscura_path.exists():
+            try:
+                res = subprocess.run([str(obscura_path), "fetch", url], capture_output=True, text=True, timeout=20)
+                if res.returncode == 0 and len(res.stdout.strip()) > 200: # Ensure we got actual content
+                    content = self._distill(res.stdout)
+                    return CapabilityResult(success=True, output={"content": content, "url": url, "engine": "obscura"})
+            except Exception as e:
+                if not use_standby:
+                    return CapabilityResult(success=False, output={}, error=f"Obscura failed: {str(e)}")
+        elif not use_standby:
+            return CapabilityResult(
+                success=False,
+                output={},
+                error="Obscura browser binary not found. Set AJA_OBSCURA_PATH or install obscura."
+            )
 
         # 2. Try Standby: Vercel Agent Browser (Powerful/Chromium)
         if use_standby:

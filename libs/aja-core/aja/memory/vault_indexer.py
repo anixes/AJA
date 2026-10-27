@@ -1,7 +1,7 @@
 """
 vault_indexer.py - Incremental Heading-Aware Vault Indexer for Obsidian on LanceDB
 ===================================================================================
-Scans personal vault (e.g. E:\\PersonalVault), chunks Markdown notes hierarchically
+Scans personal vault (e.g. via AJAPaths), chunks Markdown notes hierarchically
 (H1/H2 -> H3/H4 -> paragraphs), tracks SHA-256 hashes to prevent redundant work,
 generates BGE-M3 1024D embeddings (and companion VLM Gemma embeddings for media),
 and indexes them into LanceDB table `vault_multimodal_memory`.
@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
+from aja.paths import AJAPaths
+
 logger = logging.getLogger(__name__)
 
 # Excluded folders within Obsidian vaults
@@ -28,7 +30,7 @@ DEFAULT_EXCLUDED_DIRS = {
     ".system_generated",
 }
 
-DEFAULT_VAULT_PATH = Path(os.environ.get("OBSIDIAN_VAULT_PATH", r"E:\PersonalVault"))
+DEFAULT_VAULT_PATH = AJAPaths.get_vault_path()
 
 
 class MarkdownHeadingChunker:

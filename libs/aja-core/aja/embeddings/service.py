@@ -45,6 +45,12 @@ logger = logging.getLogger(__name__)
 # Registry of supported embedding models.
 # Supports 384-dim (MiniLM, bge-small) and 1024-dim (bge-m3).
 # Switching models changes the vector space: run 'aja reindex-embeddings' afterwards.
+from aja.paths import AJAPaths
+
+_models_dir = AJAPaths.get_models_dir()
+_bge_m3_local = _models_dir / "bge-m3"
+_embeddinggemma_local = _models_dir / "embeddinggemma-2"
+
 EMBEDDING_MODELS: dict = {
     "all-MiniLM-L6-v2": {
         "st": "all-MiniLM-L6-v2",
@@ -57,12 +63,12 @@ EMBEDDING_MODELS: dict = {
         "dim": 384,
     },
     "bge-m3": {
-        "st": r"E:\Models\bge-m3" if os.path.exists(r"E:\Models\bge-m3") else "BAAI/bge-m3",
+        "st": str(_bge_m3_local) if _bge_m3_local.exists() else "BAAI/bge-m3",
         "fastembed": "BAAI/bge-m3",
         "dim": 1024,
     },
     "embeddinggemma-2": {
-        "st": r"E:\Models\embeddinggemma-2" if os.path.exists(r"E:\Models\embeddinggemma-2") else "google/embeddinggemma-2",
+        "st": str(_embeddinggemma_local) if _embeddinggemma_local.exists() else "google/embeddinggemma-2",
         "fastembed": "google/embeddinggemma-2",
         "dim": 768,
     },

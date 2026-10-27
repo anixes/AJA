@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from aja.models.model_spec import ModelCapability, infer_capabilities, parse_model_spec
+from aja.paths import AJAPaths
 
 logger = logging.getLogger(__name__)
 
@@ -271,15 +272,13 @@ class LocalModelManager:
     }
 
     DEFAULT_MODELS_DIRS: List[Path] = [
-        Path(os.getenv("AJA_MODELS_DIR", "E:/Models")),
-        Path("E:/Models"),
+        AJAPaths.get_models_dir(),
         Path("./models"),
+        Path.home() / ".cache" / "lm-studio" / "models",
     ]
 
     DEFAULT_LLAMA_SERVER_PATHS: List[Path] = [
-        Path("E:/Llama-Turbo-Bin/llama-server.exe"),
-        Path("E:/Bonsai-demo/bin/cuda/llama-server.exe"),
-        Path("E:/.gemini/antigravity-ide/scratch/llama-bin/llama-server.exe"),
+        p for p in [AJAPaths.get_llama_server_path()] if p is not None
     ]
 
     RECOMMENDED_MODELS = [
