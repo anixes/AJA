@@ -64,6 +64,13 @@ def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False):
 
     print_doctor(checks)
 
+    # Preflight subsystem doctor (paths, binaries, models)
+    try:
+        from aja.doctor.cli import doctor_command as preflight_doctor
+        preflight_doctor(console)
+    except Exception:
+        pass
+
     # Startup configuration validation (fast, no network/DB)
     from aja.utils.startup_checks import run_startup_checks
 
