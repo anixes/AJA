@@ -204,11 +204,11 @@ class AssistantMessage(Static):
     AssistantMessage {
         width: 100%;
         height: auto;
-        background: #111827;
+        background: transparent;
         color: #d1d5db;
-        padding: 1 2;
+        padding: 0 1;
         margin: 1 0;
-        border-left: thick #2ea043;
+        border-left: thick #3fb950;
     }
     """
 
@@ -285,8 +285,11 @@ class ConversationViewport(VerticalScroll):
         width: 100%;
         height: 1fr;
         background: #0d1117;
-        border: solid #30363d;
-        padding: 1 2;
+        border: none;
+        padding: 0 1;
+        scrollbar-size: 1 1;
+        scrollbar-background: transparent;
+        scrollbar-color: #30363d;
     }
     """
 
@@ -689,25 +692,26 @@ class AJATuiApp(App):
     }
 
     .user-message {
-        background: #1f2937;
+        background: #161b22;
         color: #e5e7eb;
-        padding: 1 2;
+        padding: 0 1;
         margin: 1 0;
         border-left: thick #58a6ff;
     }
 
     .system-message {
         background: transparent;
-        color: #6b7280;
-        padding: 0 2;
-        margin: 0;
+        color: #8b949e;
+        padding: 0 1;
+        margin: 1 0;
         text-style: italic;
+        border-left: thick #d29922;
     }
 
     .mode-info {
         background: transparent;
-        color: #9ca3af;
-        padding: 0 2;
+        color: #8b949e;
+        padding: 0 1;
         margin: 0;
     }
 
@@ -979,7 +983,8 @@ class AJATuiApp(App):
             text=effective_prompt,
         )
 
-        spinner = ThinkingSpinner()
+        from aja.interface.sharks import SharkThinkingSpinner
+        spinner = SharkThinkingSpinner()
         self._thinking_spinner = spinner
         await self.conversation_viewport.mount(spinner)
         self.conversation_viewport.scroll_end(animate=False)
@@ -1430,6 +1435,8 @@ class ThinkingBlock(Container):
         super().__init__(**kwargs)
         self._raw_text: str = ""
         self._title: Optional[str] = None
+        self._t0: float = time.monotonic()
+        self._duration: float = 0.0
         self._header_label: Optional[Static] = None
         self._body_widget: Optional[Static] = None
         self._collapsed_widget: Optional[Static] = None
@@ -1472,8 +1479,9 @@ class ThinkingBlock(Container):
             if self._header_label:
                 title_text = f"💭 {self._title}..." if self._title else "💭 Thinking..."
                 if self.is_finalized:
-                    title_text = f"💭 {self._title}" if self._title else "💭 Thought Process"
-                self._header_label.update(f"[bold #c9d1d9]{title_text}[/]  [dim #58a6ff][hide][/dim #58a6ff]")
+                    dur_str = f" ({self._duration:.1f}s)" if self._duration > 0 else ""
+                    title_text = f"💭 {self._title or 'Thought Process'}{dur_str}"
+                self._header_label.update(f"[bold #a371f7]{title_text}[/]  [dim #58a6ff][hide][/dim #58a6ff]")
                 self._header_label.display = True
             if self._body_widget:
                 self._body_widget.update(self._raw_text or "...")
@@ -1487,13 +1495,14 @@ class ThinkingBlock(Container):
                 self._body_widget.display = False
             if self._collapsed_widget:
                 char_count = len(self._raw_text)
-                preview = self._raw_text.replace("\n", " ").strip()[:40]
+                preview = self._raw_text.replace("\n", " ").strip()[:45]
                 if preview:
                     preview += "..."
-                else:
-                    preview = "..."
-                status = f"({char_count} chars)" if not self.is_finalized else "thought process"
-                self._collapsed_widget.update(f"[dim]💭 {preview} [{status}] [bold #58a6ff][show][/bold #58a6ff][/dim]")
+                dur_str = f"{self._duration:.1f}s · " if self._duration > 0 else ""
+                title_str = self._title or "Thinking"
+                self._collapsed_widget.update(
+                    f"[bold #a371f7]▾ {title_str}[/] [dim]({dur_str}{char_count} chars — click to view)[/] [dim italic]{preview}[/]"
+                )
                 self._collapsed_widget.display = True
 
     def append_thinking(self, text: str, title: Optional[str] = None) -> None:
@@ -1505,6 +1514,8 @@ class ThinkingBlock(Container):
 
     def finalize(self) -> None:
         self.is_finalized = True
+        self._duration = time.monotonic() - getattr(self, "_t0", time.monotonic())
+        self.mode = "hide"
         self._rebuild_display()
 
     def toggle_mode(self) -> None:

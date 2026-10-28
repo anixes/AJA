@@ -65,3 +65,34 @@ def test_sharks_tank_widget_in_tui():
     assert tank is not None
     assert hasattr(tank, "_shark_x")
     assert hasattr(tank, "_fish_list")
+
+
+def test_thinking_block_accordion_behavior():
+    """Verify ThinkingBlock auto-collapses on finalize with timing."""
+    from aja.interface.tui_app import ThinkingBlock
+    block = ThinkingBlock()
+    assert block.mode == "show"
+    assert not block.is_finalized
+
+    block.append_thinking("Thinking through the architecture...", title="Architecture Review")
+    assert "Thinking through" in block._raw_text
+
+    block.finalize()
+    assert block.is_finalized
+    assert block.mode == "hide"  # auto-collapsed on finish
+    assert hasattr(block, "_duration")
+
+    # Toggle mode on click
+    block.toggle_mode()
+    assert block.mode == "show"
+    block.toggle_mode()
+    assert block.mode == "hide"
+
+
+def test_conversation_viewport_zero_jitter_css():
+    """Verify ConversationViewport has zero-jitter transparent scrollbar styling."""
+    from aja.interface.tui_app import ConversationViewport
+    css = ConversationViewport.DEFAULT_CSS
+    assert "scrollbar-size: 1 1;" in css
+    assert "scrollbar-background: transparent;" in css
+    assert "border: none;" in css
