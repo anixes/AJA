@@ -22,6 +22,7 @@ from textual.containers import Container
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Static
+from rich.text import Text
 
 
 # ---------------------------------------------------------------------------
@@ -290,19 +291,15 @@ class SharkTankWidget(Container):
                 if 0 <= sx + i < self.width:
                     grid[sy][sx + i] = ch
 
-        # Format output string
-        lines = []
-        for row in grid:
-            line_str = "".join(row)
-            # Highlight shark body in bold white/cyan
-            line_str = line_str.replace("<===\\===>", "[bold white]<===\\===>[/bold white]")
-            line_str = line_str.replace("<===/===>", "[bold white]<===/===>[/bold white]")
-            line_str = line_str.replace("/|", "[bold cyan]/|[/bold cyan]")
-            line_str = line_str.replace("|\\", "[bold cyan]|\\[/bold cyan]")
-            lines.append(line_str)
+        # Format output as styled rich.text.Text (immune to string markup escaping errors)
+        raw_text = "\n".join("".join(row) for row in grid)
+        rendered = Text(raw_text, style="#388bfd")
+        rendered.highlight_regex(r"<===[\/\\]===>", "bold white")
+        rendered.highlight_regex(r"\/\||\|\\", "bold cyan")
+        rendered.highlight_regex(r"><\(\(?°?>?", "#58a6ff")
 
         screen = self.query_one("#tank-screen", Static)
-        screen.update("\n".join(lines))
+        screen.update(rendered)
 
     def on_unmount(self) -> None:
         if self._timer:

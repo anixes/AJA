@@ -268,7 +268,7 @@ class WelcomeBanner(Container):
             f"[dim]Model:[/] [bold #3fb950]{self.model_name}[/]   [dim]Workspace:[/] [bold #d29922]{self.workspace_path}[/]\n\n"
             f"[bold #f0f6fc]Quick Navigation:[/]\n"
             f"  • Type a prompt and press [bold white]Enter[/] to dispatch turn\n"
-            f"  • Press [bold #d29922]Tab[/] to toggle between [bold #3fb950][BUILD][/] and [bold #a371f7][PLAN][/] mode\n"
+            f"  • Press [bold #d29922]Tab[/] to toggle between [bold #3fb950]\\[BUILD][/] and [bold #a371f7]\\[PLAN][/] mode\n"
             f"  • Use [bold #58a6ff]/[/] for command palette, [bold #58a6ff]@[/] for files, [bold #58a6ff]![/] for shell\n"
             f"  • Type [bold #58a6ff]/sharks[/] to toggle ASCII shark aquarium  •  Press [bold #f85149]Ctrl+Q[/] to quit"
         )
@@ -407,19 +407,25 @@ class InputDock(Container):
         min-height: 3;
         max-height: 9;
         background: #161b22;
-        border: solid #30363d;
+        border: round #30363d;
         padding: 0 1;
+        margin-top: 1;
     }
 
-    InputDock > TextArea {
+    InputDock:focus-within {
+        border: round #58a6ff;
+    }
+
+    InputDock > TextArea,
+    InputDock > TextArea:focus {
         width: 100%;
         height: auto;
         min-height: 2;
         max-height: 6;
-        background: #0d1117;
+        background: transparent;
         color: #c9d1d9;
         border: none;
-        padding: 0 1;
+        padding: 0;
     }
     """
 
@@ -598,7 +604,7 @@ class StatusBar(Horizontal):
         width: 100%;
         height: 1;
         background: #161b22;
-        border-top: solid #30363d;
+        border: none;
         padding: 0 1;
     }
     """
@@ -630,8 +636,8 @@ class HeaderBar(Static):
         width: 100%;
         height: 1;
         background: #161b22;
-        border-bottom: solid #30363d;
-        padding: 0 2;
+        border: none;
+        padding: 0 1;
         color: #c9d1d9;
         text-style: bold;
     }
@@ -684,11 +690,13 @@ class AJATuiApp(App):
     HeaderBar {
         dock: top;
         height: 1;
+        border: none;
     }
 
     StatusBar {
         dock: bottom;
         height: 1;
+        border: none;
     }
 
     .user-message {
