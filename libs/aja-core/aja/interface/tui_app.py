@@ -14,12 +14,16 @@ Key Features:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import subprocess
 import time
 import uuid
 from pathlib import Path
 from typing import Any, List, Optional, NamedTuple
+
+from rich.markup import escape
+from rich.text import Text
 
 from textual import events
 from textual.app import App, ComposeResult
@@ -43,6 +47,33 @@ from aja.core.events import (
     ToolStarted,
 )
 from aja.messaging.envelope import InboundMessage
+from aja.interface.tokens import (
+    COLOR_ACCENT,
+    COLOR_BG,
+    COLOR_BORDER,
+    COLOR_BORDER_FOCUS,
+    COLOR_BORDER_MUTED,
+    COLOR_ERROR,
+    COLOR_ERROR_BG,
+    COLOR_INFO,
+    COLOR_PURPLE,
+    COLOR_SUCCESS,
+    COLOR_SUCCESS_BG,
+    COLOR_SURFACE,
+    COLOR_TEXT,
+    COLOR_TEXT_DIM,
+    COLOR_TEXT_MUTED,
+    COLOR_WARNING,
+    GLYPH_BULLET,
+    GLYPH_COLLAPSED,
+    GLYPH_ERROR,
+    GLYPH_EXPANDED,
+    GLYPH_LOGO,
+    GLYPH_SEPARATOR,
+    GLYPH_SPINNER_DEFAULT,
+    GLYPH_SUCCESS,
+    GLYPH_WARN,
+)
 
 # Project imports
 try:
@@ -104,20 +135,20 @@ class ToolExecutionCard(Container):
     ToolExecutionCard {
         width: 100%;
         height: auto;
-        background: #161b22;
-        border: round #30363d;
+        background: #060d1b;
+        border: round #1e293b;
         margin: 1 0;
         padding: 0 1;
     }
 
     ToolExecutionCard:hover {
-        border: round #58a6ff;
+        border: round #38bdf8;
     }
 
     ToolExecutionCard .tool-header {
         width: 100%;
         height: 1;
-        color: #c9d1d9;
+        color: #f1f5f9;
     }
 
     ToolExecutionCard .tool-body {
@@ -127,9 +158,9 @@ class ToolExecutionCard(Container):
         max-height: 12;
         margin-top: 1;
         padding: 0 1;
-        background: #0d1117;
-        border: solid #21262d;
-        color: #8b949e;
+        background: #030712;
+        border: solid #1e293b;
+        color: #94a3b8;
         overflow-y: scroll;
     }
 
@@ -149,9 +180,9 @@ class ToolExecutionCard(Container):
         self._expanded: bool = False
 
     def compose(self) -> ComposeResult:
-        summary = f" [dim]({self.args_summary})[/dim]" if self.args_summary else ""
+        summary = f" [dim]({escape(str(self.args_summary))})[/dim]" if self.args_summary else ""
         yield Static(
-            f"[bold #58a6ff]⚙ Tool:[/] [white]{self.tool_name}[/]{summary}  [bold cyan]● Running...[/]",
+            f"[bold {COLOR_INFO}]{GLYPH_BULLET} Tool:[/] [white]{self.tool_name}[/]{summary}  [bold cyan]● Running...[/]",
             classes="tool-header",
             id=f"header-{id(self)}",
         )
@@ -176,20 +207,191 @@ class ToolExecutionCard(Container):
         self._duration_ms = duration_ms
         self._details = details
 
-        status_mark = "✔" if success else "✘"
-        status_color = "#2ea043" if success else "#f85149"
-        summary = f" [dim]({self.args_summary})[/dim]" if self.args_summary else ""
+        status_mark = GLYPH_SUCCESS if success else GLYPH_ERROR
+        status_color = COLOR_SUCCESS if success else COLOR_ERROR
+        summary = f" [dim]({escape(str(self.args_summary))})[/dim]" if self.args_summary else ""
 
         try:
             header_widget = self.query_one(f"#header-{id(self)}", Static)
             header_widget.update(
-                f"[bold {status_color}]▶ {status_mark} {self.tool_name}[/]{summary} [dim]({duration_ms:.0f}ms)[/] [dim italic]— click to toggle details[/dim italic]"
+                f"[bold {status_color}]{status_mark} {self.tool_name}[/]{summary} [dim]({duration_ms:.0f}ms)[/] [dim italic]— click to toggle details[/dim italic]"
             )
 
             if details:
                 body_widget = self.query_one(f"#body-{id(self)}", Vertical)
                 body_widget.remove_children()
                 body_widget.mount(Static(details))
+        except Exception:
+            pass
+
+
+class SwarmTelemetryMessage(Message):
+    """Textual message conveying an asynchronous Swarm EventBus event to the main UI loop."""
+
+    def __init__(self, event_type: str, payload: Dict[str, Any]) -> None:
+        super().__init__()
+        self.event_type = event_type
+        self.payload = payload
+
+
+class SwarmMissionCard(Container):
+    """
+    OpenCode-styled compound widget for autonomous Swarm missions.
+    Displays:
+    - Mission header with ID, iteration count, and objective
+    - Live DAG progress bar and wave metrics
+    - Parallel worker status chips with worktree indicators
+    - Real-time rate-limited streaming stdout ticker
+    - Collapsible Critic verdict card with confidence and unmet criteria
+    """
+
+    DEFAULT_CSS = """
+    SwarmMissionCard {
+        width: 100%;
+        height: auto;
+        background: #060d1b;
+        border: round #1e293b;
+        margin: 1 0;
+        padding: 0 1;
+    }
+
+    SwarmMissionCard:hover {
+        border: round #38bdf8;
+    }
+
+    SwarmMissionCard .swarm-header {
+        width: 100%;
+        color: #38bdf8;
+        text-style: bold;
+    }
+
+    SwarmMissionCard .swarm-progress {
+        width: 100%;
+        color: #f1f5f9;
+        margin: 1 0 0 0;
+    }
+
+    SwarmMissionCard .swarm-workers {
+        width: 100%;
+        height: auto;
+        margin: 1 0;
+    }
+
+    SwarmMissionCard .swarm-ticker {
+        width: 100%;
+        height: auto;
+        max-height: 6;
+        background: #030712;
+        color: #94a3b8;
+        border: solid #1e293b;
+        padding: 0 1;
+        overflow-y: scroll;
+    }
+
+    SwarmMissionCard .swarm-critic {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        padding: 0 1;
+        background: #030712;
+        border-left: thick #f59e0b;
+    }
+    """
+
+    def __init__(self, mission_id: str, objective: str = "", **kwargs):
+        super().__init__(**kwargs)
+        self.mission_id = mission_id
+        self.objective = objective
+        self.iteration = 1
+        self.max_iterations = 5
+        self.tasks: List[Dict[str, Any]] = []
+        self.worker_statuses: Dict[str, Dict[str, Any]] = {}
+        self.ticker_lines: List[str] = []
+        self.critic_verdict: Optional[Dict[str, Any]] = None
+
+    def compose(self) -> ComposeResult:
+        obj_prev = f": '{escape(str(self.objective[:50]))}...'" if self.objective else ""
+        yield Static(
+            f"[bold {COLOR_INFO}]{GLYPH_LOGO} Swarm Mission [{self.mission_id}][/] (Iter {self.iteration}/{self.max_iterations}){obj_prev}",
+            classes="swarm-header",
+            id=f"swarm-hdr-{id(self)}",
+        )
+        yield Static(f"{GLYPH_SPINNER_DEFAULT} Initializing task graph...", classes="swarm-progress", id=f"swarm-prg-{id(self)}")
+        yield Vertical(classes="swarm-workers", id=f"swarm-wrk-{id(self)}")
+        yield Static(f"{GLYPH_COLLAPSED} Live worker logs will appear here...", classes="swarm-ticker", id=f"swarm-tck-{id(self)}")
+        yield Static("", classes="swarm-critic", id=f"swarm-crt-{id(self)}")
+
+    def update_plan(self, tasks: List[Dict[str, Any]]) -> None:
+        self.tasks = tasks
+        total = len(tasks)
+        try:
+            prg = self.query_one(f"#swarm-prg-{id(self)}", Static)
+            prg.update(f"{GLYPH_BULLET} DAG Plan: [bold cyan]{total}[/] subtasks scheduled.")
+        except Exception:
+            pass
+
+    def update_wave(self, wave_index: int, total_waves: int, task_ids: List[str]) -> None:
+        try:
+            prg = self.query_one(f"#swarm-prg-{id(self)}", Static)
+            prg.update(f"{GLYPH_BULLET} Wave [bold cyan]{wave_index}/{total_waves}[/]: Executing tasks [{', '.join(task_ids)}]")
+        except Exception:
+            pass
+
+    def update_worker(self, task_id: str, worker_id: str, status: str, details: str = "") -> None:
+        self.worker_statuses[task_id] = {
+            "worker_id": worker_id,
+            "status": status,
+            "details": details,
+        }
+        try:
+            wrk_container = self.query_one(f"#swarm-wrk-{id(self)}", Vertical)
+            chips = []
+            for tid, info in self.worker_statuses.items():
+                st = info["status"]
+                wid = info["worker_id"]
+                if st == "completed":
+                    pill = f"[bold green]{GLYPH_SUCCESS} Completed[/]"
+                elif st == "failed":
+                    pill = f"[bold red]{GLYPH_ERROR} Failed[/]"
+                elif st == "skipped":
+                    pill = "[yellow]⊘ Skipped[/]"
+                else:
+                    pill = f"[bold cyan]{GLYPH_SPINNER_DEFAULT} Running[/]"
+                chips.append(f"  [{wid}] Task #{tid}: {pill} [dim]{info.get('details', '')}[/dim]")
+
+            wrk_container.remove_children()
+            wrk_container.mount(Static("\n".join(chips)))
+        except Exception:
+            pass
+
+    def append_ticker(self, line: str) -> None:
+        self.ticker_lines.append(line)
+        if len(self.ticker_lines) > 20:
+            self.ticker_lines = self.ticker_lines[-20:]
+        try:
+            tck = self.query_one(f"#swarm-tck-{id(self)}", Static)
+            tck.update("\n".join(self.ticker_lines[-5:]))
+        except Exception:
+            pass
+
+    def update_critic(self, verdict: Dict[str, Any]) -> None:
+        self.critic_verdict = verdict
+        st = verdict.get("status", "CONTINUE")
+        conf = verdict.get("confidence", 0.0)
+        summary = verdict.get("summary", "")
+        unmet = verdict.get("unmet_criteria", [])
+
+        style = "green" if st == "COMPLETE" else ("red" if st == "FAILED" else "yellow")
+        unmet_str = "\n".join(f"  {GLYPH_WARN} {c}" for c in unmet) if unmet else f"  {GLYPH_SUCCESS} All criteria satisfied."
+
+        critic_text = (
+            f"[bold {style}]{GLYPH_BULLET} Critic Verdict: [{st}][/] (Confidence: {conf:.0%})\n"
+            f"[italic]{summary}[/italic]\n"
+            f"[dim]Unmet Criteria:[/dim]\n{unmet_str}"
+        )
+        try:
+            crt = self.query_one(f"#swarm-crt-{id(self)}", Static)
+            crt.update(critic_text)
         except Exception:
             pass
 
@@ -205,15 +407,16 @@ class AssistantMessage(Static):
         width: 100%;
         height: auto;
         background: transparent;
-        color: #d1d5db;
+        color: #f1f5f9;
         padding: 0 1;
         margin: 1 0;
-        border-left: thick #3fb950;
+        border: none;
+        border-left: thick #06b6d4;
     }
     """
 
     def __init__(self, **kwargs):
-        super().__init__("[bold #2ea043]🤖 AJA:[/] [dim]...[/dim]", **kwargs)
+        super().__init__(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] [dim]...[/dim]", **kwargs)
         self._buffer: List[str] = []
         self._rendered_text: str = ""
         self._last_flush_time: float = time.monotonic()
@@ -235,13 +438,158 @@ class AssistantMessage(Static):
         self._buffer.clear()
         self._last_flush_time = time.monotonic()
         self._rendered_text += chunk
-        self.update(f"[bold #2ea043]🤖 AJA:[/] {self._rendered_text}")
+        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {self._rendered_text}")
 
     def finalize(self, complete_text: str) -> None:
         """Finalize turn with complete markdown representation."""
         self._buffer.clear()
         self._rendered_text = complete_text
-        self.update(f"[bold #2ea043]🤖 AJA:[/] {complete_text}")
+        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {complete_text}")
+
+
+class ZeroStateHero(Container):
+    """
+    Ambient full-screen welcome expanse shown when conversation turn count is 0.
+    Gracefully yields to conversation messages on the first turn.
+    """
+
+    DEFAULT_CSS = """
+    ZeroStateHero {
+        width: 100%;
+        height: 1fr;
+        min-height: 20;
+        background: transparent;
+        align: center middle;
+        padding: 1 2;
+    }
+
+    ZeroStateHero .hero-header {
+        width: 86;
+        max-width: 86;
+        text-align: center;
+        margin-bottom: 1;
+    }
+
+    ZeroStateHero .hero-capsules {
+        width: 86;
+        max-width: 86;
+        text-align: center;
+        margin-bottom: 1;
+    }
+
+    ZeroStateHero .hero-grid {
+        width: 86;
+        max-width: 86;
+        height: auto;
+        background: #060d1b;
+        border: round #1e293b;
+        padding: 1 2;
+        margin-bottom: 1;
+    }
+
+    ZeroStateHero .hero-grid:hover {
+        border: round #38bdf8;
+    }
+
+    ZeroStateHero .hero-callout {
+        width: 86;
+        max-width: 86;
+        text-align: center;
+        color: #64748b;
+    }
+    """
+
+    def __init__(
+        self,
+        model_name: str,
+        workspace_path: str,
+        git_branch: str = "main",
+        agent_name: str = "Generalist",
+        context_status: str = "Ready · 128k",
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.model_name = model_name
+        self.workspace_path = workspace_path
+        self.git_branch = git_branch
+        self.agent_name = agent_name
+        self.context_status = context_status
+
+        self.header_text = (
+            "[bold #38bdf8]▲  A J A   O S[/bold #38bdf8]  "
+            "[dim #334155]│[/dim #334155]  "
+            "[bold #06b6d4]AUTONOMOUS MULTI-AGENT WORKSPACE[/bold #06b6d4]  "
+            "[dim #334155]│[/dim #334155]  "
+            "[bold #64748b]v0.4.0[/bold #64748b]\n"
+            "[dim #94a3b8]Full-duplex cognitive loop[/dim #94a3b8] [dim #334155]│[/dim #334155] "
+            "[dim #94a3b8]Reactive specialist swarm[/dim #94a3b8] [dim #334155]│[/dim #334155] "
+            "[dim #94a3b8]Tool supervisor[/dim #94a3b8]"
+        )
+        self.renderable = self.header_text
+        self.capsules_text = self._format_capsules()
+        self.shortcuts_text = (
+            " [bold #f1f5f9]KEYBOARD WORKSPACE MATRIX[/]  [dim #334155]│[/]  [dim #64748b]Full-duplex command bindings[/]\n"
+            "\n"
+            " [bold #94a3b8]NAVIGATION & MODES[/]                    [dim #334155]│[/] [bold #94a3b8]TOOLS & EXECUTION[/]\n"
+            "[dim #334155]───────────────────────────────────────┼──────────────────────────────────────[/]\n"
+            " [bold #38bdf8]\\[Tab][/]     Toggle \\[[bold #10b981]BUILD[/]] / \\[[bold #f59e0b]PLAN[/]]     [dim #334155]│[/] [bold #38bdf8]\\[@][/]       Mention workspace file\n"
+            " [bold #38bdf8]\\[Ctrl+A][/]  Switch agent specialist     [dim #334155]│[/] [bold #38bdf8]\\[!<cmd>][/]  Execute inline shell\n"
+            " [bold #38bdf8]\\[Ctrl+P][/]  Fuzzy command palette       [dim #334155]│[/] [bold #38bdf8]\\[/<cmd>][/]  Slash commands menu\n"
+            " [bold #38bdf8]\\[Ctrl+B][/]  Toggle workspace tree       [dim #334155]│[/] [bold #38bdf8]\\[Ctrl+M][/]  Select model engine\n"
+            " [bold #38bdf8]\\[Ctrl+S][/]  Manage active sessions      [dim #334155]│[/] [bold #38bdf8]\\[Ctrl+O][/]  Search project files\n"
+            " [bold #38bdf8]\\[Ctrl+L][/]  Clear conversation log      [dim #334155]│[/] [bold #38bdf8]\\[Ctrl+Q][/]  Exit AJA OS workspace"
+        )
+        self.callout_text = (
+            "[dim #64748b]❯ Type your prompt or command below and press[/dim #64748b] "
+            "[bold #38bdf8]\\[Enter][/bold #38bdf8] "
+            "[dim #64748b]to dispatch turn...[/dim #64748b]"
+        )
+
+    def _format_capsules(self) -> str:
+        ws = self.workspace_path if len(self.workspace_path) <= 26 else self.workspace_path[:23] + "..."
+        br = self.git_branch if len(self.git_branch) <= 14 else self.git_branch[:11] + "..."
+        ag = self.agent_name if len(self.agent_name) <= 12 else self.agent_name[:10] + ".."
+        mod = self.model_name if len(self.model_name) <= 18 else self.model_name[:16] + ".."
+
+        line1 = (
+            f"[bold #030712 on #38bdf8] Specialist: [/][bold #f1f5f9 on #1e293b] {ag} [/] "
+            f"[dim #334155]│[/dim #334155] "
+            f"[bold #030712 on #06b6d4] Model: [/][bold #f1f5f9 on #1e293b] {mod} [/] "
+            f"[dim #334155]│[/dim #334155] "
+            f"[bold #030712 on #10b981] Context: [/][bold #f1f5f9 on #1e293b] {self.context_status} [/]"
+        )
+        line2 = (
+            f"[bold #030712 on #94a3b8] Workspace: [/][bold #cbd5e1 on #1e293b] {ws} [/] "
+            f"[dim #334155]│[/dim #334155] "
+            f"[bold #030712 on #818cf8] Branch: [/][bold #38bdf8 on #1e293b] {br} [/]"
+        )
+        return f"{line1}\n{line2}"
+
+    def set_agent(self, agent_name: str) -> None:
+        """Update the active agent display in the hero capsules."""
+        self.agent_name = agent_name
+        self.capsules_text = self._format_capsules()
+        try:
+            caps = self.query_one(".hero-capsules", Static)
+            caps.update(self.capsules_text)
+        except Exception:
+            pass
+
+    def set_model(self, model_name: str) -> None:
+        """Update the model display in the hero capsules."""
+        self.model_name = model_name
+        self.capsules_text = self._format_capsules()
+        try:
+            caps = self.query_one(".hero-capsules", Static)
+            caps.update(self.capsules_text)
+        except Exception:
+            pass
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.header_text, classes="hero-header")
+        yield Static(self.capsules_text, classes="hero-capsules")
+        yield Static(self.shortcuts_text, classes="hero-grid")
+        yield Static(self.callout_text, classes="hero-callout")
 
 
 class WelcomeBanner(Container):
@@ -252,9 +600,9 @@ class WelcomeBanner(Container):
         width: 100%;
         height: auto;
         padding: 1 2;
-        background: #161b22;
-        border: round #30363d;
-        color: #c9d1d9;
+        background: #060d1b;
+        border: round #1e293b;
+        color: #f1f5f9;
         margin-bottom: 1;
     }
     """
@@ -264,13 +612,13 @@ class WelcomeBanner(Container):
         self.model_name = model_name
         self.workspace_path = workspace_path
         self.welcome_text = (
-            f"[bold #58a6ff]🛸 A J A   O S[/bold #58a6ff]  [dim]— Assistant of Joint Agents (OpenCode Desktop Parity)[/dim]\n"
-            f"[dim]Model:[/] [bold #3fb950]{self.model_name}[/]   [dim]Workspace:[/] [bold #d29922]{self.workspace_path}[/]\n\n"
-            f"[bold #f0f6fc]Quick Navigation:[/]\n"
-            f"  • Type a prompt and press [bold white]Enter[/] to dispatch turn\n"
-            f"  • Press [bold #d29922]Tab[/] to toggle between [bold #3fb950]\\[BUILD][/] and [bold #a371f7]\\[PLAN][/] mode\n"
-            f"  • Use [bold #58a6ff]/[/] for command palette, [bold #58a6ff]@[/] for files, [bold #58a6ff]![/] for shell\n"
-            f"  • Type [bold #58a6ff]/sharks[/] to toggle ASCII shark aquarium  •  Press [bold #f85149]Ctrl+Q[/] to quit"
+            f"[bold #38bdf8]▲  A J A   O S[/bold #38bdf8]  [dim #94a3b8]— Assistant of Joint Agents (OpenCode Desktop Parity)[/dim #94a3b8]\n"
+            f"[dim #64748b]Model:[/] [bold #06b6d4]{self.model_name}[/]   [dim #64748b]Workspace:[/] [bold #94a3b8]{self.workspace_path}[/]\n\n"
+            f"[bold #f1f5f9]Quick Navigation:[/]\n"
+            f"  [bold #38bdf8]\\[Enter\\][/]   Type prompt and dispatch turn\n"
+            f"  [bold #38bdf8]\\[Tab\\][/]     Toggle between [bold #10b981]\\[BUILD\\][/] and [bold #f59e0b]\\[PLAN\\][/] mode\n"
+            f"  [bold #38bdf8]\\[/\\][/]       Command palette  [dim #334155]│[/]  [bold #38bdf8]\\[@\\][/] Files  [dim #334155]│[/]  [bold #38bdf8]\\[!\\][/] Shell\n"
+            f"  [bold #ef4444]\\[Ctrl+Q\\][/] Exit AJA OS workspace"
         )
 
     def compose(self) -> ComposeResult:
@@ -284,19 +632,19 @@ class ConversationViewport(VerticalScroll):
     ConversationViewport {
         width: 100%;
         height: 1fr;
-        background: #0d1117;
+        background: #030712;
         border: none;
         padding: 0 1;
         scrollbar-size: 1 1;
         scrollbar-background: transparent;
-        scrollbar-color: #30363d;
+        scrollbar-color: #1e293b;
     }
     """
 
     def add_user_message(self, content: str) -> None:
         """Add a user message bubble to the viewport."""
         msg_widget = Static(
-            f"[bold #58a6ff]👤 You:[/] {content}",
+            f"[bold {COLOR_INFO}]{GLYPH_COLLAPSED} You:[/] {content}",
             classes="user-message",
         )
         self.mount(msg_widget)
@@ -314,9 +662,9 @@ class ConversationViewport(VerticalScroll):
     def add_mode_switch_info(self, mode: str) -> None:
         """Add a dim info entry for mode switch."""
         if mode == "PLAN":
-            info_text = "[bold #d29922]⚡ Switched to PLAN mode:[/] Read-only architectural planning & checklists"
+            info_text = f"[bold {COLOR_WARNING}]{GLYPH_BULLET} Switched to PLAN mode:[/] Read-only architectural planning & checklists"
         else:
-            info_text = "[bold #2ea043]⚡ Switched to BUILD mode:[/] Autonomous tool execution & file editing enabled"
+            info_text = f"[bold {COLOR_SUCCESS}]{GLYPH_BULLET} Switched to BUILD mode:[/] Autonomous tool execution & file editing enabled"
         msg_widget = Static(
             info_text,
             classes="mode-info",
@@ -327,7 +675,7 @@ class ConversationViewport(VerticalScroll):
     def add_error_card(self, code: str, message: str) -> None:
         """Add an error card to the viewport."""
         err_widget = Static(
-            f"[bold red]❌ Error [{code}]:[/bold red] {message}",
+            f"[bold {COLOR_ERROR}]{GLYPH_ERROR} Error [{code}]:[/bold {COLOR_ERROR}] {message}",
             classes="error-card",
         )
         self.mount(err_widget)
@@ -337,14 +685,15 @@ class ConversationViewport(VerticalScroll):
 class SlashHintBar(Static):
     """Single-line hint bar above InputDock shown while typing a slash command."""
 
-    COMMANDS = ["/build", "/plan", "/clear", "/models", "/sharks", "/help", "/vault", "/exit", "/quit"]
+    COMMANDS = ["/agent", "/build", "/plan", "/clear", "/models", "/help", "/vault", "/exit", "/quit"]
 
     DEFAULT_CSS = """
     SlashHintBar {
         width: 100%;
         height: 1;
-        color: #8b949e;
-        background: #0d1117;
+        color: #94a3b8;
+        background: transparent;
+        border-bottom: solid #1e293b;
         padding: 0 1;
         display: none;
     }
@@ -406,14 +755,14 @@ class InputDock(Container):
         height: auto;
         min-height: 3;
         max-height: 9;
-        background: #161b22;
-        border: round #30363d;
+        background: #060d1b;
+        border: round #1e293b;
         padding: 0 1;
-        margin-top: 1;
+        margin: 0;
     }
 
     InputDock:focus-within {
-        border: round #58a6ff;
+        border: round #38bdf8;
     }
 
     InputDock > TextArea,
@@ -423,7 +772,7 @@ class InputDock(Container):
         min-height: 2;
         max-height: 6;
         background: transparent;
-        color: #c9d1d9;
+        color: #f1f5f9;
         border: none;
         padding: 0;
     }
@@ -493,13 +842,13 @@ class ModeBadge(Static):
     }
 
     ModeBadge.build-mode {
-        background: #2ea043;
+        background: #10b981;
         color: #ffffff;
     }
 
     ModeBadge.plan-mode {
-        background: #d29922;
-        color: #000000;
+        background: #f59e0b;
+        color: #030712;
     }
     """
 
@@ -523,6 +872,27 @@ class ModeBadge(Static):
         self._update_classes()
 
 
+class AgentBadge(Static):
+    """Reactive badge showing active agent specialist."""
+
+    DEFAULT_CSS = """
+    AgentBadge {
+        width: auto;
+        padding: 0 1;
+        margin-right: 1;
+        text-style: bold;
+        background: #06b6d4;
+        color: #030712;
+    }
+    """
+
+    def __init__(self, agent_name: str = "Generalist", **kwargs) -> None:
+        super().__init__(f"Agent: {escape(str(agent_name))}", **kwargs)
+
+    def set_agent(self, agent_name: str) -> None:
+        self.update(f"Agent: {escape(str(agent_name))}")
+
+
 class ModelBadge(Static):
     """Static widget showing active model."""
 
@@ -531,12 +901,12 @@ class ModelBadge(Static):
         width: auto;
         padding: 0 1;
         margin-right: 1;
-        color: #58a6ff;
+        color: #38bdf8;
     }
     """
 
     def __init__(self, model_name: str, **kwargs) -> None:
-        super().__init__(f"Model: {model_name}", **kwargs)
+        super().__init__(f"Model: {escape(str(model_name))}", **kwargs)
 
 
 class TokenBadge(Static):
@@ -547,7 +917,7 @@ class TokenBadge(Static):
         width: auto;
         padding: 0 1;
         margin-right: 1;
-        color: #c9d1d9;
+        color: #94a3b8;
     }
     """
 
@@ -583,48 +953,72 @@ class ShortcutsHint(Static):
     ShortcutsHint {
         width: auto;
         padding: 0 1;
-        color: #8b949e;
+        color: #64748b;
         text-style: italic;
     }
     """
 
     def __init__(self, **kwargs) -> None:
         super().__init__(
-            "Tab: Mode | /: Menu | @: File | !: Shell | Ctrl+Q: Exit",
+            f"Tab: Mode  {GLYPH_SEPARATOR}  Ctrl+A: Agent  {GLYPH_SEPARATOR}  /: Menu  {GLYPH_SEPARATOR}  @: File  {GLYPH_SEPARATOR}  !: Shell  {GLYPH_SEPARATOR}  Ctrl+Q: Exit",
             **kwargs,
         )
 
 
 class StatusBar(Horizontal):
-    """Status bar containing mode badge, model badge, token badge, and shortcuts."""
+    """Status bar containing mode badge, agent badge, model badge, token badge, and shortcuts."""
 
     DEFAULT_CSS = """
     StatusBar {
         dock: bottom;
         width: 100%;
         height: 1;
-        background: #161b22;
+        background: #060d1b;
         border: none;
+        border-top: solid #1e293b;
+        color: #94a3b8;
         padding: 0 1;
+    }
+
+    StatusBar .status-sep {
+        width: auto;
+        color: #334155;
+        margin: 0 1;
     }
     """
 
-    def __init__(self, mode: str = "BUILD", model_name: str = "qwen3-8-flash-free", **kwargs) -> None:
+    def __init__(
+        self,
+        mode: str = "BUILD",
+        model_name: str = "qwen3-8-flash-free",
+        agent_name: str = "Generalist",
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
         self.mode_badge = ModeBadge(mode)
+        self.agent_badge = AgentBadge(agent_name)
         self.model_badge = ModelBadge(model_name)
         self.token_badge = TokenBadge()
         self.shortcuts_hint = ShortcutsHint()
 
     def compose(self) -> ComposeResult:
         yield self.mode_badge
+        yield Static(f"[dim {COLOR_TEXT_DIM}]{GLYPH_SEPARATOR}[/]", classes="status-sep")
+        yield self.agent_badge
+        yield Static(f"[dim {COLOR_TEXT_DIM}]{GLYPH_SEPARATOR}[/]", classes="status-sep")
         yield self.model_badge
+        yield Static(f"[dim {COLOR_TEXT_DIM}]{GLYPH_SEPARATOR}[/]", classes="status-sep")
         yield self.token_badge
+        yield Static(f"[dim {COLOR_TEXT_DIM}]{GLYPH_SEPARATOR}[/]", classes="status-sep")
         yield self.shortcuts_hint
 
     def set_mode(self, mode: str) -> None:
         """Update the mode badge."""
         self.mode_badge.set_mode(mode)
+
+    def set_agent(self, agent_name: str) -> None:
+        """Update the agent badge."""
+        self.agent_badge.set_agent(agent_name)
 
 
 class HeaderBar(Static):
@@ -635,10 +1029,11 @@ class HeaderBar(Static):
         dock: top;
         width: 100%;
         height: 1;
-        background: #161b22;
+        background: #060d1b;
         border: none;
+        border-bottom: solid #1e293b;
         padding: 0 1;
-        color: #c9d1d9;
+        color: #94a3b8;
         text-style: bold;
     }
     """
@@ -646,7 +1041,7 @@ class HeaderBar(Static):
     def __init__(self, workspace_path: str, git_branch: str, **kwargs) -> None:
         self.workspace_path = workspace_path
         self.git_branch = git_branch
-        self.header_text = f"🛸 AJA OS  │  Workspace: {workspace_path}  │  Git: {git_branch}"
+        self.header_text = f"{GLYPH_LOGO} AJA OS  {GLYPH_SEPARATOR}  Workspace: {workspace_path}  {GLYPH_SEPARATOR}  Git: {git_branch}"
         super().__init__(
             self.header_text,
             **kwargs,
@@ -670,8 +1065,11 @@ class AJATuiApp(App):
     TITLE = "AJA OS - Assistant of Joint Agents"
 
     BINDINGS = [
+        Binding("ctrl+c", "interrupt", "Interrupt", priority=True),
+        Binding("escape", "interrupt", "Interrupt"),
         Binding("ctrl+q", "quit", "Quit"),
         Binding("tab", "toggle_mode", "Toggle Mode", priority=True),
+        Binding("ctrl+a", "agent_selector", "Agent Selector"),
         Binding("ctrl+l", "clear_viewport", "Clear Viewport"),
         Binding("ctrl+b", "toggle_sidebar", "Sidebar"),
         Binding("ctrl+p", "command_palette", "Command Palette"),
@@ -682,51 +1080,57 @@ class AJATuiApp(App):
 
     CSS = """
     Screen {
-        background: #0d1117;
-        color: #c9d1d9;
+        background: #030712;
+        color: #f1f5f9;
         overflow: hidden;
     }
 
     HeaderBar {
         dock: top;
         height: 1;
-        border: none;
+        background: #060d1b;
+        border-bottom: solid #1e293b;
+        color: #94a3b8;
     }
 
     StatusBar {
         dock: bottom;
         height: 1;
-        border: none;
+        background: #060d1b;
+        border-top: solid #1e293b;
+        color: #94a3b8;
     }
 
     .user-message {
-        background: #161b22;
-        color: #e5e7eb;
+        background: transparent;
+        color: #f1f5f9;
         padding: 0 1;
         margin: 1 0;
-        border-left: thick #58a6ff;
+        border: none;
+        border-left: thick #38bdf8;
     }
 
     .system-message {
         background: transparent;
-        color: #8b949e;
+        color: #94a3b8;
         padding: 0 1;
         margin: 1 0;
         text-style: italic;
-        border-left: thick #d29922;
+        border: none;
+        border-left: thick #64748b;
     }
 
     .mode-info {
         background: transparent;
-        color: #8b949e;
+        color: #64748b;
         padding: 0 1;
         margin: 0;
     }
 
     .error-card {
-        background: #490202;
-        color: #ff7b72;
-        border: solid #da3633;
+        background: #450a0a;
+        color: #fca5a5;
+        border: solid #ef4444;
         padding: 1 2;
         margin: 1 0;
     }
@@ -751,6 +1155,7 @@ class AJATuiApp(App):
         self._workspace_path = format_compact_path(Path.cwd())
         self._git_branch = get_git_branch(Path.cwd())
         self._model_name = resolve_active_model_string()
+        self._active_agent = "generalist"
         self._core: Any = None
         self._active_assistant_msg: Optional[AssistantMessage] = None
         self._active_tool_cards: dict[str, ToolExecutionCard] = {}
@@ -758,6 +1163,12 @@ class AJATuiApp(App):
         self._thinking_spinner: Optional[ThinkingSpinner] = None
         self._active_thinking_block: Optional[ThinkingBlock] = None
         self._turn_epoch: int = 0
+        self._turn_count: int = 0
+        self._current_turn_worker: Optional[Worker] = None
+        self._active_swarm_cards: dict[str, SwarmMissionCard] = {}
+        self.ocean_indicator: Optional[Any] = None
+        self._bus_subscriptions: list[tuple[str, Any]] = []
+        self._active_turn_token: Any = None
 
     @property
     def core(self) -> Any:
@@ -789,18 +1200,149 @@ class AJATuiApp(App):
         self.status_bar = StatusBar(
             mode=self.mode,
             model_name=self._model_name,
+            agent_name=self._active_agent.replace("_specialist", "").capitalize(),
         )
         yield self.status_bar
 
     def on_mount(self) -> None:
         """Called when the app is mounted."""
-        welcome_banner = WelcomeBanner(
-            model_name=self._model_name,
-            workspace_path=self._workspace_path,
-        )
-        self.conversation_viewport.mount(welcome_banner)
-        self.conversation_viewport.scroll_end(animate=False)
+        if self._turn_count == 0:
+            hero = ZeroStateHero(
+                model_name=self._model_name,
+                workspace_path=self._workspace_path,
+                git_branch=self._git_branch,
+                agent_name=self._active_agent.replace("_specialist", "").capitalize(),
+            )
+            self.conversation_viewport.mount(hero)
+            self.conversation_viewport.scroll_end(animate=False)
         self.input_dock.focus_input()
+
+        # Subscribe to Swarm EventBus telemetry with thread affinity
+        import threading
+        from aja.runtime.event_bus import bus
+        SWARM_TELEMETRY_EVENTS = [
+            "SWARM_MISSION_STARTED",
+            "SWARM_ITERATION_STARTED",
+            "SWARM_PLANNER_STARTED",
+            "SWARM_PLAN_GENERATED",
+            "SWARM_DAG_WAVE_DISPATCHED",
+            "SWARM_WORKER_DISPATCHED",
+            "SWARM_WORKER_PROGRESS",
+            "SWARM_WORKER_COMPLETED",
+            "SWARM_CRITIC_STARTED",
+            "SWARM_CRITIC_VERDICT",
+            "SWARM_CONVERGED",
+            "SWARM_FAILED",
+        ]
+        for ev_name in SWARM_TELEMETRY_EVENTS:
+            def _make_handler(et: str):
+                def _handler(p: Any) -> None:
+                    if hasattr(self, "is_running") and not self.is_running:
+                        return
+                    msg = SwarmTelemetryMessage(et, p)
+                    if getattr(self, "_thread_id", None) == threading.get_ident():
+                        try:
+                            self.post_message(msg)
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            self.call_from_thread(self.post_message, msg)
+                        except Exception:
+                            pass
+                return _handler
+
+            handler = _make_handler(ev_name)
+            bus.subscribe(ev_name, handler)
+            self._bus_subscriptions.append((ev_name, handler))
+
+    def on_unmount(self) -> None:
+        """Clean up background subscriptions when TUI exits."""
+        from aja.runtime.event_bus import bus
+        while self._bus_subscriptions:
+            ev_name, handler = self._bus_subscriptions.pop()
+            try:
+                bus.unsubscribe(ev_name, handler)
+            except Exception:
+                pass
+
+    def on_swarm_telemetry_message(self, message: SwarmTelemetryMessage) -> None:
+        """Handle incoming Swarm EventBus telemetry messages on the main UI thread."""
+        et = message.event_type
+        payload = message.payload
+        mid = str(payload.get("mission_id", "default"))
+
+        card = self._active_swarm_cards.get(mid)
+        if card is None and et in (
+            "SWARM_MISSION_STARTED",
+            "SWARM_PLAN_GENERATED",
+            "SWARM_DAG_WAVE_DISPATCHED",
+            "SWARM_WORKER_DISPATCHED",
+        ):
+            card = SwarmMissionCard(mission_id=mid, objective=str(payload.get("objective", "")))
+            self._active_swarm_cards[mid] = card
+            if hasattr(self, "conversation_viewport") and self.conversation_viewport:
+                self.conversation_viewport.mount(card)
+                self.conversation_viewport.scroll_end(animate=False)
+
+        if card is not None:
+            if et == "SWARM_PLAN_GENERATED":
+                card.update_plan(payload.get("tasks", []))
+            elif et == "SWARM_DAG_WAVE_DISPATCHED":
+                card.update_wave(
+                    payload.get("wave_index", 1),
+                    payload.get("total_waves", 1),
+                    payload.get("task_ids", []),
+                )
+            elif et == "SWARM_WORKER_DISPATCHED":
+                card.update_worker(
+                    str(payload.get("task_id", "")),
+                    str(payload.get("worker_id", "")),
+                    "running",
+                    str(payload.get("worktree_path", "")),
+                )
+            elif et == "SWARM_WORKER_PROGRESS":
+                line = str(payload.get("log_line", ""))
+                if line:
+                    card.append_ticker(line)
+            elif et == "SWARM_WORKER_COMPLETED":
+                card.update_worker(
+                    str(payload.get("task_id", "")),
+                    str(payload.get("worker_id", "")),
+                    str(payload.get("status", "completed")),
+                    f"({payload.get('duration_ms', 0):.0f}ms)",
+                )
+            elif et == "SWARM_CRITIC_VERDICT":
+                card.update_critic(payload.get("verdict", {}))
+            elif et in ("SWARM_CONVERGED", "SWARM_FAILED"):
+                status_str = (
+                    f"[bold green]{GLYPH_SUCCESS} Mission Converged[/]"
+                    if et == "SWARM_CONVERGED"
+                    else f"[bold red]{GLYPH_ERROR} Mission Failed[/]"
+                )
+                card.append_ticker(f"--- {status_str} ---")
+
+    def action_interrupt(self) -> None:
+        """Interrupt active turn, cancel worker, and terminate running child processes."""
+        self._turn_epoch += 1
+        if self._current_turn_worker and not self._current_turn_worker.is_finished:
+            try:
+                self._current_turn_worker.cancel()
+            except Exception:
+                pass
+        try:
+            import psutil
+            from aja.runtime.execution.supervisor import terminate_tree
+
+            current_proc = psutil.Process()
+            for child in current_proc.children(recursive=True):
+                try:
+                    terminate_tree(child.pid, force=True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self._finalize_turn_widgets(aborted=True)
 
     def action_toggle_mode(self) -> None:
         """Toggle between BUILD and PLAN modes."""
@@ -810,8 +1352,16 @@ class AJATuiApp(App):
             self.mode = "BUILD"
 
     def action_clear_viewport(self) -> None:
-        """Clear conversation viewport."""
+        """Clear conversation viewport and restore ZeroStateHero."""
         self.conversation_viewport.remove_children()
+        self._turn_count = 0
+        hero = ZeroStateHero(
+            model_name=self._model_name,
+            workspace_path=self._workspace_path,
+            git_branch=self._git_branch,
+            agent_name=self._active_agent.replace("_specialist", "").capitalize(),
+        )
+        self.conversation_viewport.mount(hero)
 
     def action_toggle_sidebar(self) -> None:
         """Toggle the sidebar panel (Ctrl+B)."""
@@ -826,6 +1376,10 @@ class AJATuiApp(App):
         """Open the file mention modal."""
         self.push_screen(FileMentionModal())
 
+    def action_agent_selector(self) -> None:
+        """Open the agent selector modal."""
+        self.push_screen(AgentSelectorModal())
+
     def action_model_selector(self) -> None:
         """Open the model selector modal."""
         self.push_screen(ModelSelectorModal())
@@ -833,6 +1387,39 @@ class AJATuiApp(App):
     def action_session_list(self) -> None:
         """Open the session list modal."""
         self.push_screen(SessionListModal())
+
+    def set_agent(self, agent_name: str) -> None:
+        """Update active agent specialist, refresh status bar, and notify ConversationCore."""
+        try:
+            from aja.cognitive.specialists import get_specialist
+            spec = get_specialist(agent_name)
+            self._active_agent = spec.name
+            agent_display = spec.name.replace("_specialist", "").capitalize()
+        except Exception:
+            self._active_agent = agent_name
+            agent_display = agent_name.capitalize()
+
+        if hasattr(self, "status_bar") and self.status_bar:
+            if hasattr(self.status_bar, "set_agent"):
+                self.status_bar.set_agent(agent_display)
+            elif hasattr(self.status_bar, "agent_badge"):
+                self.status_bar.agent_badge.set_agent(agent_display)
+        if self._core is not None and hasattr(self._core, "set_active_agent"):
+            try:
+                self._core.set_active_agent(agent_name)
+            except Exception:
+                pass
+        if hasattr(self, "conversation_viewport") and self.conversation_viewport:
+            if self._turn_count == 0:
+                for hero in self.conversation_viewport.query(ZeroStateHero):
+                    hero.set_agent(agent_display)
+            self.conversation_viewport.add_system_message(
+                f"[bold {COLOR_INFO}]{GLYPH_BULLET} Agent role switched to:[/] [cyan]{agent_display}[/] [dim](history preserved)[/dim]"
+            )
+        try:
+            self.notify(f"Active agent switched to {agent_display}", severity="information")
+        except Exception:
+            pass
 
     def set_model(self, model_name: str) -> None:
         """Update active model, refresh status bar, and notify ConversationCore."""
@@ -846,11 +1433,14 @@ class AJATuiApp(App):
         if self._core is not None and hasattr(self._core, "set_active_model"):
             self._core.set_active_model(model_name)
         if hasattr(self, "conversation_viewport") and self.conversation_viewport:
+            if self._turn_count == 0:
+                for hero in self.conversation_viewport.query(ZeroStateHero):
+                    hero.set_model(model_name)
             self.conversation_viewport.add_system_message(
-                f"[bold #58a6ff]⚡ Model switched to:[/] [cyan]{model_name}[/]"
+                f"[bold {COLOR_INFO}]{GLYPH_BULLET} Model switched to:[/] [cyan]{escape(str(model_name))}[/]"
             )
         try:
-            self.notify(f"Active model switched to {model_name}", severity="information")
+            self.notify(f"Active model switched to {escape(str(model_name))}", severity="information")
         except Exception:
             pass
 
@@ -864,6 +1454,14 @@ class AJATuiApp(App):
     def on_input_dock_submit_message(self, message: InputDock.SubmitMessage) -> None:
         """Handle submitted messages from input dock."""
         prompt = message.content
+
+        # Gracefully yield ZeroStateHero on the first turn
+        if self._turn_count == 0:
+            hero_widgets = list(self.conversation_viewport.query(ZeroStateHero))
+            for hw in hero_widgets:
+                hw.remove()
+        self._turn_count += 1
+
         self.conversation_viewport.add_user_message(prompt)
         self.input_dock.clear_input()
         self.conversation_viewport.scroll_end(animate=False)
@@ -871,7 +1469,7 @@ class AJATuiApp(App):
         # Monotonic generation counter ensures worker cancellation never leaks state
         self._turn_epoch += 1
         epoch = self._turn_epoch
-        self.run_worker(self._run_agent_turn(prompt, epoch), exclusive=True)
+        self._current_turn_worker = self.run_worker(self._run_agent_turn(prompt, epoch), exclusive=True)
 
     async def _run_agent_turn(self, prompt: str, epoch: int) -> None:
         """Dispatch turn to ConversationCore, handling shell escapes and slash commands.
@@ -932,34 +1530,23 @@ class AJATuiApp(App):
             elif cmd == "/plan":
                 self.mode = "PLAN"
                 return
-            elif cmd == "/sharks":
-                from aja.interface.sharks import SharkTankWidget
-                existing = list(self.conversation_viewport.query(SharkTankWidget))
-                if existing:
-                    for w in existing:
-                        w.remove()
-                    self.conversation_viewport.add_system_message(
-                        "[dim]🌊 ASCII Shark Aquarium closed.[/dim]"
-                    )
+            elif cmd in ("/agent", "/agents"):
+                if len(parts) > 1 and parts[1].strip():
+                    self.set_agent(parts[1].strip())
                 else:
-                    tank = SharkTankWidget()
-                    self.conversation_viewport.mount(tank)
-                    self.conversation_viewport.scroll_end(animate=False)
-                    self.conversation_viewport.add_system_message(
-                        "[bold cyan]🌊 ASCII Shark Aquarium active![/] [dim]Type /sharks again to close.[/dim]"
-                    )
+                    self.action_agent_selector()
                 return
             elif cmd == "/help":
                 self.conversation_viewport.add_system_message(
                     "[bold cyan]Available Commands & Shortcuts:[/bold cyan]\n"
-                    "  • [yellow]Tab[/] — Instant toggle between [bold green][BUILD][/bold green] and [bold yellow][PLAN][/bold yellow] modes\n"
-                    "  • [yellow]!<cmd>[/] — Run shell command inline (e.g. !git status, !pytest)\n"
-                    "  • [yellow]/build[/] — Switch to BUILD mode (autonomous editing enabled)\n"
-                    "  • [yellow]/plan[/] — Switch to PLAN mode (read-only architectural planning)\n"
-                    "  • [yellow]/models[/] — Inspect active and council models\n"
-                    "  • [yellow]/sharks[/] — Toggle live ASCII shark aquarium\n"
-                    "  • [yellow]/clear[/] — Clear conversation viewport\n"
-                    "  • [yellow]/exit[/] (or [yellow]Ctrl+Q[/]) — Exit AJA OS"
+                    "  [bold #38bdf8]\\[Tab\\][/]     Toggle between [bold green]\\[BUILD\\][/bold green] and [bold yellow]\\[PLAN\\][/bold yellow] modes\n"
+                    "  [bold #38bdf8]\\[Ctrl+A\\][/]  Switch agent role (Coder, Researcher, SysAdmin, Generalist)\n"
+                    "  [bold #38bdf8]\\[!<cmd>\\][/]  Run shell command inline (e.g. !git status, !pytest)\n"
+                    "  [bold #38bdf8]\\[/build\\][/]  Switch to BUILD mode (autonomous editing enabled)\n"
+                    "  [bold #38bdf8]\\[/plan\\][/]   Switch to PLAN mode (read-only architectural planning)\n"
+                    "  [bold #38bdf8]\\[/models\\][/] Inspect active and council models\n"
+                    "  [bold #38bdf8]\\[/clear\\][/]  Clear conversation viewport\n"
+                    "  [bold #38bdf8]\\[Ctrl+Q\\][/]  Exit AJA OS workspace"
                 )
                 return
             elif cmd == "/models":
@@ -991,34 +1578,81 @@ class AJATuiApp(App):
             text=effective_prompt,
         )
 
-        from aja.interface.sharks import SharkThinkingSpinner
-        spinner = SharkThinkingSpinner()
+        from aja.interface.sharks import BrailleThinkingSpinner, SharkThinkingSpinner
+
+        if getattr(self, "_active_turn_token", None) is not None:
+            self._finalize_turn_widgets(aborted=True)
+
+        turn_token = object()
+        self._active_turn_token = turn_token
+        spinner = BrailleThinkingSpinner()
         self._thinking_spinner = spinner
-        await self.conversation_viewport.mount(spinner)
-        self.conversation_viewport.scroll_end(animate=False)
+        aborted = True
 
         try:
+            await self.conversation_viewport.mount(spinner)
+            self.conversation_viewport.scroll_end(animate=False)
+
             async for ev in self.core.handle(inbound):
                 if self._turn_epoch != epoch:
-                    # Drop stale events from cancelled turn
-                    return
+                    break
                 self._dispatch_core_event(ev)
+            if self._turn_epoch == epoch:
+                aborted = False
         except asyncio.CancelledError:
-            self._finalize_turn_widgets(aborted=True)
+            aborted = True
             raise
         except Exception as e:
-            self.conversation_viewport.add_error_card("TURN_ERROR", f"{type(e).__name__}: {e}")
+            aborted = True
+            if getattr(self, "_active_turn_token", None) is turn_token:
+                self.conversation_viewport.add_error_card(
+                    "TURN_ERROR", f"{escape(type(e).__name__)}: {escape(str(e))}"
+                )
         finally:
-            if self._turn_epoch == epoch:
-                self._finalize_turn_widgets(aborted=False)
+            spinner.stop_spinning()
+            if spinner.is_attached:
+                try:
+                    res = spinner.remove()
+                    if inspect.isawaitable(res):
+                        await res
+                except BaseException:
+                    pass
+            if self._thinking_spinner is spinner:
+                self._thinking_spinner = None
+            if getattr(self, "_active_turn_token", None) is turn_token:
+                self._active_turn_token = None
+                self._finalize_turn_widgets(aborted=aborted)
+
+    def _dismiss_thinking_spinner(self) -> None:
+        """Stop and cleanly unmount the active thinking spinner."""
+        if self._thinking_spinner:
+            try:
+                self._thinking_spinner.stop_spinning()
+            except Exception:
+                pass
+            if self._thinking_spinner.is_attached:
+                try:
+                    self._thinking_spinner.remove()
+                except Exception:
+                    pass
+            self._thinking_spinner = None
+
+        if hasattr(self, "conversation_viewport") and self.conversation_viewport is not None:
+            try:
+                from aja.interface.sharks import BrailleThinkingSpinner
+                if hasattr(self.conversation_viewport, "query") and not hasattr(self.conversation_viewport, "_mock_return_value"):
+                    for s in self.conversation_viewport.query(BrailleThinkingSpinner):
+                        try:
+                            s.stop_spinning()
+                            s.remove()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
 
     def _finalize_turn_widgets(self, aborted: bool = False) -> None:
         """Safely reset and finalize active widgets on completion or worker cancellation."""
-        if self._thinking_spinner:
-            self._thinking_spinner.stop_spinning()
-            if self._thinking_spinner.is_attached:
-                self._thinking_spinner.remove()
-            self._thinking_spinner = None
+        self._dismiss_thinking_spinner()
 
         if self._active_thinking_block:
             self._active_thinking_block.finalize()
@@ -1026,13 +1660,13 @@ class AJATuiApp(App):
 
         if self._active_assistant_msg:
             self._active_assistant_msg.flush()
-            if aborted and hasattr(self._active_assistant_msg, "renderable"):
-                current_text = str(self._active_assistant_msg.renderable)
-                self._active_assistant_msg.update(f"{current_text} [dim italic](cancelled)[/]")
+            if aborted:
+                text = getattr(self._active_assistant_msg, "_rendered_text", "")
+                self._active_assistant_msg.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {text} [dim italic](cancelled)[/]")
             self._active_assistant_msg = None
 
         for card in list(self._active_tool_cards.values()):
-            if card.is_attached:
+            if card.is_attached and getattr(card, "_is_running", True):
                 card.finish(success=False, duration_ms=0, details="[Interrupted by user]")
         self._active_tool_cards.clear()
 
@@ -1040,11 +1674,7 @@ class AJATuiApp(App):
         """Route ConversationCore event to the appropriate TUI widget."""
         if isinstance(ev, ThinkingDelta):
             # Dismiss initial thinking spinner on first thinking delta
-            if self._thinking_spinner:
-                self._thinking_spinner.stop_spinning()
-                if self._thinking_spinner.is_attached:
-                    self._thinking_spinner.remove()
-                self._thinking_spinner = None
+            self._dismiss_thinking_spinner()
 
             # OpenCode parity: stream reasoning tokens into collapsible block
             if self._active_thinking_block is None:
@@ -1056,11 +1686,7 @@ class AJATuiApp(App):
 
         elif isinstance(ev, Delta):
             # Dismiss initial thinking spinner
-            if self._thinking_spinner:
-                self._thinking_spinner.stop_spinning()
-                if self._thinking_spinner.is_attached:
-                    self._thinking_spinner.remove()
-                self._thinking_spinner = None
+            self._dismiss_thinking_spinner()
 
             # Finalize thinking block on first real response delta
             if self._active_thinking_block:
@@ -1078,11 +1704,7 @@ class AJATuiApp(App):
 
         elif isinstance(ev, ToolStarted):
             # Dismiss initial thinking spinner
-            if self._thinking_spinner:
-                self._thinking_spinner.stop_spinning()
-                if self._thinking_spinner.is_attached:
-                    self._thinking_spinner.remove()
-                self._thinking_spinner = None
+            self._dismiss_thinking_spinner()
 
             if self._active_thinking_block:
                 self._active_thinking_block.finalize()
@@ -1128,11 +1750,7 @@ class AJATuiApp(App):
                 self._sidebar.add_tool_entry(ev.name, ev.success, ev.duration_ms)
 
         elif isinstance(ev, Final):
-            if self._thinking_spinner:
-                self._thinking_spinner.stop_spinning()
-                if self._thinking_spinner.is_attached:
-                    self._thinking_spinner.remove()
-                self._thinking_spinner = None
+            self._dismiss_thinking_spinner()
 
             if self._active_thinking_block:
                 self._active_thinking_block.finalize()
@@ -1148,6 +1766,7 @@ class AJATuiApp(App):
             if self._active_assistant_msg:
                 self._active_assistant_msg.finalize(ev.text)
                 self.conversation_viewport.scroll_end(animate=False)
+
             # Live token update (Triad Feature 4)
             usage = getattr(ev, "usage", None)
             if usage is not None:
@@ -1160,7 +1779,8 @@ class AJATuiApp(App):
                     )
 
         elif isinstance(ev, Error):
-            self.conversation_viewport.add_error_card(ev.code, ev.message)
+            self._dismiss_thinking_spinner()
+            self.conversation_viewport.add_error_card(escape(str(ev.code)), escape(str(ev.message)))
 
         elif isinstance(ev, ApprovalRequested):
             # Triad CRITICAL-1: mount interactive card; decision round-trips via message
@@ -1178,7 +1798,7 @@ class AJATuiApp(App):
         resolve_fn = getattr(self.core, "resolve_approval", None)
         if callable(resolve_fn):
             self.run_worker(resolve_fn(message.approval_id, granted=granted), exclusive=False)
-        label = "[green]✔ Approved[/]" if granted else "[red]✘ Denied[/]"
+        label = f"[green]{GLYPH_SUCCESS} Approved[/]" if granted else f"[red]{GLYPH_ERROR} Denied[/]"
         if hasattr(self, "conversation_viewport") and self.conversation_viewport.is_attached:
             self.conversation_viewport.add_system_message(label)
 
@@ -1188,52 +1808,8 @@ class AJATuiApp(App):
 # ---------------------------------------------------------------------------
 
 
-class ThinkingSpinner(Static):
-    """
-    Animated Braille-frame spinner shown while AJA processes a turn.
-
-    Triad-corrected lifecycle:
-    - _timer stores the Interval so stop_spinning() can cancel it.
-    - _stopped is idempotent; safe to call multiple times.
-    - Removed exactly once with 'await spinner.remove()' in finally.
-    """
-
-    FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-
-    DEFAULT_CSS = """
-    ThinkingSpinner {
-        width: 100%;
-        height: 1;
-        color: #58a6ff;
-        padding: 0 2;
-    }
-    """
-
-    def on_mount(self) -> None:
-        self._frame = 0
-        self._t0 = time.monotonic()
-        self._stopped = False
-        self._timer = self.set_interval(0.08, self._tick)
-
-    def _tick(self) -> None:
-        if self._stopped:
-            return
-        self._frame = (self._frame + 1) % len(self.FRAMES)
-        elapsed = time.monotonic() - self._t0
-        self.update(f"[cyan]{self.FRAMES[self._frame]} AJA is thinking... ({elapsed:.1f}s)[/]")
-
-    def stop_spinning(self) -> None:
-        """Idempotent stop — safe to call from loop body and finally."""
-        if self._stopped:
-            return
-        self._stopped = True
-        self._timer.stop()
-        self.display = False
-
-    def on_unmount(self) -> None:
-        if not self._stopped:
-            self._stopped = True
-            self._timer.stop()
+from aja.interface.sharks import BrailleThinkingSpinner
+ThinkingSpinner = BrailleThinkingSpinner
 
 
 class SidebarPanel(Container):
@@ -1246,8 +1822,8 @@ class SidebarPanel(Container):
     SidebarPanel {
         width: 28;
         height: 100%;
-        background: #161b22;
-        border-right: solid #30363d;
+        background: #060d1b;
+        border-right: solid #1e293b;
         padding: 1 1;
         display: none;
     }
@@ -1258,17 +1834,17 @@ class SidebarPanel(Container):
 
     #sidebar-title {
         text-style: bold;
-        color: #58a6ff;
+        color: #38bdf8;
         margin-bottom: 1;
     }
 
     #sidebar-mode {
-        color: #8b949e;
+        color: #94a3b8;
         margin-bottom: 1;
     }
 
     #sidebar-divider {
-        color: #30363d;
+        color: #1e293b;
         margin-bottom: 1;
     }
 
@@ -1283,7 +1859,7 @@ class SidebarPanel(Container):
         self._tool_entries: List[str] = []
 
     def compose(self) -> ComposeResult:
-        yield Label("🛸 AJA OS", id="sidebar-title")
+        yield Label(f"{GLYPH_LOGO} AJA OS", id="sidebar-title")
         yield Static("Mode: BUILD", id="sidebar-mode")
         yield Label("─── Tool History ───", id="sidebar-divider")
         yield VerticalScroll(id="sidebar-tool-log")
@@ -1300,9 +1876,10 @@ class SidebarPanel(Container):
 
     def add_tool_entry(self, name: str, success: bool, duration_ms: float) -> None:
         """Append tool entry; FIFO-trim to last 10 (Triad spec)."""
-        icon = "✔" if success else "✘"
+        icon = GLYPH_SUCCESS if success else GLYPH_ERROR
         color = "green" if success else "red"
-        entry = f"[{color}]{icon}[/] {name} [dim]({duration_ms:.0f}ms)[/]"
+        safe_name = escape(str(name))
+        entry = f"[{color}]{icon}[/] {safe_name} [dim]({duration_ms:.0f}ms)[/]"
         self._tool_entries.append(entry)
         if len(self._tool_entries) > 10:
             self._tool_entries.pop(0)
@@ -1331,8 +1908,8 @@ class ApprovalGateCard(Container):
 
     DEFAULT_CSS = """
     ApprovalGateCard {
-        background: #1c2128;
-        border: solid #d29922;
+        background: #060d1b;
+        border: solid #f59e0b;
         padding: 1 2;
         margin: 1 0;
         height: auto;
@@ -1357,10 +1934,10 @@ class ApprovalGateCard(Container):
         self.approval_id = approval_id
 
     def compose(self) -> ComposeResult:
-        yield Static(f"[bold #d29922]⚠ Approval Gate[/]  {self.reason}", id="gate-header")
+        yield Static(f"[bold {COLOR_WARNING}]{GLYPH_WARN} Approval Gate[/]  {self.reason}", id="gate-header")
         with Horizontal(classes="approval-buttons"):
-            yield Button("✔ APPROVE", variant="success", id="btn-approve")
-            yield Button("✘ DENY", variant="error", id="btn-deny")
+            yield Button(f"{GLYPH_SUCCESS} APPROVE", variant="success", id="btn-approve")
+            yield Button(f"{GLYPH_ERROR} DENY", variant="error", id="btn-deny")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         for btn in self.query(Button):
@@ -1392,8 +1969,8 @@ class ThinkingBlock(Container):
     }
 
     ThinkingBlock.show-mode {
-        border: round #8b949e;
-        background: #161b22;
+        border: round #1e293b;
+        background: #060d1b;
         padding: 0 1;
     }
 
@@ -1404,12 +1981,12 @@ class ThinkingBlock(Container):
     }
 
     ThinkingBlock .thinking-title {
-        color: #c9d1d9;
+        color: #f1f5f9;
         text-style: bold;
     }
 
     ThinkingBlock .thinking-toggle {
-        color: #58a6ff;
+        color: #38bdf8;
     }
 
     ThinkingBlock .thinking-body {
@@ -1417,22 +1994,22 @@ class ThinkingBlock(Container):
         height: auto;
         max-height: 15;
         overflow-y: scroll;
-        color: #8b949e;
+        color: #94a3b8;
         padding-top: 1;
     }
 
     ThinkingBlock .thinking-collapsed-line {
-        color: #8b949e;
+        color: #64748b;
         height: 1;
     }
 
     ThinkingBlock.finalized .thinking-title {
-        color: #8b949e;
+        color: #64748b;
         text-style: none;
     }
     
     ThinkingBlock.finalized {
-        border: round #30363d;
+        border: round #1e293b;
     }
     """
 
@@ -1451,7 +2028,7 @@ class ThinkingBlock(Container):
 
     def compose(self) -> ComposeResult:
         self._header_label = Static("", classes="thinking-title", id=f"th-header-{id(self)}")
-        self._body_widget = Static("", classes="thinking-body", id=f"th-body-{id(self)}")
+        self._body_widget = Static("", classes="thinking-body", id=f"th-body-{id(self)}", markup=False)
         self._collapsed_widget = Static("", classes="thinking-collapsed-line", id=f"th-collapsed-{id(self)}")
         yield self._header_label
         yield self._body_widget
@@ -1485,11 +2062,12 @@ class ThinkingBlock(Container):
             return
         if self.mode == "show":
             if self._header_label:
-                title_text = f"💭 {self._title}..." if self._title else "💭 Thinking..."
+                safe_title = escape(str(self._title)) if self._title else ""
+                title_text = f"{safe_title}..." if safe_title else "Thinking..."
                 if self.is_finalized:
                     dur_str = f" ({self._duration:.1f}s)" if self._duration > 0 else ""
-                    title_text = f"💭 {self._title or 'Thought Process'}{dur_str}"
-                self._header_label.update(f"[bold #a371f7]{title_text}[/]  [dim #58a6ff][hide][/dim #58a6ff]")
+                    title_text = f"{safe_title or 'Thought Process'}{dur_str}"
+                self._header_label.update(f"[bold {COLOR_PURPLE}]{GLYPH_EXPANDED} {title_text}[/]  [dim {COLOR_INFO}][hide][/dim {COLOR_INFO}]")
                 self._header_label.display = True
             if self._body_widget:
                 self._body_widget.update(self._raw_text or "...")
@@ -1507,9 +2085,10 @@ class ThinkingBlock(Container):
                 if preview:
                     preview += "..."
                 dur_str = f"{self._duration:.1f}s · " if self._duration > 0 else ""
-                title_str = self._title or "Thinking"
+                title_str = escape(str(self._title or "Thinking"))
+                safe_preview = escape(str(preview))
                 self._collapsed_widget.update(
-                    f"[bold #a371f7]▾ {title_str}[/] [dim]({dur_str}{char_count} chars — click to view)[/] [dim italic]{preview}[/]"
+                    f"[bold {COLOR_PURPLE}]{GLYPH_COLLAPSED} {title_str}[/] [dim]({dur_str}{char_count} chars — click to view)[/] [dim italic]{safe_preview}[/]"
                 )
                 self._collapsed_widget.display = True
 
@@ -1548,24 +2127,24 @@ class DiffCard(Container):
 
     DEFAULT_CSS = """
     DiffCard {
-        background: #0d1117;
-        border: round #30363d;
+        background: #030712;
+        border: round #1e293b;
         padding: 0;
         margin: 1 0;
         height: auto;
     }
 
     DiffCard:hover {
-        border: round #58a6ff;
+        border: round #38bdf8;
     }
 
     DiffCard .diff-header {
         width: 100%;
         height: 1;
         padding: 0 1;
-        background: #161b22;
-        color: #c9d1d9;
-        border-bottom: solid #30363d;
+        background: #060d1b;
+        color: #f1f5f9;
+        border-bottom: solid #1e293b;
     }
 
     DiffCard .diff-body {
@@ -1605,11 +2184,11 @@ class DiffCard(Container):
             self._parsed_lines = [DiffLine(" ", None, None, line) for line in diff_text.splitlines()]
 
     def compose(self) -> ComposeResult:
-        status_icon = "✔" if self.success else "✘"
-        status_color = "#3fb950" if self.success else "#f85149"
+        status_icon = GLYPH_SUCCESS if self.success else GLYPH_ERROR
+        status_color = COLOR_SUCCESS if self.success else COLOR_ERROR
         
         yield Static(
-            f"[bold #58a6ff]📄 {self.tool_name}[/] [white]{self.file_path}[/] [{status_color}]{status_icon}[/] [dim]({int(self.duration_ms)}ms)[/]  [dim italic]— click to toggle diff[/dim italic]",
+            f"[bold {COLOR_INFO}]{GLYPH_BULLET} {self.tool_name}[/] [white]{self.file_path}[/] [{status_color}]{status_icon}[/] [dim]({int(self.duration_ms)}ms)[/]  [dim italic]— click to toggle diff[/dim italic]",
             classes="diff-header",
             id=f"diff-hdr-{id(self)}",
         )
@@ -1675,24 +2254,24 @@ class DiffCard(Container):
         for dl in self._parsed_lines:
             safe_content = dl.text.replace("[", "\\[").replace("]", "\\]")
             if dl.kind == "@@":
-                markup_parts.append(f"[dim #58a6ff]{safe_content}[/]\n")
+                markup_parts.append(f"[dim #38bdf8]{safe_content}[/]\n")
             elif dl.kind == "+":
                 num_str = f"{dl.new_no:>4}" if dl.new_no is not None else "    "
                 markup_parts.append(
-                    f"[on #0d2117][#3fb950]{num_str} + {safe_content}[/][/]\n"
+                    f"[on #062b1b][#10b981]{num_str} + {safe_content}[/][/]\n"
                 )
             elif dl.kind == "-":
                 num_str = f"{dl.old_no:>4}" if dl.old_no is not None else "    "
                 markup_parts.append(
-                    f"[on #2d1116][#f85149]{num_str} - {safe_content}[/][/]\n"
+                    f"[on #330b0b][#ef4444]{num_str} - {safe_content}[/][/]\n"
                 )
             elif dl.kind == " ":
                 old_num = f"{dl.old_no:>4}" if dl.old_no is not None else "    "
                 markup_parts.append(
-                    f"[dim #555555]{old_num}[/]   [#8b949e]{safe_content}[/]\n"
+                    f"[dim #64748b]{old_num}[/]   [#94a3b8]{safe_content}[/]\n"
                 )
             else:
-                markup_parts.append(f"[dim #c9d1d9]{safe_content}[/]\n")
+                markup_parts.append(f"[dim #f1f5f9]{safe_content}[/]\n")
 
         return "".join(markup_parts)
 
@@ -1713,65 +2292,85 @@ class CommandPaletteModal(ModalScreen[None]):
         align: center middle;
     }
     CommandPaletteModal > Vertical {
-        width: 72;
+        width: 76;
         height: auto;
         max-height: 28;
-        background: #161b22;
-        border: round #58a6ff;
+        background: #060d1b;
+        border: round #1e293b;
         padding: 1 2;
     }
     CommandPaletteModal Label#palette-title {
         text-style: bold;
-        color: #58a6ff;
+        color: #38bdf8;
         margin-bottom: 1;
     }
     CommandPaletteModal Input {
-        background: #0d1117;
-        border: round #30363d;
-        color: #c9d1d9;
+        background: #030712;
+        border: round #1e293b;
+        color: #f1f5f9;
         margin-bottom: 1;
+        padding: 0 1;
     }
     CommandPaletteModal Input:focus {
-        border: round #58a6ff;
+        border: round #38bdf8;
     }
     CommandPaletteModal OptionList {
-        background: #0d1117;
-        border: round #21262d;
+        background: #030712;
+        border: round #1e293b;
         height: auto;
         max-height: 18;
     }
     CommandPaletteModal OptionList > .option-list--option {
-        color: #c9d1d9;
+        color: #f1f5f9;
+        padding: 0 1;
     }
     CommandPaletteModal OptionList > .option-list--option-highlighted {
-        background: #21262d;
-        color: #ffffff;
+        background: #0a1526;
+        color: #38bdf8;
     }
     """
 
+    CAT_STYLES = {
+        "CORE": ("#38bdf8", "#1e293b"),
+        "SPECIALIST": ("#a855f7", "#1e293b"),
+        "TOOLS": ("#10b981", "#1e293b"),
+        "SESSION": ("#f59e0b", "#1e293b"),
+    }
+
     COMMANDS = [
-        ("Mode",     "Toggle BUILD / PLAN Mode",     "Tab"),
-        ("Models",   "Select Active Model",           "Ctrl+M"),
-        ("Files",    "Mention Workspace File",         "Ctrl+O"),
-        ("Screen",   "Clear Viewport",                "Ctrl+L"),
-        ("Sessions", "Switch Session",                "Ctrl+S"),
-        ("Obsidian", "Query Knowledge Vault",         "/vault"),
-        ("Help",     "Show Quick Navigation",         "/help"),
-        ("Exit",     "Quit AJA",                      "Ctrl+Q"),
+        ("SPECIALIST", "Select Active Specialist Role", "[Ctrl+A]", "agent"),
+        ("CORE",       "Toggle BUILD / PLAN Mode",     "[Tab]",    "mode"),
+        ("CORE",       "Select Active Model",          "[Ctrl+M]", "models"),
+        ("TOOLS",      "Mention Workspace File",        "[Ctrl+O]", "files"),
+        ("CORE",       "Clear Conversation Viewport",  "[Ctrl+L]", "screen"),
+        ("SESSION",    "Switch Active Session",        "[Ctrl+S]", "sessions"),
+        ("TOOLS",      "Query Knowledge Vault",        "[/vault]", "obsidian"),
+        ("CORE",       "Show Quick Navigation",        "[/help]",  "help"),
+        ("CORE",       "Exit AJA OS Workspace",        "[Ctrl+Q]", "exit"),
     ]
 
     BINDINGS = [
         Binding("escape", "dismiss", "Close"),
     ]
 
+    @classmethod
+    def _format_option(cls, cat: str, name: str, key: str, action: str) -> Option:
+        fg, bg = cls.CAT_STYLES.get(cat, ("#94a3b8", "#1e293b"))
+        pill_text = f"{cat:^10}"
+        pill = f"[bold {fg} on {bg}] {pill_text} [/]"
+        glyph = f"[dim #64748b]{GLYPH_COLLAPSED}[/dim #64748b]"
+        badge = f"[dim #94a3b8]{escape(key)}[/dim #94a3b8]"
+        label = f"{glyph} {pill}  {name:<32} {badge}"
+        return Option(label, id=f"{cat}:{action}")
+
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("⌨  Command Palette", id="palette-title")
+            yield Label("Command Palette", id="palette-title")
             yield Input(placeholder="Search commands...", id="palette-search")
             yield OptionList(
                 *[
-                    Option(f"[dim][{cat}][/dim]  {name}  [dim]{key}[/dim]", id=f"{cat}:{name}")
-                    for cat, name, key in self.COMMANDS
+                    self._format_option(cat, name, key, action)
+                    for cat, name, key, action in self.COMMANDS
                 ],
                 id="palette-options",
             )
@@ -1781,40 +2380,42 @@ class CommandPaletteModal(ModalScreen[None]):
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Live-filter command options."""
-        query = event.value.lower()
+        query = event.value.strip().lower()
         ol = self.query_one("#palette-options", OptionList)
         ol.clear_options()
-        for cat, name, key in self.COMMANDS:
-            if not query or query in name.lower() or query in cat.lower():
-                ol.add_option(Option(f"[dim][{cat}][/dim]  {name}  [dim]{key}[/dim]", id=f"{cat}:{name}"))
+        for cat, name, key, action in self.COMMANDS:
+            if not query or query in name.lower() or query in cat.lower() or query in key.lower() or query in action.lower():
+                ol.add_option(self._format_option(cat, name, key, action))
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         """Execute selected command and close."""
         option_id = event.option.id or ""
-        cat, _, name = option_id.partition(":")
-        self._execute(cat, name)
+        cat, _, action = option_id.partition(":")
+        self._execute(cat, action)
         self.dismiss()
 
-    def _execute(self, cat: str, name: str) -> None:
+    def _execute(self, cat: str, action: str) -> None:
         app = self.app
-        if cat == "Mode":
+        act = (action or cat).lower()
+        if "agent" in act or "specialist" in act:
+            app.push_screen(AgentSelectorModal())
+        elif "mode" in act:
             app.action_toggle_mode()
-        elif cat == "Models":
-            # Replace this modal with model selector
+        elif "model" in act:
             app.push_screen(ModelSelectorModal())
-        elif cat == "Files":
+        elif "file" in act:
             app.push_screen(FileMentionModal())
-        elif cat == "Screen":
+        elif "screen" in act or "clear" in act:
             app.action_clear_viewport()
-        elif cat == "Sessions":
+        elif "session" in act:
             app.push_screen(SessionListModal())
-        elif cat == "Obsidian":
+        elif "vault" in act or "obsidian" in act:
             app.conversation_viewport.add_system_message("[bold cyan]/vault[/] — vault query not yet connected")
-        elif cat == "Help":
+        elif "help" in act or "nav" in act:
             app.conversation_viewport.add_system_message(
                 "[bold cyan]Shortcuts:[/] Tab=Mode │ Ctrl+P=Palette │ Ctrl+O=Files │ Ctrl+M=Models │ Ctrl+S=Sessions │ Ctrl+Q=Quit"
             )
-        elif cat == "Exit":
+        elif "exit" in act or "quit" in act:
             app.exit()
 
 
@@ -1832,36 +2433,36 @@ class FileMentionModal(ModalScreen[Optional[str]]):
         width: 72;
         height: auto;
         max-height: 28;
-        background: #161b22;
-        border: round #2ea043;
+        background: #060d1b;
+        border: round #1e293b;
         padding: 1 2;
     }
     FileMentionModal Label#file-title {
         text-style: bold;
-        color: #2ea043;
+        color: #10b981;
         margin-bottom: 1;
     }
     FileMentionModal Input {
-        background: #0d1117;
-        border: round #30363d;
-        color: #c9d1d9;
+        background: #030712;
+        border: round #1e293b;
+        color: #f1f5f9;
         margin-bottom: 1;
     }
     FileMentionModal Input:focus {
-        border: round #2ea043;
+        border: round #38bdf8;
     }
     FileMentionModal OptionList {
-        background: #0d1117;
-        border: round #21262d;
+        background: #030712;
+        border: round #1e293b;
         height: auto;
         max-height: 18;
     }
     FileMentionModal OptionList > .option-list--option {
-        color: #c9d1d9;
+        color: #f1f5f9;
     }
     FileMentionModal OptionList > .option-list--option-highlighted {
-        background: #21262d;
-        color: #2ea043;
+        background: #1e293b;
+        color: #10b981;
     }
     """
 
@@ -1875,7 +2476,7 @@ class FileMentionModal(ModalScreen[Optional[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("@  File Mention", id="file-title")
+            yield Label("@ File Mention", id="file-title")
             yield Input(placeholder="Filter files...", id="file-search")
             yield OptionList(id="file-options")
 
@@ -1919,6 +2520,80 @@ class FileMentionModal(ModalScreen[Optional[str]]):
                 pass
 
 
+class AgentSelectorModal(ModalScreen[None]):
+    """
+    OpenCode-parity agent specialist selector (Ctrl+A or /agent).
+    Lists available agent roles with active indicator and descriptions.
+    """
+
+    DEFAULT_CSS = """
+    AgentSelectorModal {
+        align: center middle;
+    }
+    AgentSelectorModal > Vertical {
+        width: 72;
+        height: auto;
+        max-height: 22;
+        background: #060d1b;
+        border: round #1e293b;
+        padding: 1 2;
+    }
+    AgentSelectorModal Label#agent-title {
+        text-style: bold;
+        color: #38bdf8;
+        margin-bottom: 1;
+    }
+    AgentSelectorModal OptionList {
+        background: #030712;
+        border: round #1e293b;
+        height: auto;
+        max-height: 16;
+    }
+    AgentSelectorModal OptionList > .option-list--option {
+        color: #f1f5f9;
+    }
+    AgentSelectorModal OptionList > .option-list--option-highlighted {
+        background: #1e293b;
+        color: #38bdf8;
+    }
+    """
+
+    AGENTS = [
+        ("generalist", "Generalist", "Multi-domain orchestration & assistance"),
+        ("coder", "Code Engineer", "Software engineering, refactoring, and TDD loops"),
+        ("researcher", "Web Research", "Deep search, doc retrieval, and technical synthesis"),
+        ("sysadmin", "SysAdmin", "Host diagnostics, services, and infrastructure"),
+    ]
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        current = (getattr(self.app, "_active_agent", "generalist") or "generalist").lower()
+        with Vertical():
+            yield Label("Select Active Agent Specialist", id="agent-title")
+            yield OptionList(
+                *[
+                    Option(
+                        f"[bold cyan]{display}[/] — {desc}{'  [bold #2ea043]● Active[/]' if (role in current or current in role) else ''}",
+                        id=role,
+                    )
+                    for role, display, desc in self.AGENTS
+                ],
+                id="agent-options",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#agent-options", OptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        role = event.option.id or ""
+        if role and hasattr(self.app, "set_agent"):
+            self.app.set_agent(role)
+        self.dismiss()
+
+
 class ModelSelectorModal(ModalScreen[None]):
     """
     OpenCode-parity model selector (Ctrl+M).
@@ -1933,27 +2608,27 @@ class ModelSelectorModal(ModalScreen[None]):
         width: 66;
         height: auto;
         max-height: 20;
-        background: #161b22;
-        border: round #d29922;
+        background: #060d1b;
+        border: round #1e293b;
         padding: 1 2;
     }
     ModelSelectorModal Label#model-title {
         text-style: bold;
-        color: #d29922;
+        color: #f59e0b;
         margin-bottom: 1;
     }
     ModelSelectorModal OptionList {
-        background: #0d1117;
-        border: round #21262d;
+        background: #030712;
+        border: round #1e293b;
         height: auto;
         max-height: 14;
     }
     ModelSelectorModal OptionList > .option-list--option {
-        color: #c9d1d9;
+        color: #f1f5f9;
     }
     ModelSelectorModal OptionList > .option-list--option-highlighted {
-        background: #21262d;
-        color: #d29922;
+        background: #1e293b;
+        color: #f59e0b;
     }
     """
 
@@ -1972,7 +2647,7 @@ class ModelSelectorModal(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         current = self.app._model_name if hasattr(self.app, "_model_name") else ""
         with Vertical():
-            yield Label("🤖  Select Active Model", id="model-title")
+            yield Label("Select Active Model", id="model-title")
             yield OptionList(
                 *[
                     Option(
@@ -2008,26 +2683,26 @@ class SessionListModal(ModalScreen[None]):
         width: 60;
         height: auto;
         max-height: 16;
-        background: #161b22;
-        border: round #8b949e;
+        background: #060d1b;
+        border: round #1e293b;
         padding: 1 2;
     }
     SessionListModal Label#session-title {
         text-style: bold;
-        color: #8b949e;
+        color: #94a3b8;
         margin-bottom: 1;
     }
     SessionListModal OptionList {
-        background: #0d1117;
-        border: round #21262d;
+        background: #030712;
+        border: round #1e293b;
         height: auto;
         max-height: 10;
     }
     SessionListModal OptionList > .option-list--option {
-        color: #c9d1d9;
+        color: #f1f5f9;
     }
     SessionListModal OptionList > .option-list--option-highlighted {
-        background: #21262d;
+        background: #1e293b;
         color: #ffffff;
     }
     """
@@ -2038,7 +2713,7 @@ class SessionListModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("🗂  Sessions", id="session-title")
+            yield Label("Sessions", id="session-title")
             yield OptionList(
                 Option("[bold #2ea043]+ New Session[/]", id="__new__"),
                 Option("tui-local  [dim](current)[/dim]", id="tui-local"),

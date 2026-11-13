@@ -150,9 +150,10 @@ def test_diff_card_parsing_and_rendering():
 
     # Verify Rich markup generation
     rendered = card._render_diff_lines()
-    assert "[on #0d2117][#3fb950]" in rendered  # green add
-    assert "[on #2d1116][#f85149]" in rendered  # red del
-    assert "[dim #58a6ff]" in rendered          # hunk header
+    from aja.interface.tokens import COLOR_ERROR, COLOR_INFO, COLOR_SUCCESS, COLOR_SUCCESS_BG
+    assert f"[on {COLOR_SUCCESS_BG}][{COLOR_SUCCESS}]" in rendered  # green add
+    assert f"[on #330b0b][{COLOR_ERROR}]" in rendered               # red del
+    assert f"[dim {COLOR_INFO}]" in rendered                        # hunk header
 
     # Verify toggle collapse
     assert card._is_collapsed is False

@@ -6,23 +6,15 @@ Ported and adapted from https://github.com/stackedlol/ascii-sharks
 Provides:
 - Top-down and side-profile ASCII shark art and animations
 - `SharkBanner`: Stylized ASCII shark header widget for Welcome screens
-- `SharkThinkingSpinner`: Animated swimming shark/fin progress indicator
-- `SharkTankWidget`: Real-time ASCII ocean simulation with sharks and fish
+- `BrailleThinkingSpinner`: Clean Braille dots spinner for reasoning progress (aliased as `SharkThinkingSpinner`)
 """
 
 from __future__ import annotations
 
-import math
-import random
 import time
-from typing import List, Optional, Tuple
+from typing import Optional
 
-from textual.app import ComposeResult
-from textual.containers import Container
-from textual.message import Message
-from textual.reactive import reactive
 from textual.widgets import Static
-from rich.text import Text
 
 
 # ---------------------------------------------------------------------------
@@ -108,21 +100,28 @@ class SharkBanner(Static):
         super().__init__(self.raw_text, **kwargs)
 
 
-class SharkThinkingSpinner(Static):
+# Clean 10-frame clockwise Braille spinner frames
+BRAILLE_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+BRAILLE_FRAMES = BRAILLE_SPINNER_FRAMES
+
+
+class BrailleThinkingSpinner(Static):
     """
-    Animated swimming shark fin spinner for long-running agent thinking/execution.
-    Replaces standard Braille spinner with an oceanic ASCII shark fin moving through waves.
+    Clean, professional Braille dots animation spinner for active agent turn reasoning.
+    Uses a standard smooth 10-frame Braille cycle with elapsed time tracking.
     """
 
     DEFAULT_CSS = """
-    SharkThinkingSpinner {
+    BrailleThinkingSpinner, SharkThinkingSpinner {
         width: 100%;
         height: 1;
-        color: #58a6ff;
+        color: #38bdf8;
         padding: 0 2;
         background: transparent;
     }
     """
+
+    FRAMES = BRAILLE_SPINNER_FRAMES
 
     def __init__(self, **kwargs) -> None:
         super().__init__("", **kwargs)
@@ -134,16 +133,16 @@ class SharkThinkingSpinner(Static):
     def on_mount(self) -> None:
         self._t0 = time.monotonic()
         self._stopped = False
-        self._timer = self.set_interval(0.12, self._tick)
+        self._timer = self.set_interval(0.08, self._tick)
 
     def _tick(self) -> None:
-        if self._stopped or not self.is_attached:
+        if self._stopped:
             return
-        self._frame = (self._frame + 1) % len(SHARK_WAVE_FRAMES)
+        frame = self.FRAMES[self._frame]
+        self._frame = (self._frame + 1) % len(self.FRAMES)
         elapsed = time.monotonic() - self._t0
-        waves = SHARK_WAVE_FRAMES[self._frame]
         self.update(
-            f"[bold #58a6ff]🦈 [/][cyan]{waves}[/]  [dim italic]Thinking... ({elapsed:.1f}s)[/dim italic]"
+            f"[bold #38bdf8]{frame}[/] [dim #94a3b8]Thinking...[/] [dim #64748b]({elapsed:.1f}s)[/]"
         )
 
     def stop_spinning(self) -> None:
@@ -159,148 +158,19 @@ class SharkThinkingSpinner(Static):
         self.stop_spinning()
 
 
-class SharkTankWidget(Container):
-    """
-    Live terminal ASCII aquarium simulation inspired by stackedlol/ascii-sharks.
-    Renders fish schools and a prowling shark across an ASCII grid in real-time.
-    """
+# Backwards compatibility alias
+SharkThinkingSpinner = BrailleThinkingSpinner
 
-    DEFAULT_CSS = """
-    SharkTankWidget {
-        width: 100%;
-        height: 12;
-        background: #090d13;
-        border: round #1f6feb;
-        color: #58a6ff;
-        padding: 0 1;
-        margin: 1 0;
-    }
+__all__ = [
+    "ASCII_SHARK_TOPDOWN",
+    "ASCII_SHARK_COMPACT",
+    "SHARK_WAVE_FRAMES",
+    "MINI_SHARK_FRAMES",
+    "BRAILLE_SPINNER_FRAMES",
+    "BRAILLE_FRAMES",
+    "SharkBanner",
+    "BrailleThinkingSpinner",
+    "SharkThinkingSpinner",
+]
 
-    #tank-header {
-        height: 1;
-        color: #79c0ff;
-        text-style: bold;
-    }
 
-    #tank-screen {
-        width: 100%;
-        height: 9;
-        color: #58a6ff;
-    }
-    """
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self.width = 68
-        self.height = 8
-        self._shark_x = 10.0
-        self._shark_y = 3.0
-        self._shark_vx = 1.2
-        self._shark_vy = 0.3
-        self._fish_list: List[dict] = []
-        self._spawn_fish()
-        self._t0 = time.monotonic()
-        self._timer = None
-
-    def _spawn_fish(self) -> None:
-        glyphs = ["<><", "><>", "<°)))><", "><((°>", "•", "·"]
-        self._fish_list = []
-        for _ in range(12):
-            self._fish_list.append({
-                "x": random.uniform(2, self.width - 8),
-                "y": random.uniform(1, self.height - 1),
-                "vx": random.choice([-0.8, -0.5, 0.5, 0.8]),
-                "glyph": random.choice(glyphs),
-                "color": random.choice(["#7ee787", "#79c0ff", "#d2a8ff", "#ffa657"]),
-            })
-
-    def compose(self) -> ComposeResult:
-        yield Static(
-            "[bold #79c0ff]🌊 AJA Aquarium[/] [dim]— ascii-sharks simulation (type /sharks to toggle)[/dim]",
-            id="tank-header",
-        )
-        yield Static("", id="tank-screen")
-
-    def on_mount(self) -> None:
-        self._timer = self.set_interval(0.1, self._render_frame)
-
-    def _render_frame(self) -> None:
-        if not self.is_attached:
-            return
-
-        # 1. Update Shark position (steering / bouncing off bounds)
-        self._shark_x += self._shark_vx
-        self._shark_y += self._shark_vy
-        if self._shark_x > self.width - 12:
-            self._shark_vx = -abs(self._shark_vx)
-        elif self._shark_x < 2:
-            self._shark_vx = abs(self._shark_vx)
-
-        if self._shark_y > self.height - 2:
-            self._shark_vy = -abs(self._shark_vy)
-        elif self._shark_y < 1:
-            self._shark_vy = abs(self._shark_vy)
-
-        # 2. Update Fish positions
-        for f in self._fish_list:
-            f["x"] += f["vx"]
-            # Fish flee if shark gets too close
-            dx = f["x"] - self._shark_x
-            dy = f["y"] - self._shark_y
-            dist = math.hypot(dx, dy)
-            if dist < 8:
-                f["vx"] = 1.5 if dx > 0 else -1.5
-
-            if f["x"] > self.width - 6:
-                f["x"] = 2
-            elif f["x"] < 1:
-                f["x"] = self.width - 7
-
-        # 3. Rasterise into terminal grid buffer
-        grid = [[" " for _ in range(self.width)] for _ in range(self.height)]
-
-        # Ocean wake/particles
-        for y in range(self.height):
-            for x in range(self.width):
-                if (x + y * 7 + int(time.monotonic() * 2)) % 29 == 0:
-                    grid[y][x] = "·"
-
-        # Draw Fish
-        for f in self._fish_list:
-            fx = int(f["x"])
-            fy = int(f["y"])
-            if 0 <= fy < self.height:
-                g = f["glyph"]
-                for i, ch in enumerate(g):
-                    if 0 <= fx + i < self.width:
-                        grid[fy][fx + i] = ch
-
-        # Draw Shark
-        sx = int(self._shark_x)
-        sy = int(self._shark_y)
-        shark_body = "<===\\===>" if self._shark_vx > 0 else "<===/===>"
-        shark_fin = "   /|    " if self._shark_vx > 0 else "    |\\   "
-
-        if 0 <= sy - 1 < self.height:
-            for i, ch in enumerate(shark_fin):
-                if 0 <= sx + i < self.width and ch != " ":
-                    grid[sy - 1][sx + i] = ch
-
-        if 0 <= sy < self.height:
-            for i, ch in enumerate(shark_body):
-                if 0 <= sx + i < self.width:
-                    grid[sy][sx + i] = ch
-
-        # Format output as styled rich.text.Text (immune to string markup escaping errors)
-        raw_text = "\n".join("".join(row) for row in grid)
-        rendered = Text(raw_text, style="#388bfd")
-        rendered.highlight_regex(r"<===[\/\\]===>", "bold white")
-        rendered.highlight_regex(r"\/\||\|\\", "bold cyan")
-        rendered.highlight_regex(r"><\(\(?°?>?", "#58a6ff")
-
-        screen = self.query_one("#tank-screen", Static)
-        screen.update(rendered)
-
-    def on_unmount(self) -> None:
-        if self._timer:
-            self._timer.stop()

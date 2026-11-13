@@ -36,6 +36,7 @@ warnings.filterwarnings("ignore", category=UserWarning, module=r"pandas\.core\.c
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.table import Table
@@ -88,6 +89,8 @@ SLASH_COMMAND_DESCRIPTIONS: Dict[str, str] = {
     "/clear": "Clear the terminal screen",
     "/exit": "Quit AJA (or press Ctrl+D)",
     "/quit": "Quit AJA (or press Ctrl+D)",
+    "/agent": "Switch or inspect active agent specialist (coder, researcher, sysadmin, generalist)",
+    "/agents": "List all available agent specialist roles",
     "/status": "Active batons and system metrics",
     "/pc": "Autonomous direct multi-step execution",
     "/tasks": "List mission tasks and status",
@@ -133,6 +136,7 @@ _HELP_TEXT = """\
 - `/clear`     — clear the terminal screen
 - `/exit`      — quit AJA (or press Ctrl+D)
 - `/`          — open the command palette
+- `/agent <name>` — switch active agent (coder, researcher, sysadmin, generalist)
 - `/status`    — active batons and system metrics
 - `/pc <goal>` — autonomous multi-step execution loop
 - `/tasks`     — active mission tasks
@@ -383,7 +387,7 @@ class TerminalREPL:
                     try:
                         await self._fg_task
                     except Exception as e:
-                        self._console.print(f"[red]Error in command: {e}[/red]")
+                        self._console.print(f"[red]Error in command: {escape(str(e))}[/red]")
                     finally:
                         self._fg_task = None
                 continue
@@ -547,6 +551,7 @@ class TerminalREPL:
         table.add_row("/help", "Show help")
         table.add_row("/clear", "Clear the terminal screen")
         table.add_row("/exit", "Quit AJA")
+        table.add_row("/agent [name]", "Switch active specialist role (coder, researcher, sysadmin, generalist)")
         table.add_row("/status", "Active batons and system metrics")
         table.add_row("/kanban · /missions · /live", "Full-screen mission dashboard")
         table.add_row("/tui", "Mission Control curses dashboard")
@@ -584,6 +589,36 @@ class TerminalREPL:
         if cmd == "/clear":
             self._console.clear()
             return "handled"
+        if cmd in ("/agent", "/agents"):
+            from aja.cognitive.specialists import list_specialists
+            if not raw_args:
+                current_role = getattr(self.core, "active_agent", "generalist")
+                table = Table(title="AJA Specialist Roles", border_style="cyan")
+                table.add_column("Agent", style="bold cyan")
+                table.add_column("Description", style="white")
+                table.add_column("Scoped Tools", style="dim")
+                table.add_column("Status", style="green")
+                for s in list_specialists():
+                    is_active = (s["role"] == current_role or s["name"] == current_role or current_role.startswith(s["role"]))
+                    status = "[bold green]● Active[/bold green]" if is_active else "[dim]idle[/dim]"
+                    tools_str = "*" if "*" in s["tools"] else f"{len(s['tools'])} tools"
+                    table.add_row(escape(str(s["role"])), escape(str(s["description"])), tools_str, status)
+                self._console.print(table)
+                self._console.print("[dim]Switch anytime with /agent <name> (e.g. /agent coder)[/dim]")
+                return "handled"
+
+            try:
+                spec = self.core.set_active_agent(raw_args)
+                avail_tools = spec.get_available_tools()
+                tools_summary = "all tools" if "*" in avail_tools else f"{len(avail_tools)} scoped tools"
+                self._console.print(
+                    f"[bold green]✔ Active agent switched to:[/] [bold cyan]{escape(str(spec.name))}[/] "
+                    f"([white]{escape(str(spec.description))}[/white])\n"
+                    f"[dim]Tools: {escape(str(tools_summary))} · History and memory preserved.[/dim]"
+                )
+            except Exception as ex:
+                self._console.print(f"[bold red]Error switching agent:[/] {escape(str(ex))}")
+            return "handled"
         if cmd in ("/kanban", "/live", "/missions"):
             self._spawn_bg(asyncio.to_thread(self._open_dashboard))
             return "handled"
@@ -618,7 +653,7 @@ class TerminalREPL:
                     for sk in skills:
                         name = getattr(sk, "name", str(sk))
                         desc = getattr(sk, "description", "")
-                        self._console.print(f"  • [yellow]{name}[/yellow]: {desc}")
+                        self._console.print(f"  • [yellow]{escape(str(name))}[/yellow]: {escape(str(desc))}")
 
             self._spawn_fg(asyncio.to_thread(_skills))
             return "handled"
@@ -668,7 +703,7 @@ class TerminalREPL:
                 return "handled"
             self._spawn_fg(asyncio.to_thread(self._run_task_command, cmd, raw_args))
             return "handled"
-        self._console.print(f"[dim]Unknown command: {cmd}[/dim]")
+        self._console.print(f"[dim]Unknown command: {escape(str(cmd))}[/dim]")
         return "handled"
 
     # ------------------------------------------------------------------ #
@@ -709,7 +744,7 @@ class TerminalREPL:
             raise
         except Exception as e:
             self._end_stream()
-            self._console.print(f"[red]Mission error:[/] {type(e).__name__}: {e}")
+            self._console.print(f"[red]Mission error:[/] {escape(type(e).__name__)}: {escape(str(e))}")
 
     def _schedule_flow(self, objective: str) -> None:
         from rich.prompt import Prompt
@@ -728,13 +763,13 @@ class TerminalREPL:
 
             CronScheduler().add_job(objective, expr)
             self._console.print("[green]✔ Successfully scheduled task![/green]")
-            self._console.print(f"  [bold]Objective:[/] {objective}")
-            self._console.print(f"  [bold]Schedule:[/] {expr}")
+            self._console.print(f"  [bold]Objective:[/] {escape(str(objective))}")
+            self._console.print(f"  [bold]Schedule:[/] {escape(str(expr))}")
             self._console.print(
                 "[yellow]Note: The task will be picked up by the autonomous loop/scheduler daemon.[/yellow]"
             )
         except Exception as e:
-            self._console.print(f"[red]Failed to schedule task:[/] {e}")
+            self._console.print(f"[red]Failed to schedule task:[/] {escape(str(e))}")
 
     def _run_task_command(self, cmd: str, args_str: str) -> None:
         from aja.tui.tasks import (
@@ -745,23 +780,24 @@ class TerminalREPL:
         )
 
         manager = TaskManager()
+        safe_args = escape(str(args_str))
         if cmd == "/todo":
             tid = manager.add_task(args_str)
-            self._console.print(f"[green]✔ Added task {tid}: {args_str}[/green]")
+            self._console.print(f"[green]✔ Added task {escape(str(tid))}: {safe_args}[/green]")
         elif cmd == "/doing":
             manager.update_status(args_str, STATUS_RUNNING)
-            self._console.print(f"[yellow]Task {args_str} moved to RUNNING[/yellow]")
+            self._console.print(f"[yellow]Task {safe_args} moved to RUNNING[/yellow]")
         elif cmd == "/done":
             manager.update_status(args_str, STATUS_COMPLETED)
-            self._console.print(f"[green]✔ Task {args_str} moved to COMPLETED[/green]")
+            self._console.print(f"[green]✔ Task {safe_args} moved to COMPLETED[/green]")
         elif cmd == "/failed":
             manager.update_status(args_str, STATUS_FAILED)
             self._console.print(
-                f"[bold red]✘ Task {args_str} marked as FAILED[/bold red]"
+                f"[bold red]✘ Task {safe_args} marked as FAILED[/bold red]"
             )
         elif cmd == "/rmtask":
             manager.delete_task(args_str)
-            self._console.print(f"[dim]Task {args_str} deleted[/dim]")
+            self._console.print(f"[dim]Task {safe_args} deleted[/dim]")
 
     # ------------------------------------------------------------------ #
     # Startup banner w/ quick health summary
@@ -820,9 +856,9 @@ class TerminalREPL:
         try:
             await self.core.resolve_approval(ev.approval_id, approved, approver_id=self._user_id)
         except Exception as e:  # best-effort: never kill the turn here
-            self._console.print(f"[dim]approval resolution failed: {e}[/dim]")
+            self._console.print(f"[dim]approval resolution failed: {escape(str(e))}[/dim]")
         status = "[green]approved[/green]" if approved else "[red]rejected[/red]"
-        self._console.print(f"Approval {status}. [dim](id={ev.approval_id})[/dim]")
+        self._console.print(f"Approval {escape(str(status))}. [dim](id={escape(str(ev.approval_id))})[/dim]")
 
     def render_approval(self, ev: ApprovalRequested) -> None:
         """Inline ApprovalCard via the shared EventRenderer pipeline."""
