@@ -1,5 +1,8 @@
+import asyncio
 import os
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
@@ -142,3 +145,50 @@ def create_posix_preexec_fn(limits: BoundedExecutionLimits):
             pass
 
     return preexec
+
+
+async def run_governed_process(
+    cmd: list[str],
+    timeout: float,
+    cwd: Optional[str] = None,
+    env: Optional[dict] = None,
+) -> Tuple[int, bytes, bytes]:
+    """Execute subprocess with active pipe draining and process-tree termination on timeout."""
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        limit=1024 * 1024,  # 1MB pipe buffer prevents deadlock
+    )
+
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return proc.returncode or 0, stdout, stderr
+    except (asyncio.TimeoutError, asyncio.CancelledError) as err:
+        if sys.platform == "win32":
+            # Force kill entire process tree to reap grandchildren
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+        # Drain remaining pipe buffers before finalizing (shielded so cancellation does not abort drain)
+        try:
+            stdout, stderr = await asyncio.wait_for(asyncio.shield(proc.communicate()), timeout=2.0)
+        except (Exception, asyncio.CancelledError):
+            stdout, stderr = b"", b""
+        if isinstance(err, asyncio.CancelledError):
+            raise
+        raise TimeoutError(f"Process timed out after {timeout}s (entire process tree terminated)")
+

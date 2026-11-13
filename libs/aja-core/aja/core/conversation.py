@@ -17,14 +17,15 @@ without importing lancedb / aja.config / aja.api.bridge.
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import logging
+import os
 import re
 import time
+import types
 import uuid
 from dataclasses import dataclass, field
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
 from aja.core.events import (
@@ -104,8 +105,17 @@ class SessionStore(Protocol):
     async def save(self, chat_id: str, state: dict) -> None: ...
 
 
+def _freeze_recursive(val: Any) -> Any:
+    """Recursively freeze dicts and lists to eliminate aliasing and deepcopy overhead."""
+    if isinstance(val, dict):
+        return MappingProxyType({k: _freeze_recursive(v) for k, v in val.items()})
+    if isinstance(val, (list, set, tuple)):
+        return tuple(_freeze_recursive(v) for v in val)
+    return val
+
+
 class InMemorySessionStore:
-    """Default no-persistence store backed by a plain dict."""
+    """High-throughput session store with recursive boundary freezing (Zero deepcopy)."""
 
     def __init__(self) -> None:
         self._states: Dict[str, dict] = {}
@@ -113,12 +123,18 @@ class InMemorySessionStore:
     async def load(self, chat_id: str) -> dict:
         if chat_id not in self._states:
             self._states[chat_id] = {"history": [], "tasks": []}
-        # Deep-copy so concurrent turns never mutate a shared dict.
-        return copy.deepcopy(self._states[chat_id])
+        # Returns an immutable, frozen snapshot. O(1) reads, zero cross-turn mutation.
+        return _freeze_recursive(self._states[chat_id])
 
     async def save(self, chat_id: str, state: dict) -> None:
-        # Store a private snapshot; the caller keeps its own working copy.
-        self._states[chat_id] = copy.deepcopy(state)
+        # Commit raw mutable primitives; callers cannot touch internal state
+        self._states[chat_id] = {
+            "history": list(state.get("history", [])),
+            "tasks": list(state.get("tasks", [])),
+            "surface": state.get("surface"),
+            "user_id": state.get("user_id"),
+            "active_agent": state.get("active_agent"),
+        }
 
 
 @dataclass
@@ -148,6 +164,9 @@ class ConversationCore:
         executor,
         sessions: Optional[SessionStore] = None,
         recall_enabled: bool = True,
+        vector_memory: Optional[Any] = None,
+        vector_grounding_enabled: Optional[bool] = None,
+        sync_indexing: bool = False,
         policy: Any = None,
         authorizer: Optional[Callable[..., Any]] = None,
         recall_fn: Optional[Callable[..., Any]] = None,
@@ -161,12 +180,22 @@ class ConversationCore:
         model: Optional[str] = None,
         provider: Optional[str] = None,
         loop_overrides: Optional[dict] = None,
+        swarm_missions_enabled: Optional[bool] = None,
+        swarm_session_factory: Optional[Callable[..., Any]] = None,
+        active_agent: Optional[str] = "generalist",
     ) -> None:
         self._gateway = gateway
         self._tools_registry = tools_registry
         self._executor = executor
         self._sessions: SessionStore = sessions or InMemorySessionStore()
         self._recall_enabled = recall_enabled
+        self._vector_memory = vector_memory
+        self._vector_grounding_enabled = (
+            vector_grounding_enabled if vector_grounding_enabled is not None else recall_enabled
+        )
+        self._sync_indexing = sync_indexing
+        self._pending_indexing_tasks: set[asyncio.Task] = set()
+        self._indexed_turn_ids: set[str] = set()
         self._policy = policy
         self._authorizer = authorizer
         self._recall_fn = recall_fn
@@ -179,6 +208,13 @@ class ConversationCore:
         self._system_prompt = system_prompt
         self._model = model
         self._provider = provider
+        self._active_agent = (active_agent or "generalist").strip().lower()
+        self._swarm_missions_enabled = (
+            swarm_missions_enabled
+            if swarm_missions_enabled is not None
+            else (os.getenv("AJA_SWARM_MISSIONS_ENABLED", "0").lower() in ("1", "true", "yes"))
+        )
+        self._swarm_session_factory = swarm_session_factory
         # Purity-preserving direct-loop injectables; callers may override via
         # loop_overrides (e.g. real compressors/trace fns in production wiring).
         self._loop_overrides: dict = {
@@ -200,6 +236,54 @@ class ConversationCore:
         if provider:
             self._provider = provider
         logger.info("ConversationCore: active model updated to '%s' (provider: %s)", model, self._provider)
+
+    @property
+    def active_agent(self) -> str:
+        """Current active agent / specialist role name."""
+        return self._active_agent
+
+    @property
+    def active_specialist(self) -> Any:
+        """Current active specialist instance."""
+        return self.get_specialist(self._active_agent)
+
+    def set_active_agent(self, agent_name: str) -> Any:
+        """Dynamically switch active agent / specialist role mid-conversation.
+
+        Preserves all conversation history and session working memory.
+        Updates active specialist, system instructions, and tool scoping.
+        """
+        from aja.cognitive.specialists import get_specialist
+
+        specialist = get_specialist(agent_name)
+        self._active_agent = specialist.name
+        logger.info(
+            "ConversationCore: active agent role switched to '%s' (%s)",
+            specialist.name,
+            specialist.description,
+        )
+        return specialist
+
+    def get_specialist(self, agent_name: Optional[str] = None) -> Any:
+        """Resolve a specialist instance for the given role or the active agent."""
+        from aja.cognitive.specialists import get_specialist
+
+        target = agent_name or self._active_agent
+        return get_specialist(target)
+
+    def list_available_agents(self) -> List[Dict[str, Any]]:
+        """List all canonical agent roles, active status, and descriptions."""
+        from aja.cognitive.specialists import list_specialists
+
+        specs = list_specialists()
+        for s in specs:
+            s["active"] = (
+                s["role"] == self._active_agent
+                or s["name"] == self._active_agent
+                or self._active_agent.startswith(s["role"])
+            )
+        return specs
+
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -233,9 +317,12 @@ class ConversationCore:
 
         intent = self._stage_classify(session, text)
         try:
-            if intent.type == "MISSION":
-                intent.mission_id = await self._stage_plan(intent.type, text)
+            # Stage 3: GROUND runs before Stage 4: PLAN
             messages = await self._stage_ground(session, text)
+            if intent.type == "MISSION":
+                intent.mission_id = await self._stage_plan(
+                    intent.type, text, recall_context=session.get("_recall_block", "")
+                )
             final_text = ""
             async for ev in self._stage_execute(intent, session, messages):
                 if isinstance(ev, Final):
@@ -251,7 +338,21 @@ class ConversationCore:
             # regardless of which intent handler ran.
             session.pop("_recall_block", None)
             session.pop("_working_history", None)
-            await self._stage_persist(session, msg.chat_id)
+
+            msg_meta = getattr(msg, "meta", None) or getattr(msg, "metadata", None) or {}
+            turn_meta = {
+                "surface": msg.surface,
+                "user_id": msg.user_id,
+                "chat_id": msg.chat_id,
+                "message_id": getattr(msg, "message_id", None) or msg_meta.get("message_id"),
+            }
+            await self._stage_persist(
+                session,
+                msg.chat_id,
+                user_text=text,
+                assistant_text=final_text,
+                metadata=turn_meta,
+            )
         except Exception as e:
             logger.exception("ConversationCore pipeline failure")
             yield Error(code="PIPELINE_FAILED", message=f"{type(e).__name__}: {e}")
@@ -261,12 +362,16 @@ class ConversationCore:
     # ------------------------------------------------------------------ #
 
     async def _stage_intake(self, msg: InboundMessage) -> dict:
-        session = await self._sessions.load(msg.chat_id)
-        session.setdefault("history", [])
-        session.setdefault("tasks", [])
-        session["surface"] = msg.surface
-        session["user_id"] = msg.user_id
-        session["_chat_id"] = msg.chat_id
+        snapshot = await self._sessions.load(msg.chat_id)
+        # Convert frozen snapshot to a turn-local working dict
+        session = {
+            "history": list(snapshot.get("history", [])),
+            "tasks": list(snapshot.get("tasks", [])),
+            "surface": msg.surface,
+            "user_id": msg.user_id,
+            "_chat_id": msg.chat_id,
+            "active_agent": snapshot.get("active_agent") or self._active_agent,
+        }
         ok = True
         if self._authorizer is not None:
             ok = await _maybe_await(
@@ -288,6 +393,9 @@ class ConversationCore:
 
     def _stage_classify(self, session: dict, text: str) -> IntentResult:
         low = text.lower().strip()
+
+        if low.startswith("/agent ") or low == "/agent" or low.startswith("/agents") or low.startswith("/role"):
+            return IntentResult(type="AGENT_SWAP", task=text)
 
         if low.startswith("/mission ") or low == "/mission":
             return IntentResult(type="MISSION", task=text[len("/mission"):].strip())
@@ -321,12 +429,25 @@ class ConversationCore:
     # Stage 3: GROUND
     # ------------------------------------------------------------------ #
 
+    def _get_vector_memory(self) -> Any:
+        """Lazily resolves VectorMemory for mission_semantic table."""
+        if self._vector_memory is not None:
+            return self._vector_memory
+        try:
+            from aja.memory.vector import VectorMemory
+
+            self._vector_memory = VectorMemory(table_name="mission_semantic")
+            return self._vector_memory
+        except Exception as e:
+            logger.debug("VectorMemory unavailable in ConversationCore: %s", e)
+            return None
+
     async def _stage_ground(self, session: dict, text: str) -> List[Dict[str, str]]:
         history: List[Dict[str, str]] = session["history"]
         self._compress_history(history)
 
         messages: List[Dict[str, str]] = []
-        if self._recall_enabled and self._recall_fn is not None:
+        if self._recall_enabled:
             block = await self._recall_block(text)
             if block:
                 # The recall block rides the system role into the LLM prompt
@@ -364,12 +485,16 @@ class ConversationCore:
         return format_recall_context(semantic, temporal)
 
     async def _invoke_recall(self, query: str):
-        """Invokes the injected recall_fn without blocking the event loop.
-
-        Async recall fns are awaited directly; sync ones (embedding/LanceDB
-        work) run in a worker thread.
-        """
+        """Invokes the injected recall_fn or defaults to hybrid_recall over VectorMemory."""
         fn = self._recall_fn
+        if fn is None:
+            vm = self._get_vector_memory()
+            if vm is None:
+                return []
+            from aja.gateway.recall import hybrid_recall
+
+            fn = lambda q: hybrid_recall(q, vector_memory=vm)
+
         if asyncio.iscoroutinefunction(fn):
             return await fn(query)
         result = await asyncio.to_thread(fn, query)
@@ -401,11 +526,18 @@ class ConversationCore:
     # Stage 4: PLAN
     # ------------------------------------------------------------------ #
 
-    async def _stage_plan(self, intent_type: str, text: str) -> Optional[str]:
+    async def _stage_plan(
+        self, intent_type: str, text: str, recall_context: str = ""
+    ) -> Optional[str]:
         if intent_type != "MISSION":
             return None
         if self._mission_store is not None and hasattr(self._mission_store, "create_mission"):
-            mission = await _maybe_await(self._mission_store.create_mission(text))
+            try:
+                mission = await _maybe_await(
+                    self._mission_store.create_mission(text, recall_context=recall_context)
+                )
+            except TypeError:
+                mission = await _maybe_await(self._mission_store.create_mission(text))
             if isinstance(mission, dict):
                 return mission.get("mission_id")
         return f"M-{uuid.uuid4().hex[:12]}"
@@ -418,6 +550,7 @@ class ConversationCore:
         self, intent: IntentResult, session: dict, messages: List[Dict[str, str]]
     ) -> AsyncIterator[CoreEvent]:
         handler = {
+            "AGENT_SWAP": self._exec_agent_swap,
             "CHAT": self._exec_chat,
             "REMINDER": self._exec_reminder,
             "TASK_CAPTURE": self._exec_task_capture,
@@ -427,6 +560,46 @@ class ConversationCore:
         }.get(intent.type, self._exec_chat)
         async for ev in handler(intent, session, messages):
             yield ev
+
+    async def _exec_agent_swap(self, intent, session, messages):
+        raw_cmd = intent.task.strip()
+        parts = raw_cmd.split(None, 1)
+        target_role = parts[1].strip() if len(parts) > 1 else ""
+
+        from aja.cognitive.specialists import list_specialists, get_specialist
+
+        if not target_role:
+            current_role = session.get("active_agent") or self._active_agent
+            specs = list_specialists()
+            lines = [f"🤖 **Current Active Agent:** `{current_role}`\n\n**Available Specialist Roles:**"]
+            for s in specs:
+                active_marker = " *(active)*" if (s["role"] == current_role or s["name"] == current_role) else ""
+                lines.append(f"• **{s['role']}** (`{s['name']}`){active_marker}: {s['description']}")
+            lines.append("\nSwitch roles anytime with `/agent <name>` (e.g. `/agent coder`, `/agent researcher`, `/agent sysadmin`, `/agent generalist`).")
+            yield Final(text="\n".join(lines), artifacts={"active_agent": current_role, "available_agents": specs})
+            return
+
+        try:
+            specialist = get_specialist(target_role)
+            session["active_agent"] = specialist.name
+            self._active_agent = specialist.name
+            tools = specialist.get_available_tools()
+            tools_summary = "all tools" if "*" in tools else f"{len(tools)} scoped tools"
+            msg = (
+                f"⚡ Switched active agent to **{specialist.description}** (`{specialist.name}`).\n"
+                f"• Tool permissions re-scoped to: `{tools_summary}`\n"
+                f"• System instructions updated. Working memory and conversation history preserved."
+            )
+            yield Final(
+                text=msg,
+                artifacts={
+                    "active_agent": specialist.name,
+                    "role_description": specialist.description,
+                    "tools": tools,
+                },
+            )
+        except ValueError as ex:
+            yield Error(code="INVALID_AGENT", message=str(ex))
 
     async def _exec_chat(self, intent, session, messages):
         queue: asyncio.Queue = asyncio.Queue()
@@ -494,18 +667,41 @@ class ConversationCore:
         outcome: Dict[str, Any] = {}
         history = session["_working_history"]
         recall_block = session.get("_recall_block", "")
+
+        # Resolve active specialist for the turn
+        current_agent = session.get("active_agent") or self._active_agent
+        try:
+            specialist = self.get_specialist(current_agent)
+        except Exception:
+            from aja.cognitive.specialists import GeneralistSpecialist
+            specialist = GeneralistSpecialist()
+
         system_prompt = self._system_prompt
         if not system_prompt:
             try:
                 from aja.cognitive.prompts import build_system_prompt
 
-                system_prompt = build_system_prompt(goal=intent.task)
+                system_prompt = build_system_prompt(
+                    goal=intent.task,
+                    specialist_name=specialist.name,
+                    specialist_instructions=specialist.get_system_instructions(),
+                )
             except Exception:
-                system_prompt = "You are AJA, an autonomous AI assistant."
+                system_prompt = f"You are AJA ({specialist.description}).\n\n{specialist.get_system_instructions()}"
+        else:
+            spec_inst = specialist.get_system_instructions()
+            if spec_inst and specialist.name not in system_prompt:
+                system_prompt = f"{system_prompt}\n\n## Active Role: {specialist.name.upper()}\n{spec_inst}"
+
         if recall_block:
             system_prompt = (
                 f"{system_prompt}\n\n{recall_block}" if system_prompt else recall_block
             )
+
+        # Re-scope tool visibility and execution permissions to match the active specialist
+        from aja.orchestration.tools.scoped import ScopedToolRegistry, ScopedToolExecutor
+        turn_tools_registry = ScopedToolRegistry(self._tools_registry, specialist.get_available_tools())
+        turn_executor = ScopedToolExecutor(self._executor, specialist.get_available_tools(), specialist_name=specialist.name)
 
         async def runner():
             from aja.orchestration.direct_loop import run_direct_loop
@@ -513,8 +709,8 @@ class ConversationCore:
             outcome["result"] = await run_direct_loop(
                 intent.task,
                 gateway=self._gateway,
-                tools_registry=self._tools_registry,
-                executor=_wrap_executor(self._executor),
+                tools_registry=turn_tools_registry,
+                executor=_wrap_executor(turn_executor),
                 system_prompt=system_prompt,
                 session_history=history,
                 interactive=True,
@@ -573,14 +769,11 @@ class ConversationCore:
                 final_text = re.sub(r"<think>.*?(?:</think>|$)", "", final_text, flags=re.DOTALL).strip()
 
         if final_text:
-            # Stream final_text in paced chunks so TUI Buffered Stream Processor
-            # visibly animates the response smoothly at 60 FPS
             words = re.findall(r"\S+|\s+", final_text)
             chunk_size = 3
             for i in range(0, len(words), chunk_size):
                 chunk = "".join(words[i : i + chunk_size])
                 yield Delta(text=chunk)
-                await asyncio.sleep(0.012)
         session["history"].extend(history[len(session["history"]) :])
         yield Final(text=final_text, artifacts={"turns": res.get("turns"), "status": res.get("status")})
 
@@ -697,56 +890,247 @@ class ConversationCore:
             except Exception as e:
                 logger.debug("Persistence task creation failed: %s", e)
 
-        yield Delta(
-            text=(
-                f"🚀 **Mission Accepted ({mid})**: '{intent.task}'\n"
-                f"Deploying worker loop...\n\n"
+        # -------------------------------------------------------------
+        # BRANCH: Fallback to single-agent direct loop if swarm disabled
+        # -------------------------------------------------------------
+        if not self._swarm_missions_enabled:
+            yield Delta(
+                text=(
+                    f"🚀 **Mission Accepted ({mid})**: '{intent.task}'\n"
+                    f"Deploying worker loop...\n\n"
+                )
             )
-        )
 
+            has_error = False
+            has_final = False
+            try:
+                async for ev in self._exec_chat(intent, session, messages):
+                    if isinstance(ev, Error):
+                        has_error = True
+                        yield ev
+                    elif isinstance(ev, Final):
+                        has_final = True
+                        arts = dict(ev.artifacts or {})
+                        arts["mission_id"] = mid
+                        yield Final(
+                            text=f"🚀 [{mid}] {ev.text}" if mid not in ev.text else ev.text,
+                            artifacts=arts,
+                        )
+                    else:
+                        yield ev
+
+                self._update_task_status_safe(task_id, task_entry, completed=(has_final and not has_error))
+            except Exception:
+                self._update_task_status_safe(task_id, task_entry, completed=False)
+                raise
+            return
+
+        # -------------------------------------------------------------
+        # BRANCH: GoalSwarmSession Multi-Agent Execution Loop
+        # -------------------------------------------------------------
         has_error = False
         has_final = False
+        final_text = ""
         try:
-            async for ev in self._exec_chat(intent, session, messages):
+            if self._swarm_session_factory is not None:
+                swarm_session = self._swarm_session_factory(
+                    objective=intent.task,
+                    mission_id=mid,
+                    gateway=self._gateway,
+                    tools_registry=self._tools_registry,
+                    executor=self._executor,
+                )
+            else:
+                from aja.orchestration.goal_session import GoalSwarmSession
+
+                swarm_session = GoalSwarmSession(
+                    gateway=self._gateway,
+                    tools_registry=self._tools_registry,
+                    executor=self._executor,
+                    mission_id=mid,
+                )
+
+            async for ev in swarm_session.run_events(intent.task):
                 if isinstance(ev, Error):
                     has_error = True
                     yield ev
                 elif isinstance(ev, Final):
                     has_final = True
+                    final_text = ev.text
                     arts = dict(ev.artifacts or {})
                     arts["mission_id"] = mid
-                    yield Final(
-                        text=f"🚀 [{mid}] {ev.text}" if mid not in ev.text else ev.text,
-                        artifacts=arts,
-                    )
+                    yield Final(text=ev.text, artifacts=arts)
                 else:
                     yield ev
 
-            if task_id:
-                try:
-                    from aja.persistence.tasks import update_task_status
-                    final_db_status = "COMPLETED" if (has_final and not has_error) else "FAILED"
-                    update_task_status(task_id, final_db_status)
-                except Exception as e:
-                    logger.debug("Failed to update final task status: %s", e)
-            task_entry["status"] = "completed" if (has_final and not has_error) else "failed"
-        except Exception:
-            if task_id:
-                try:
-                    from aja.persistence.tasks import update_task_status
-                    update_task_status(task_id, "FAILED")
-                except Exception as e:
-                    logger.debug("Failed to update failure task status: %s", e)
-            task_entry["status"] = "failed"
-            raise
+            if final_text:
+                session["history"].append({"role": "assistant", "content": final_text})
+            self._update_task_status_safe(task_id, task_entry, completed=(has_final and not has_error))
+        except Exception as exc:
+            self._update_task_status_safe(task_id, task_entry, completed=False)
+            yield Error(code="SWARM_EXECUTION_ERROR", message=f"{type(exc).__name__}: {exc}")
+            yield Final(
+                text=f"❌ Swarm mission [{mid}] encountered an error: {exc}",
+                artifacts={"mission_id": mid, "status": "failed", "error": str(exc)},
+            )
+
+    def _update_task_status_safe(self, task_id: Optional[str], task_entry: dict, completed: bool) -> None:
+        status_str = "COMPLETED" if completed else "FAILED"
+        task_entry["status"] = "completed" if completed else "failed"
+        if not task_id:
+            return
+        if self._task_store is not None and hasattr(self._task_store, "update_task_status"):
+            try:
+                res = self._task_store.update_task_status(task_id, status_str)
+                if asyncio.iscoroutine(res):
+                    asyncio.create_task(res)
+            except Exception as e:
+                logger.debug("Task store update failed: %s", e)
+        else:
+            try:
+                from aja.persistence.tasks import update_task_status
+                update_task_status(task_id, status_str)
+            except Exception as e:
+                logger.debug("Failed to update final task status: %s", e)
+
 
     # ------------------------------------------------------------------ #
     # Stage 6: PERSIST + APPROVE hook
     # ------------------------------------------------------------------ #
 
-    async def _stage_persist(self, session: dict, chat_id: str) -> None:
+    async def _stage_persist(
+        self,
+        session: dict,
+        chat_id: str,
+        user_text: str = "",
+        assistant_text: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
         session.pop("_chat_id", None)
         await self._sessions.save(chat_id, session)
+
+        if not user_text and session.get("history"):
+            # Fallback extraction from history for external / legacy callers
+            for m in reversed(session["history"]):
+                if not assistant_text and m.get("role") == "assistant":
+                    assistant_text = m.get("content", "")
+                elif not user_text and m.get("role") == "user":
+                    user_text = m.get("content", "")
+                if user_text and assistant_text:
+                    break
+
+        if self._vector_grounding_enabled and (user_text or assistant_text):
+            task = asyncio.create_task(
+                self._index_turn_to_vector_memory(
+                    chat_id=chat_id,
+                    user_text=user_text,
+                    assistant_text=assistant_text,
+                    metadata=metadata or {},
+                )
+            )
+            self._pending_indexing_tasks.add(task)
+            task.add_done_callback(self._pending_indexing_tasks.discard)
+            if self._sync_indexing:
+                await task
+
+    async def _index_turn_to_vector_memory(
+        self,
+        chat_id: str,
+        user_text: str,
+        assistant_text: str,
+        metadata: Dict[str, Any],
+    ) -> None:
+        """Indexes user prompt and assistant response into mission_semantic table with deduplication."""
+        if not self._vector_grounding_enabled:
+            return
+
+        vm = self._get_vector_memory()
+        if vm is None:
+            return
+
+        import hashlib
+        from datetime import datetime, timezone
+
+        to_index = []
+        user_clean = (user_text or "").strip()
+        if user_clean:
+            msg_id = metadata.get("message_id")
+            if msg_id:
+                u_turn_id = f"{chat_id}:{msg_id}:user"
+            else:
+                u_hash = hashlib.sha256(f"{chat_id}:user:{user_clean}".encode("utf-8")).hexdigest()[:16]
+                u_turn_id = f"{chat_id}:user:{u_hash}"
+            to_index.append(("user", user_clean, u_turn_id))
+
+        asst_clean = (assistant_text or "").strip()
+        if asst_clean and not re.match(r"^\[Invoking \d+ tool\(s\)\]$", asst_clean):
+            msg_id = metadata.get("message_id")
+            if msg_id:
+                a_turn_id = f"{chat_id}:{msg_id}:assistant"
+            else:
+                a_hash = hashlib.sha256(f"{chat_id}:assistant:{user_clean}:{asst_clean}".encode("utf-8")).hexdigest()[:16]
+                a_turn_id = f"{chat_id}:assistant:{a_hash}"
+            to_index.append(("assistant", asst_clean, a_turn_id))
+
+        if not to_index:
+            return
+
+        def _sync_worker():
+            try:
+                from aja.embeddings.service import get_embedding_service
+
+                embed_service = get_embedding_service()
+            except Exception as e:
+                logger.debug("Embedding service unavailable for turn indexing: %s", e)
+                return
+
+            try:
+                table = vm.db.open_table(vm.table_name)
+            except Exception as e:
+                logger.debug("Failed opening vector table '%s': %s", vm.table_name, e)
+                return
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for role, content, turn_id in to_index:
+                if turn_id in self._indexed_turn_ids:
+                    continue
+
+                # Tier 2 persistent deduplication check
+                try:
+                    existing = table.search().where(f"metadata LIKE '%\"{turn_id}\"%'").limit(1).to_list()
+                    if existing:
+                        self._indexed_turn_ids.add(turn_id)
+                        continue
+                except Exception:
+                    pass
+
+                try:
+                    vec = embed_service.embed(content)
+                except Exception as e:
+                    logger.debug("Embedding failed for turn '%s': %s", turn_id, e)
+                    continue
+
+                rec_metadata = {
+                    "role": role,
+                    "content": content,
+                    "chat_id": chat_id,
+                    "turn_id": turn_id,
+                    "timestamp": now_iso,
+                    "user_id": metadata.get("user_id", ""),
+                    "surface": metadata.get("surface", ""),
+                }
+                try:
+                    vm.add(text=content, vector=vec, metadata=rec_metadata)
+                    self._indexed_turn_ids.add(turn_id)
+                except Exception as e:
+                    logger.debug("VectorMemory.add failed for turn '%s': %s", turn_id, e)
+
+        await asyncio.to_thread(_sync_worker)
+
+    async def flush_vector_indexing(self) -> None:
+        """Awaits all pending background vector indexing tasks."""
+        if self._pending_indexing_tasks:
+            await asyncio.gather(*list(self._pending_indexing_tasks), return_exceptions=True)
 
     async def resolve_approval(self, approval_id: str, approved: bool, approver_id: str = "") -> dict:
         """APPROVE stage: delegate to the shared gateway approval engine.

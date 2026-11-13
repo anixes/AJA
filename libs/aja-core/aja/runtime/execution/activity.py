@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import sys
@@ -27,42 +28,47 @@ class ActivityContext:
         self._replay_index = 0
         self._activity_counters: Dict[str, int] = {}
 
-    def activity_id_for(self, name: str, sequence: Optional[int] = None) -> str:
+    def activity_id_for(
+        self,
+        name: str,
+        sequence: Optional[int] = None,
+        args: Any = None,
+        kwargs: Any = None,
+    ) -> str:
+        """Deterministic, refactoring-immune activity ID based on canonical input digest."""
         if sequence is not None:
             return f"{name}_{sequence}"
+
+        # Canonicalize payload with pinned serialization rules (Triad Condition 2)
         try:
-            # sys._getframe(2) targets the caller of the @durable_activity wrapper
-            frame = sys._getframe(2)
-            frame_id = f"{frame.f_code.co_filename}:{frame.f_lineno}"
-        except Exception as exc:
-            # Best-effort fallback when frame introspection is unavailable
-            logger.debug("Failed getting caller frame for activity %s: %s", name, exc)
-            frame_id = "unknown"
-            
-        key = f"{name}_{frame_id}"
+            canonical_payload = json.dumps(
+                {
+                    "name": name,
+                    "args": _safe_format_args(args or (), kwargs or {})[0],
+                    "kw": _safe_format_args(args or (), kwargs or {})[1],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                default=repr,
+            )
+            digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()[:16]
+        except Exception:
+            digest = "generic_seq"
+
+        key = f"{name}_{digest}"
         seq = self._activity_counters.get(key, 0)
         self._activity_counters[key] = seq + 1
-        return f"{name}_{frame_id}_{seq}"
+        return f"{name}_{digest}_{seq}"
 
     def next_recorded_activity(self, activity_id: str) -> Optional[Dict[str, Any]]:
-        # Find next activity event in sequence
-        # activity_id could be a full id (e.g. name_filename:line_seq) or just name
-        target_base = activity_id.split("_")[0] if "_" in activity_id else activity_id
-        
+        """Strict equality matching — removes ambiguous base-name fallback."""
         while self._replay_index < len(self.replay_events):
             evt = self.replay_events[self._replay_index]
             self._replay_index += 1
             if evt.get("event_type") == "EXECUTION_ACTIVITY":
                 evt_id = evt.get("activity_id", "")
-                evt_name = evt.get("activity_name", "")
-                
-                # Check exact match
-                if evt_id == activity_id or evt_name == activity_id:
-                    return evt
-                    
-                # Fallback to base name/name match
-                evt_base = evt_id.split("_")[0] if "_" in evt_id else evt_id
-                if target_base == evt_base or target_base == evt_name:
+                if evt_id == activity_id:
                     return evt
         return None
 
@@ -113,9 +119,10 @@ def durable_activity(name: str):
             if not ctx:
                 return await func(*args, **kwargs)
 
+            act_id = ctx.activity_id_for(name, args=args, kwargs=kwargs)
+
             # Replay Mode: intercept and return recorded result
             if ctx.is_replay:
-                act_id = ctx.activity_id_for(name)
                 recorded = ctx.next_recorded_activity(act_id)
                 if not recorded:
                     raise RuntimeError(f"Replay divergence: No recorded event found for activity '{name}' (id: {act_id}).")
@@ -155,7 +162,7 @@ def durable_activity(name: str):
                 if ctx.emitter:
                     ctx.emitter.emit("EXECUTION_ACTIVITY", {
                         "activity_name": name,
-                        "activity_id": ctx.activity_id_for(name),
+                        "activity_id": act_id,
                         "args": safe_args,
                         "kwargs": safe_kwargs,
                         "result": safe_result,
@@ -167,7 +174,7 @@ def durable_activity(name: str):
                 if ctx.emitter:
                     ctx.emitter.emit("EXECUTION_ACTIVITY", {
                         "activity_name": name,
-                        "activity_id": ctx.activity_id_for(name),
+                        "activity_id": act_id,
                         "error": str(e),
                         "status": "error"
                     })
@@ -180,8 +187,9 @@ def durable_activity(name: str):
             if not ctx:
                 return func(*args, **kwargs)
 
+            act_id = ctx.activity_id_for(name, args=args, kwargs=kwargs)
+
             if ctx.is_replay:
-                act_id = ctx.activity_id_for(name)
                 recorded = ctx.next_recorded_activity(act_id)
                 if not recorded:
                     raise RuntimeError(f"Replay divergence: No recorded event found for activity '{name}' (id: {act_id}).")
@@ -216,7 +224,7 @@ def durable_activity(name: str):
                 if ctx.emitter:
                     ctx.emitter.emit("EXECUTION_ACTIVITY", {
                         "activity_name": name,
-                        "activity_id": ctx.activity_id_for(name),
+                        "activity_id": act_id,
                         "args": safe_args,
                         "kwargs": safe_kwargs,
                         "result": safe_result,
@@ -228,7 +236,7 @@ def durable_activity(name: str):
                 if ctx.emitter:
                     ctx.emitter.emit("EXECUTION_ACTIVITY", {
                         "activity_name": name,
-                        "activity_id": ctx.activity_id_for(name),
+                        "activity_id": act_id,
                         "error": str(e),
                         "status": "error"
                     })
