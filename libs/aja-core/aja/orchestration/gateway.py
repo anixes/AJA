@@ -13,9 +13,10 @@ import json
 import logging
 import os
 import random
+import re
 import warnings
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 import aiohttp
 
@@ -32,6 +33,7 @@ from aja.gateway.client_factory import (
     get_async_openai_client,
     llm_timeout_s,
 )
+from aja.orchestration.errors import AuthenticationError, GatewayError, _AUTH_PATTERNS
 from aja.runtime.execution.activity import durable_activity
 from aja.utils.redact import redact_secrets
 
@@ -351,6 +353,13 @@ class LLMGateway:
 
         try:
             async with session.post(request_url, json=payload, headers=headers) as resp:
+                if resp.status in (401, 403):
+                    from aja.orchestration.errors import AuthenticationError
+                    raise AuthenticationError(
+                        f"Authentication failed for google ({resp.status})",
+                        model=model,
+                        status_code=resp.status,
+                    )
                 data = await resp.json()
                 candidates = data.get("candidates") or []
                 if not candidates:
@@ -359,8 +368,51 @@ class LLMGateway:
                 text_parts = [p.get("text", "") for p in parts if p.get("text")]
                 return "\n".join(text_parts).strip() or None
         except Exception as e:
+            if isinstance(e, GatewayError):
+                raise
             logger.error("[Gateway Facade] Google request failed: %s", redact_secrets(str(e)))
             return None
+
+    def _get_adapter(self):
+        from aja.orchestration.providers import get_adapter_class
+
+        try:
+            adapter_cls = get_adapter_class(self.provider)
+        except Exception:
+            return None
+        if adapter_cls is None:
+            return None
+        if self.provider not in self._adapters:
+            try:
+                self._adapters[self.provider] = adapter_cls(
+                    provider=self.provider,
+                    api_key=self.api_key,
+                    base_url=self.base_url or "",
+                    session_getter=self._get_session,
+                    client_getter=self._get_openai_client,
+                    backoff_sleep_func=_backoff_sleep,
+                )
+            except TypeError:
+                try:
+                    self._adapters[self.provider] = adapter_cls(
+                        provider=self.provider,
+                        api_key=self.api_key,
+                        base_url=self.base_url or "",
+                        session_getter=self._get_session,
+                    )
+                except TypeError:
+                    try:
+                        self._adapters[self.provider] = adapter_cls(
+                            api_key=self.api_key,
+                            base_url=self.base_url or "",
+                            session_getter=self._get_session,
+                        )
+                    except TypeError:
+                        self._adapters[self.provider] = adapter_cls(
+                            api_key=self.api_key,
+                            base_url=self.base_url or "",
+                        )
+        return self._adapters.get(self.provider)
 
     @durable_activity("llm.chat")
     async def chat(
@@ -376,42 +428,8 @@ class LLMGateway:
         if self.provider == "google":
             return await self._google_generate_content(model, prompt, system, temperature, tools)
 
-        from aja.orchestration.providers import get_adapter_class
-
-        adapter_cls = get_adapter_class(self.provider)
-        if adapter_cls is not None:
-            if self.provider not in self._adapters:
-                try:
-                    self._adapters[self.provider] = adapter_cls(
-                        provider=self.provider,
-                        api_key=self.api_key,
-                        base_url=self.base_url or "",
-                        session_getter=self._get_session,
-                        client_getter=self._get_openai_client,
-                        backoff_sleep_func=_backoff_sleep,
-                    )
-                except TypeError:
-                    try:
-                        self._adapters[self.provider] = adapter_cls(
-                            provider=self.provider,
-                            api_key=self.api_key,
-                            base_url=self.base_url or "",
-                            session_getter=self._get_session,
-                        )
-                    except TypeError:
-                        try:
-                            self._adapters[self.provider] = adapter_cls(
-                                api_key=self.api_key,
-                                base_url=self.base_url or "",
-                                session_getter=self._get_session,
-                            )
-                        except TypeError:
-                            self._adapters[self.provider] = adapter_cls(
-                                api_key=self.api_key,
-                                base_url=self.base_url or "",
-                            )
-            adapter = self._adapters[self.provider]
-
+        adapter = self._get_adapter()
+        if adapter is not None:
             try:
                 llm_resp = await adapter.chat(
                     model=model,
@@ -441,7 +459,21 @@ class LLMGateway:
                         except Exception:
                             pass
 
-                status_code = getattr(e, "status_code", None) or getattr(e, "status", None)
+                status_code = (
+                    getattr(e, "status_code", None)
+                    or getattr(e, "status", None)
+                    or getattr(getattr(e, "response", None), "status_code", None)
+                )
+                if self.provider != "copilot" and (
+                    status_code in (401, 403)
+                    or any(re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS)
+                ):
+                    raise AuthenticationError(
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {e}",
+                        model=model,
+                        status_code=status_code or 401,
+                        cause=e,
+                    )
                 if isinstance(status_code, int) and 400 <= status_code < 500 and status_code not in (401, 403, 429):
                     logger.error(
                         "[Gateway Facade] Non-retryable provider error (%s %s): %s",
@@ -488,6 +520,16 @@ class LLMGateway:
                 status_code = getattr(exc, "status_code", None) or getattr(
                     getattr(exc, "response", None), "status_code", None
                 )
+                if self.provider != "copilot" and (
+                    status_code in (401, 403)
+                    or any(re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS)
+                ):
+                    raise AuthenticationError(
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {exc}",
+                        model=model,
+                        status_code=status_code or 401,
+                        cause=exc,
+                    )
                 if isinstance(status_code, int) and 400 <= status_code < 500 and status_code not in (401, 403, 429):
                     logger.error(
                         "[Gateway Facade] Non-retryable provider error (%s %s): %s",
@@ -519,6 +561,93 @@ class LLMGateway:
 
         return None
 
+    async def chat_stream(
+        self,
+        model: str,
+        prompt: Any,
+        system: str = "You are a helpful assistant.",
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[str]:
+        """Stream completion text chunks from adapter or AsyncOpenAI client."""
+        if self.provider == "google":
+            model = normalize_google_model(model)
+        elif ":" in model and model.split(":", 1)[0] == self.provider:
+            model = model.split(":", 1)[1]
+
+        messages = self._normalize_prompt_to_messages(prompt)
+        adapter = self._get_adapter()
+        if adapter is not None and hasattr(adapter, "stream"):
+            yielded_any = False
+            try:
+                async for chunk in adapter.stream(
+                    model=model,
+                    messages=messages,
+                    system=system,
+                    temperature=temperature,
+                ):
+                    yielded_any = True
+                    yield chunk
+                return
+            except Exception as e:
+                status_code = (
+                    getattr(e, "status_code", None)
+                    or getattr(e, "status", None)
+                    or getattr(getattr(e, "response", None), "status_code", None)
+                )
+                if self.provider != "copilot" and (
+                    status_code in (401, 403)
+                    or any(re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS)
+                ):
+                    raise AuthenticationError(
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {e}",
+                        model=model,
+                        status_code=status_code or 401,
+                        cause=e,
+                    )
+                if yielded_any:
+                    raise
+                logger.debug("[Gateway Facade] Adapter stream failed (%s), trying direct client stream", e)
+
+        # Fallback to direct client stream
+        client = self._get_openai_client()
+        full_messages = [{"role": "system", "content": system}, *messages]
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "messages": full_messages,
+            "stream": True,
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if extra_body:
+            kwargs.update(extra_body)
+
+        try:
+            stream = await client.chat.completions.create(**kwargs)
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    content = getattr(delta, "content", None)
+                    if content:
+                        yield content
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None) or getattr(
+                getattr(exc, "response", None), "status_code", None
+            )
+            if self.provider != "copilot" and (
+                status_code in (401, 403)
+                or any(re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS)
+            ):
+                raise AuthenticationError(
+                    f"Authentication failed for {self.provider} ({status_code or 'auth'}): {exc}",
+                    model=model,
+                    status_code=status_code or 401,
+                    cause=exc,
+                )
+            logger.error("[Gateway Facade] Direct client stream failed: %s", redact_secrets(str(exc)))
+            raise
+
     @durable_activity("llm.embed")
     async def embed(self, model: str, text: str) -> List[float]:
         """Generate dense vector embedding for text."""
@@ -529,10 +658,6 @@ class LLMGateway:
         except Exception as e:
             logger.error("[Gateway Facade] Embedding error: %s", redact_secrets(str(e)))
             return []
-
-    async def close(self) -> None:
-        """Clean close."""
-        await self.aclose()
 
 
 # Backward-compatible alias

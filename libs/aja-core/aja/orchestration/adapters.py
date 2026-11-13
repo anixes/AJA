@@ -315,87 +315,133 @@ class NativeWorkerAdapter(BaseAdapter):
 
         engine = SwarmEngine(model=worker_model, dry_run=False)
         
-        # Enforce autonomous, non-interactive system prompt for background worker execution
-        engine.presenter.direct_system_prompt = (
-            "You are AJA (Assistant of Joint Agents), an elite AI assistant operating in a strictly "
-            "NON-INTERACTIVE, AUTONOMOUS background worker context.\n"
-            f"The absolute path of the authorized project root is: {workspace_dir}\n"
-            "Your objective is to accomplish the assigned task using direct tool execution.\n\n"
-            "CRITICAL RULES FOR AUTONOMOUS WORKERS:\n"
-            "1. DO NOT ASK THE USER QUESTIONS or request clarification. Stdin is not connected. "
-            "If you need info or parameters, search files, read logs, make logical assumptions, or search the web. Do not wait for input.\n"
-            "2. You MUST execute tools or shell commands until you have fully completed the task. "
-            "An empty execution with no files modified will fail verification.\n"
-            f"3. All changes and new files must be written inside the project root: {workspace_dir}.\n"
-            "4. Speak like a premium developer-fluent AI assistant. Summarize your actions at the end.\n"
-            "5. Prefer to use structured JSON tools (read_file, write_file, multi_replace) for filesystem edits."
+        task_id = str(baton.get("id", "task"))
+        branch_name = f"worker-{task_id}"
+
+        from aja.orchestration.worktree import WorktreeManager
+        from aja.workspace.context import (
+            WorkspaceContext,
+            get_current_workspace,
+            reset_current_workspace,
+            set_current_workspace,
         )
-        
-        branch_name = f"native-worker-{baton.get('id', 'task')}"
-        self._create_branch(branch_name, workspace_dir)
-        
-        try:
-            # Capture the worker's actual answer via a light output contract
-            # so read-only missions (research/fetch) still produce verifiable
-            # output. Weak local models that cannot emit valid JSON fall back
-            # to a plain synthesis instead of failing.
-            from aja.llm_structured import StructuredOutputError
 
-            answer = None
-            if _model_supports_contracts(worker_model):
-                try:
-                    res = await engine.execute_direct(
-                        task,
-                        output_contract={
-                            "type": "object",
-                            "required": ["summary"],
-                            "properties": {"summary": {"type": "string"}},
-                        },
-                    )
-                    if isinstance(res, dict):
-                        answer = res.get("result", {}).get("summary")
-                        if answer:
-                            _mark_model_contract_capable(worker_model, True)
-                except StructuredOutputError:
-                    _mark_model_contract_capable(worker_model, False)
-                    logger.warning(
-                        "[WorkerAdapter] model '%s' cannot honor output contracts; "
-                        "skipping contract attempts for future tasks.",
-                        worker_model,
-                    )
-                    answer = None
-                except Exception:
-                    answer = None
+        wt_mgr = WorktreeManager(workspace_dir)
 
-            if not answer:
-                await engine.execute_direct(task)
+        with wt_mgr.worktree_context(task_id) as wt_path:
+            active_path = wt_path if wt_path is not None else Path(workspace_dir).resolve()
+            mode = "worktree" if wt_path is not None else "direct"
 
-            diff = self._get_diff(workspace_dir)
-            # Tests validate CODE changes and are OPT-IN for native workers:
-            # live workspaces are often the repo root itself, where blind
-            # pytest runs pick up unrelated dirty state and fail read-only
-            # research missions. Enable with AJA_WORKER_RUN_TESTS=1.
-            import os as _os
-            tests = self._run_tests(workspace_dir) if _os.getenv("AJA_WORKER_RUN_TESTS", "") == "1" else ""
-
-            output = (
-                f"Task completed. Answer: {answer}"
-                if answer
-                else f"Native worker successfully executed task: {task}"
+            # Enforce autonomous, non-interactive system prompt targeting active worktree
+            engine.presenter.direct_system_prompt = (
+                "You are AJA (Assistant of Joint Agents), an elite AI assistant operating in a strictly "
+                "NON-INTERACTIVE, AUTONOMOUS background worker context.\n"
+                f"The absolute path of the authorized project root is: {active_path}\n"
+                "Your objective is to accomplish the assigned task using direct tool execution.\n\n"
+                "CRITICAL RULES FOR AUTONOMOUS WORKERS:\n"
+                "1. DO NOT ASK THE USER QUESTIONS or request clarification. Stdin is not connected. "
+                "If you need info or parameters, search files, read logs, make logical assumptions, or search the web. Do not wait for input.\n"
+                "2. You MUST execute tools or shell commands until you have fully completed the task. "
+                "An empty execution with no files modified will fail verification.\n"
+                f"3. All changes and new files must be written inside the project root: {active_path}.\n"
+                "4. Speak like a premium developer-fluent AI assistant. Summarize your actions at the end.\n"
+                "5. Prefer to use structured JSON tools (read_file, write_file, multi_replace) for filesystem edits."
             )
-            return {
-                "status": "completed",
-                "output": output,
-                "diff": diff,
-                "tests": tests,
-                "rollback_path": f"git checkout main && git branch -D {branch_name}",
-            }
-        except Exception as e:
-            return {
-                "status": "failed",
-                "error": str(e),
-                "output": "",
-                "diff": self._get_diff(workspace_dir),
-                "tests": "",
-                "rollback_path": f"git checkout main && git branch -D {branch_name}",
-            }
+
+            ctx = WorkspaceContext(
+                id=task_id,
+                name=f"worker-{task_id}",
+                path=active_path,
+                storage_dir=active_path / ".aja",
+                mode=mode,
+            )
+            reset_token = set_current_workspace(ctx)
+
+            try:
+                # Capture the worker's actual answer via a light output contract
+                # so read-only missions (research/fetch) still produce verifiable
+                # output. Weak local models that cannot emit valid JSON fall back
+                # to a plain synthesis instead of failing.
+                from aja.llm_structured import StructuredOutputError
+
+                answer = None
+                if _model_supports_contracts(worker_model):
+                    try:
+                        res = await engine.execute_direct(
+                            task,
+                            output_contract={
+                                "type": "object",
+                                "required": ["summary"],
+                                "properties": {"summary": {"type": "string"}},
+                            },
+                        )
+                        if isinstance(res, dict):
+                            answer = res.get("result", {}).get("summary")
+                            if answer:
+                                _mark_model_contract_capable(worker_model, True)
+                    except StructuredOutputError:
+                        _mark_model_contract_capable(worker_model, False)
+                        logger.warning(
+                            "[WorkerAdapter] model '%s' cannot honor output contracts; "
+                            "skipping contract attempts for future tasks.",
+                            worker_model,
+                        )
+                        answer = None
+                    except Exception:
+                        answer = None
+
+                if not answer:
+                    await engine.execute_direct(task)
+
+                # Commit changes in worktree if worktree was created
+                if wt_path is not None:
+                    subprocess.run(["git", "add", "-A"], cwd=str(wt_path), capture_output=True, timeout=20)
+                    subprocess.run(
+                        ["git", "commit", "-m", f"worker({task_id}): {task}"],
+                        cwd=str(wt_path),
+                        capture_output=True,
+                        timeout=20,
+                    )
+
+                diff = self._get_diff(str(active_path))
+                # Tests validate CODE changes and are OPT-IN for native workers:
+                # live workspaces are often the repo root itself, where blind
+                # pytest runs pick up unrelated dirty state and fail read-only
+                # research missions. Enable with AJA_WORKER_RUN_TESTS=1.
+                import os as _os
+                tests = self._run_tests(str(active_path)) if _os.getenv("AJA_WORKER_RUN_TESTS", "") == "1" else ""
+
+                output = (
+                    f"Task completed. Answer: {answer}"
+                    if answer
+                    else f"Native worker successfully executed task: {task}"
+                )
+                rollback = (
+                    f"git branch -D {branch_name}"
+                    if wt_path is not None
+                    else f"git checkout main && git branch -D {branch_name}"
+                )
+                return {
+                    "status": "completed",
+                    "output": output,
+                    "diff": diff,
+                    "tests": tests,
+                    "rollback_path": rollback,
+                }
+            except Exception as e:
+                diff = self._get_diff(str(active_path))
+                rollback = (
+                    f"git branch -D {branch_name}"
+                    if wt_path is not None
+                    else f"git checkout main && git branch -D {branch_name}"
+                )
+                return {
+                    "status": "failed",
+                    "error": str(e),
+                    "output": "",
+                    "diff": diff,
+                    "tests": "",
+                    "rollback_path": rollback,
+                }
+            finally:
+                reset_current_workspace(reset_token)

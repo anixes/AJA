@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "aja_golden_eval_baseline",
+  "version": "1.0",
+  "description": "Deterministic Golden Regression Baseline for AJA Evaluation Gates",
+  "tolerance": 0.2,
+  "missions": {
+    "m_offline_e2e": {
+      "case_name": "planned_run",
+      "expected_score": 1.0,
+      "metrics": {
+        "turn_count": 3,
+        "latency_ceiling_ms": 2000,
+        "recall_accuracy_threshold": 1.0,
+        "tool_invocation_count": 1
+      },
+      "required_event_types": [
+        "MISSION_CREATED",
+        "MISSION_RUN_STARTED",
+        "MISSION_PLAN_GENERATED",
+        "TOOL_CALLED",
+        "TOOL_COMPLETED",
+        "MISSION_COMPLETED"
+      ]
+    }
+  }
+}

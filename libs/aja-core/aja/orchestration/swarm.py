@@ -33,10 +33,24 @@ def append_baton_history(baton_data, stage, message):
     baton_data["updated_at"] = now_iso()
 
 def write_baton(path: Path, baton_data):
-    write_baton_ipc(path, baton_data)
+    from aja.runtime.baton_state import write_baton_v2, build_baton_buffer
+    state = baton_data.to_state() if hasattr(baton_data, "to_state") else dict(baton_data)
+    write_baton_v2(path, state)
+    desc_path = path.with_suffix(".json")
+    if desc_path.exists():
+        try:
+            with desc_path.open("r", encoding="utf-8") as f:
+                meta = json.load(f)
+            code = meta.get("code")
+            if code:
+                from aja.runtime.handover import _cache_baton
+                _cache_baton(code, build_baton_buffer(state))
+        except Exception:
+            pass
 
 def read_baton(path: Path):
-    return read_baton_ipc(path)
+    return read_baton_ipc(path, mmap=False)
+
 
 class SwarmEngine:
     """
@@ -78,7 +92,9 @@ class SwarmEngine:
             presenter = AJAPresenter()
         self.presenter = presenter
         # Using the unified BatonManager location
-        self.baton_dir = DATA_DIR / "batons"
+        from aja.runtime.handover import BatonManager
+        self.baton_manager = BatonManager()
+        self.baton_dir = self.baton_manager.baton_dir
         self.baton_dir.mkdir(parents=True, exist_ok=True)
         
     async def execute_direct(self, objective: str, session_history: list = None, interactive: bool = True, output_contract: dict = None):
@@ -241,8 +257,9 @@ class SwarmEngine:
             f"Objective: '{objective}'\n\n"
             f"CODEBASE CONTEXT (RAG):\n{rag_context}\n\n"
             f"AVAILABLE SKILLS:\n{skills_context}\n\n"
-            "Plan the steps to achieve this objective. Break it into 2-3 independent sub-tasks if needed. "
-            "Return ONLY a JSON list with 'id' and 'task' keys for each sub-task."
+            "Plan the steps to achieve this objective. Break it into 2-4 sub-tasks if needed. "
+            "Specify explicit dependencies (prerequisite task IDs) and target file paths touched by each task.\n"
+            "Return ONLY a JSON list with 'id', 'task', 'dependencies', and 'target_files' keys."
         )
         
         from aja.llm_structured import structured_completion, StructuredOutputError
@@ -251,7 +268,20 @@ class SwarmEngine:
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"id": {}, "task": {"type": "string"}},
+                "properties": {
+                    "id": {"type": ["integer", "string"]},
+                    "task": {"type": "string"},
+                    "dependencies": {
+                        "type": "array",
+                        "items": {"type": ["integer", "string"]},
+                        "description": "IDs of prerequisite sub-tasks that must complete before this task starts.",
+                    },
+                    "target_files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Relative or absolute paths of files or directories touched by this sub-task.",
+                    },
+                },
                 "required": ["id", "task"],
             },
         }
@@ -292,36 +322,101 @@ class SwarmEngine:
             h = hashlib.sha256(objective.encode("utf-8")).hexdigest()[:16]
             run_id = f"run-{h}"
 
-        results = []
-        for task in plan:
-            task_worker_id = f"worker-{task['id']}"
+        from aja.orchestration.concurrency import execute_baton_dag
+        from aja.orchestration.telemetry import publish_swarm_event
+        from aja.runtime.event_bus import bus
+
+        publish_swarm_event(
+            "SWARM_PLAN_GENERATED",
+            {"mission_id": run_id, "tasks": plan, "total_tasks": len(plan)},
+            bus=bus,
+        )
+
+        async def _execute_subtask(task: Dict[str, Any]) -> Dict[str, Any]:
+            task_id = str(task["id"])
+            task_worker_id = f"worker-{task_id}"
             logger.info("Dispatching Worker %s: %s", task_worker_id, redact_secrets(str(task['task'])))
-            baton_id = f"baton_{task_worker_id}_{task['id']}.arrow"
+            baton_id = f"baton_{task_worker_id}_{task_id}.arrow"
             baton_path = self.baton_dir / baton_id
             
             from aja.runtime.replay_guards import derive_session_id, derive_trace_id
-            session_id = derive_session_id(run_id, str(task['id']))
+            session_id = derive_session_id(run_id, str(task_id))
             trace_id = derive_trace_id(run_id)
+            task_run_id = f"{run_id}-{task_id}"
             
             baton_data = {
-                "id": str(task['id']),
-                "task": task['task'],
-                "objective": task['task'],
+                "id": str(task_id),
+                "task": task["task"],
+                "objective": task["task"],
                 "status": "pending",
                 "stage": "init",
                 "delegated_worker": task_worker_id,
-                "run_id": run_id,
+                "run_id": task_run_id,
+                "parent_run_id": run_id,
+                "dependencies": task.get("dependencies", []),
+                "target_files": task.get("target_files", []),
+                "artifacts": {},
                 "metadata": {
                     "session_id": session_id,
                     "trace_id": trace_id,
-                    "run_id": run_id,
+                    "run_id": task_run_id,
+                    "parent_run_id": run_id,
                 }
             }
-            write_baton(baton_path, baton_data)
-            
-            result_data = await self._execute_baton_worker(baton_path)
-            results.append({"id": task['id'], "status": result_data.get("status"), "baton_path": str(baton_path)})
+            baton_code = self.baton_manager.capture_task(baton_path, baton_data, run_id=task_run_id, trace_id=trace_id)
 
+            publish_swarm_event(
+                "SWARM_WORKER_DISPATCHED",
+                {
+                    "mission_id": run_id,
+                    "task_id": str(task_id),
+                    "worker_id": task_worker_id,
+                    "task_description": str(task["task"]),
+                    "worktree_path": f".aja/worktrees/worker-{task_id}",
+                    "baton_code": baton_code,
+                },
+                bus=bus,
+            )
+
+            result_data = await self._execute_baton_worker(baton_path)
+
+            publish_swarm_event(
+                "SWARM_WORKER_COMPLETED",
+                {
+                    "mission_id": run_id,
+                    "task_id": str(task_id),
+                    "worker_id": task_worker_id,
+                    "status": result_data.get("status", "unknown"),
+                    "verification_passed": result_data.get("verification", {}).get("success", True),
+                    "duration_ms": result_data.get("duration_ms", 0.0),
+                    "error": result_data.get("error", ""),
+                },
+                bus=bus,
+            )
+
+            return {
+                "id": task["id"],
+                "task": task["task"],
+                "status": result_data.get("status"),
+                "baton_code": baton_code,
+                "baton_path": str(baton_path),
+                "worker_stdout": result_data.get("worker_stdout", ""),
+                "worker_stderr": result_data.get("worker_stderr", ""),
+                "verification": result_data.get("verification", {}),
+                "error": result_data.get("error", ""),
+            }
+
+        max_w = min(len(plan), os.cpu_count() or 4)
+        dag_result = await execute_baton_dag(
+            tasks=plan,
+            executor_fn=_execute_subtask,
+            max_concurrency=max_w,
+            run_id=run_id,
+            event_bus=bus,
+        )
+
+        results = dag_result.results
+        subtask_details = dag_result.subtasks
         results_str = json.dumps(results, indent=2)
         
         # MEMORY CHECK: If the results are too large, summarize them first to stay under the 'Latency Wall'
@@ -333,6 +428,13 @@ class SwarmEngine:
         final_report = await self.gateway.chat(model=self.model, prompt=synthesis_prompt)
 
         logger.info("Final Synthesis Complete:\n%s", redact_secrets(str(final_report)))
+        return {
+            "plan": plan,
+            "run_id": run_id,
+            "results": results,
+            "subtasks": subtask_details,
+            "final_report": str(final_report),
+        }
 
     async def _planning_recovery_ladder(self, planning_prompt: str, full_schema: dict):
         """Recovery rungs between full-schema planning failure and single-step fallback.
@@ -378,9 +480,19 @@ class SwarmEngine:
             plan = []
             for i, item in enumerate(raw_plan):
                 if isinstance(item, dict) and item.get("task"):
-                    plan.append({"id": item.get("id", i + 1), "task": str(item["task"])})
+                    plan.append({
+                        "id": item.get("id", i + 1),
+                        "task": str(item["task"]),
+                        "dependencies": item.get("dependencies", []),
+                        "target_files": item.get("target_files", []),
+                    })
                 elif isinstance(item, str) and item.strip():
-                    plan.append({"id": i + 1, "task": item.strip()})
+                    plan.append({
+                        "id": i + 1,
+                        "task": item.strip(),
+                        "dependencies": [],
+                        "target_files": [],
+                    })
             if plan:
                 logger.warning("[Planning] recovered via rung 2 (simplified schema).")
                 return plan
@@ -453,6 +565,7 @@ class SwarmEngine:
         )
         latency = time.time() - start_time
 
+        self.baton_manager.clear_memory_cache()
         baton_data = read_baton(baton_path)
         baton_data["worker_stdout"] = process.stdout.strip()
         baton_data["worker_stderr"] = process.stderr.strip()
@@ -465,7 +578,7 @@ class SwarmEngine:
             telemetry = get_resource_telemetry()
             self.registry.update_metrics(baton_data.get("delegated_worker", "unknown"), False, latency, telemetry)
             write_baton(baton_path, baton_data)
-            return {"status": "failed", "error": process.stderr}
+            return {"status": "failed", "error": process.stderr, "worker_stdout": process.stdout.strip(), "worker_stderr": process.stderr.strip()}
 
         # --- Phase 6: Verification Hook ---
         baton_data["stage"] = "verifying"

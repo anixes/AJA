@@ -50,6 +50,11 @@ class ContextOverflowError(GatewayError):
     is_fallback_candidate = True
 
 
+class AuthenticationError(GatewayError):
+    """401/403 Authentication or authorization failure."""
+    is_fallback_candidate = True
+
+
 class FatalRequestError(GatewayError):
     """Fatal client errors (e.g. invalid syntax, schema violation) that must not fallback."""
     is_fatal = True
@@ -111,6 +116,17 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     r"context_window_exceeded",
 )
 
+_AUTH_PATTERNS = (
+    r"\b401\b",
+    r"\b403\b",
+    r"unauthorized",
+    r"forbidden",
+    r"invalid[_\s]api[_\s]key",
+    r"incorrect[_\s]api[_\s]key",
+    r"authentication[_\s]error",
+    r"permission_denied",
+)
+
 
 def classify_gateway_error(exc: Exception, model: str = "") -> GatewayError:
     """Classify an arbitrary exception (HTTP client exception, OpenAI APIError,
@@ -134,9 +150,28 @@ def classify_gateway_error(exc: Exception, model: str = "") -> GatewayError:
     status_code: Optional[int] = getattr(exc, "status_code", None)
     if status_code is None:
         status_code = getattr(exc, "status", None)
+    if status_code is None:
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
 
     msg = str(exc)
     msg_lower = msg.lower()
+
+    # 0. Authentication / Authorization (401 / 403)
+    if status_code in (401, 403):
+        return AuthenticationError(
+            f"Authentication/authorization error ({status_code}) on {model}: {msg}",
+            model=model,
+            status_code=status_code,
+            cause=exc,
+        )
+    for pattern in _AUTH_PATTERNS:
+        if re.search(pattern, msg_lower):
+            return AuthenticationError(
+                f"Authentication/authorization error on {model}: {msg}",
+                model=model,
+                status_code=status_code,
+                cause=exc,
+            )
 
     # 1. Context Overflow
     for pattern in _CONTEXT_OVERFLOW_PATTERNS:

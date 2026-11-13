@@ -384,3 +384,389 @@ class ConcurrentToolBatcher:
             sequential_results.append(res)
 
         return sequential_results
+
+
+# =============================================================================
+# Milestone 5 Target 2: Explicit DAG Concurrency Engine & Subtask Dispatcher
+# =============================================================================
+
+class CyclicDependencyError(ValueError):
+    """Raised when the planned subtasks contain cyclic dependencies."""
+
+    def __init__(self, cycle_path: Sequence[Any]):
+        self.cycle_path = [str(x) for x in cycle_path]
+        super().__init__(f"Cyclic dependency detected in task plan: {' -> '.join(self.cycle_path)}")
+
+
+class MissingDependencyError(KeyError):
+    """Raised when a subtask declares a dependency ID that does not exist in the plan."""
+
+    def __init__(self, task_id: str, missing_dep_id: str):
+        self.task_id = str(task_id)
+        self.missing_dep_id = str(missing_dep_id)
+        super().__init__(f"Task '{self.task_id}' depends on non-existent task '{self.missing_dep_id}'")
+
+
+@dataclass
+class TaskNode:
+    """Represents a scheduled subtask node within an execution DAG."""
+
+    id: str
+    task: str
+    dependencies: List[str] = field(default_factory=list)
+    target_files: List[str] = field(default_factory=list)
+    raw_dict: Dict[str, Any] = field(default_factory=dict)
+    status: str = "pending"  # pending, executing, completed, failed, skipped
+    error: Optional[str] = None
+    result: Optional[Dict[str, Any]] = None
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+
+
+@dataclass
+class DAGExecutionResult:
+    """Summary and details of an executed Baton DAG."""
+
+    run_id: str
+    success: bool
+    total_tasks: int
+    completed_count: int
+    failed_count: int
+    skipped_count: int
+    duration_ms: float
+    results: List[Dict[str, Any]]
+    subtasks: List[Dict[str, Any]]
+    waves: List[List[str]]
+
+
+def validate_dag(
+    tasks: Sequence[Dict[str, Any]],
+    strict_dependencies: bool = False,
+) -> Tuple[Dict[str, TaskNode], Dict[str, Set[str]], Dict[str, Set[str]]]:
+    """
+    Validates task graph structure, normalizes IDs to strings, canonicalizes
+    target paths, and checks for cycles via Kahn's algorithm.
+
+    Returns:
+        nodes: Dict[id, TaskNode]
+        adj: Dict[id, Set[dependent_ids]] (forward edges)
+        indegree: Dict[id, Set[prerequisite_ids]] (backward edges)
+    """
+    nodes: Dict[str, TaskNode] = {}
+
+    for raw in tasks:
+        t_id = str(raw.get("id") if raw.get("id") is not None else len(nodes) + 1)
+        raw_deps = raw.get("dependencies") or raw.get("depends_on") or []
+        deps = [str(d) for d in raw_deps if str(d) != t_id]
+
+        raw_targets = raw.get("target_files") or raw.get("paths") or raw.get("files") or []
+        canon_targets = [canonicalize_path(p) for p in raw_targets if p]
+
+        node = TaskNode(
+            id=t_id,
+            task=str(raw.get("task") or raw.get("objective") or ""),
+            dependencies=deps,
+            target_files=canon_targets,
+            raw_dict=raw,
+        )
+        nodes[t_id] = node
+
+    adj: Dict[str, Set[str]] = {nid: set() for nid in nodes}
+    indegree: Dict[str, Set[str]] = {nid: set() for nid in nodes}
+
+    for nid, node in nodes.items():
+        cleaned_deps = []
+        for dep in node.dependencies:
+            if dep not in nodes:
+                if strict_dependencies:
+                    raise MissingDependencyError(nid, dep)
+                else:
+                    logger.warning("[DAG] Task '%s' references missing dependency '%s'; ignoring.", nid, dep)
+                    continue
+            adj[dep].add(nid)
+            indegree[nid].add(dep)
+            cleaned_deps.append(dep)
+        node.dependencies = cleaned_deps
+
+    # Cycle Detection via Kahn's Algorithm
+    in_deg_count = {nid: len(indegree[nid]) for nid in nodes}
+    queue = [nid for nid, cnt in in_deg_count.items() if cnt == 0]
+    visited_count = 0
+
+    while queue:
+        curr = queue.pop(0)
+        visited_count += 1
+        for neighbor in adj[curr]:
+            in_deg_count[neighbor] -= 1
+            if in_deg_count[neighbor] == 0:
+                queue.append(neighbor)
+
+    if visited_count != len(nodes):
+        cycle_nodes = [nid for nid, cnt in in_deg_count.items() if cnt > 0]
+        raise CyclicDependencyError(cycle_nodes)
+
+    return nodes, adj, indegree
+
+
+def tasks_have_path_conflict(node_a: TaskNode, node_b: TaskNode) -> bool:
+    """Check if two task nodes touch overlapping or nested paths."""
+    if not node_a.target_files or not node_b.target_files:
+        return False
+    for p_a in node_a.target_files:
+        for p_b in node_b.target_files:
+            if paths_conflict(p_a, p_b):
+                return True
+    return False
+
+
+def build_execution_waves(
+    tasks: Sequence[Dict[str, Any]],
+    conflict_policy: str = "conservative",
+) -> List[List[Dict[str, Any]]]:
+    """
+    Decomposes a list of planned subtasks into ordered execution waves.
+
+    Guarantees:
+    1. Dependencies: For every task in wave W_j, all prerequisite tasks belong to waves W_i with i < j.
+    2. Conflict Freedom: No two tasks in the same wave touch overlapping/nested target paths.
+    """
+    if not tasks:
+        return []
+
+    nodes, adj, indegree = validate_dag(tasks)
+
+    # Phase 1: Topological Leveling (depth assignment)
+    levels: Dict[str, int] = {}
+
+    def get_level(nid: str) -> int:
+        if nid in levels:
+            return levels[nid]
+        deps = indegree[nid]
+        if not deps:
+            levels[nid] = 0
+            return 0
+        lvl = 1 + max(get_level(d) for d in deps)
+        levels[nid] = lvl
+        return lvl
+
+    for nid in nodes:
+        get_level(nid)
+
+    max_lvl = max(levels.values()) if levels else 0
+    topological_groups: List[List[TaskNode]] = [[] for _ in range(max_lvl + 1)]
+    for nid, node in nodes.items():
+        topological_groups[levels[nid]].append(node)
+
+    # Phase 2: Intra-Level Conflict Splitting (Greedy Disjoint Sub-Wave Coloring)
+    final_waves: List[List[Dict[str, Any]]] = []
+    for group in topological_groups:
+        sub_waves: List[List[TaskNode]] = []
+        for node in group:
+            placed = False
+            for wave in sub_waves:
+                conflict = any(tasks_have_path_conflict(node, existing) for existing in wave)
+                if not conflict:
+                    wave.append(node)
+                    placed = True
+                    break
+            if not placed:
+                sub_waves.append([node])
+
+        for sw in sub_waves:
+            final_waves.append([n.raw_dict for n in sw])
+
+    return final_waves
+
+
+async def execute_baton_dag(
+    tasks: Sequence[Dict[str, Any]],
+    executor_fn: Callable[[Dict[str, Any]], Any],
+    max_concurrency: int = 4,
+    journal: Optional[Any] = None,
+    run_id: Optional[str] = None,
+    token: Optional[CancellationToken] = None,
+    event_bus: Optional[Any] = None,
+) -> DAGExecutionResult:
+    """
+    Execute a DAG of subtasks concurrently across safe execution waves.
+    Provides wave-by-wave execution, bounded concurrency via asyncio.Semaphore,
+    and cascading skips for downstream dependents on task failure.
+    """
+    import inspect
+    import uuid
+
+    start_time = time.monotonic()
+    run_id = run_id or f"dag-{uuid.uuid4().hex[:8]}"
+    token = token or CancellationToken()
+
+    if not tasks:
+        return DAGExecutionResult(
+            run_id=run_id,
+            success=True,
+            total_tasks=0,
+            completed_count=0,
+            failed_count=0,
+            skipped_count=0,
+            duration_ms=0.0,
+            results=[],
+            subtasks=[],
+            waves=[],
+        )
+
+    nodes, adj, indegree = validate_dag(tasks)
+    waves = build_execution_waves(tasks)
+    semaphore = asyncio.Semaphore(max(1, max_concurrency))
+
+    failed_task_ids: Set[str] = set()
+    skipped_task_ids: Set[str] = set()
+    completed_task_ids: Set[str] = set()
+    task_outputs: Dict[str, Dict[str, Any]] = {}
+    wave_id_lists: List[List[str]] = []
+
+    def cascade_skip(failed_id: str, reason: str):
+        queue = list(adj.get(failed_id, []))
+        while queue:
+            curr = queue.pop(0)
+            if curr not in skipped_task_ids and curr not in completed_task_ids:
+                skipped_task_ids.add(curr)
+                node = nodes[curr]
+                node.status = "skipped"
+                node.error = reason
+                queue.extend(list(adj.get(curr, [])))
+
+    for wave_idx, wave in enumerate(waves):
+        if token.is_cancelled:
+            logger.warning("[DAG] Execution cancelled by token at wave %d", wave_idx)
+            break
+
+        wave_ids = [str(t.get("id")) for t in wave]
+        wave_id_lists.append(wave_ids)
+
+        if event_bus:
+            payload = {
+                "mission_id": run_id,
+                "wave_index": wave_idx + 1,
+                "total_waves": len(waves),
+                "task_ids": wave_ids,
+                "concurrency": len(wave_ids),
+            }
+            try:
+                from aja.orchestration.telemetry import publish_swarm_event
+                publish_swarm_event("SWARM_DAG_WAVE_DISPATCHED", payload, bus=event_bus)
+            except Exception:
+                try:
+                    event_bus.publish("SWARM_DAG_WAVE_DISPATCHED", payload)
+                except Exception:
+                    pass
+
+        runnable_tasks = []
+        for t in wave:
+            t_id = str(t.get("id"))
+            upstream_failures = [
+                dep
+                for dep in nodes[t_id].dependencies
+                if dep in failed_task_ids or dep in skipped_task_ids
+            ]
+            if upstream_failures:
+                skipped_task_ids.add(t_id)
+                nodes[t_id].status = "skipped"
+                nodes[t_id].error = f"Upstream dependency '{upstream_failures[0]}' failed or skipped"
+                cascade_skip(t_id, nodes[t_id].error)
+                task_outputs[t_id] = {
+                    "id": t.get("id"),
+                    "task": t.get("task"),
+                    "status": "skipped",
+                    "error": nodes[t_id].error,
+                }
+            else:
+                runnable_tasks.append(t)
+
+        if not runnable_tasks:
+            continue
+
+        async def run_single_task(task_dict: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+            t_id = str(task_dict.get("id"))
+            nodes[t_id].status = "executing"
+            nodes[t_id].started_at = time.monotonic()
+
+            async with semaphore:
+                try:
+                    res_coro = executor_fn(task_dict)
+                    if inspect.isawaitable(res_coro):
+                        res = await res_coro
+                    else:
+                        res = res_coro
+                    nodes[t_id].finished_at = time.monotonic()
+                    return t_id, res
+                except Exception as e:
+                    nodes[t_id].finished_at = time.monotonic()
+                    return t_id, {
+                        "id": task_dict.get("id"),
+                        "task": task_dict.get("task"),
+                        "status": "failed",
+                        "error": str(e),
+                    }
+
+        gather_results = await asyncio.gather(
+            *(run_single_task(t) for t in runnable_tasks),
+            return_exceptions=True,
+        )
+
+        for item in gather_results:
+            if isinstance(item, BaseException):
+                continue
+            t_id, res = item
+            task_outputs[t_id] = res
+            status = res.get("status")
+            if status == "completed":
+                completed_task_ids.add(t_id)
+                nodes[t_id].status = "completed"
+            else:
+                failed_task_ids.add(t_id)
+                nodes[t_id].status = "failed"
+                nodes[t_id].error = res.get("error") or "Subtask execution reported failure."
+                cascade_skip(t_id, f"Upstream dependency '{t_id}' failed.")
+
+    duration_ms = (time.monotonic() - start_time) * 1000.0
+    results_list = []
+    subtasks_list = []
+
+    for raw in tasks:
+        t_id = str(raw.get("id"))
+        out = task_outputs.get(t_id, {})
+        status = out.get("status", nodes[t_id].status)
+        results_list.append(
+            {
+                "id": raw.get("id"),
+                "status": status,
+                "baton_code": out.get("baton_code", ""),
+                "baton_path": out.get("baton_path", ""),
+            }
+        )
+        subtasks_list.append(
+            {
+                "id": raw.get("id"),
+                "task": raw.get("task"),
+                "status": status,
+                "worker_stdout": out.get("worker_stdout", ""),
+                "worker_stderr": out.get("worker_stderr", ""),
+                "verification": out.get("verification", {}),
+                "error": out.get("error", nodes[t_id].error or ""),
+            }
+        )
+
+    is_overall_success = len(failed_task_ids) == 0 and len(completed_task_ids) > 0
+
+    return DAGExecutionResult(
+        run_id=run_id,
+        success=is_overall_success,
+        total_tasks=len(tasks),
+        completed_count=len(completed_task_ids),
+        failed_count=len(failed_task_ids),
+        skipped_count=len(skipped_task_ids),
+        duration_ms=round(duration_ms, 2),
+        results=results_list,
+        subtasks=subtasks_list,
+        waves=wave_id_lists,
+    )
+
