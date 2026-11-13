@@ -166,7 +166,7 @@ def show_help(agent_mode: bool = False):
 
 [dim]Also available: mcp (MCP server tools), pickup <code> (internal baton resume).[/]
 
-[dim bold]Migrations (removed aliases):[/dim]
+[dim bold]Migrations (removed aliases):[/]
 [dim]  ws / daemon → aja serve · direct → aja chat[/dim]
 [dim]  live / ui / tui → aja (default REPL) · rebuild-projections → aja doctor[/dim]
     """

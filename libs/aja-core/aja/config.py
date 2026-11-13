@@ -5,12 +5,10 @@
 import json
 import logging
 import os
-import shutil
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-import filelock
 import platformdirs
 
 from aja.config_schema import AJAConfig
@@ -61,29 +59,11 @@ def _get_data_dir() -> Path:
     if env_dir:
         return Path(env_dir).resolve()
 
-    # Check for legacy local .aja folder for backward compatibility
-    legacy_dir = PROJECT_ROOT / ".aja"
-    new_dir = Path(platformdirs.user_data_dir("AJA", "Anixes"))
+    local_dir = PROJECT_ROOT / ".aja"
+    if local_dir.exists():
+        return local_dir.resolve()
 
-    if legacy_dir.exists() and legacy_dir.is_dir() and not new_dir.exists():
-        lock_path = new_dir.parent / ".aja_migration.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with filelock.FileLock(str(lock_path), timeout=10):
-                # Re-check inside the lock to handle parallel worker races
-                if legacy_dir.exists() and not new_dir.exists():
-                    logger.info(
-                        "Migrating legacy data directory from %s to %s",
-                        legacy_dir,
-                        new_dir,
-                    )
-                    new_dir.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(legacy_dir), str(new_dir))
-        except Exception as e:
-            logger.error("Failed to migrate legacy directory: %s", e)
-            return legacy_dir
-
-    return new_dir
+    return Path(platformdirs.user_data_dir("AJA", "Anixes"))
 
 
 DATA_DIR = _get_data_dir()

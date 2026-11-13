@@ -19,14 +19,19 @@ class WorkspaceContext:
     Encapsulates all runtime parameters for an active workspace.
     """
     id: str
-    name: str
-    path: Path
-    storage_dir: Path
+    name: str = ""
+    path: Path = Path(".")
+    storage_dir: Optional[Path] = None
     config_overrides: Dict[str, Any] = field(default_factory=dict)
     is_ephemeral: bool = False
+    mode: str = "direct"
 
     def __post_init__(self):
+        if not self.name:
+            self.name = f"workspace-{self.id}"
         self.path = Path(self.path).resolve()
+        if self.storage_dir is None:
+            self.storage_dir = self.path / ".aja"
         self.storage_dir = Path(self.storage_dir).resolve()
         self.storage_dir.mkdir(parents=True, exist_ok=True)
 

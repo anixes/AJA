@@ -155,3 +155,6 @@ test_subprocess.py
 .pytest-aja/
 tests/test_data_dir*
 e2e_out.txt
+
+unsloth_compiled_cache/
+.agents/

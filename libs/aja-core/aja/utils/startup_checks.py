@@ -27,9 +27,15 @@ logger = logging.getLogger(__name__)
 # Mirrors aja/llm.py key resolution: google falls back GEMINI_API_KEY.
 PROVIDER_KEY_ENVS: Dict[str, List[str]] = {
     "google": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openai": ["OPENAI_API_KEY"],
     "anthropic": ["ANTHROPIC_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
+    "groq": ["GROQ_API_KEY"],
+    "nvidia": ["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
+    "together": ["TOGETHER_API_KEY"],
+    "gate": ["GATE_API_KEY", "GATEWAY_KEY", "CONSTELLATION_API_KEY"],
+    "constellation": ["CONSTELLATION_API_KEY", "GATEWAY_KEY", "GATE_API_KEY"],
     "llama_cpp": [],  # local server; no key required
     "copilot": [],  # device-flow token file auth; no static env key
 }

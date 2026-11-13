@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 try:
     import psutil
 except ImportError:
@@ -9,7 +10,6 @@ from pathlib import Path
 from typing import List, Tuple
 
 from aja.config import PROJECT_ROOT, DATA_DIR, CONFIG
-from aja.memory.manager import get_memory_manager, list_tables_defensive
 
 logger = logging.getLogger("aja.diagnostics")
 
@@ -81,21 +81,46 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
         checks.append(("Execution Transport", False, f"Diagnostics failed: {e}"))
 
     # 3. LanceDB & Unified Memory Stack
-    try:
-        mgr = get_memory_manager()
-        tables = list_tables_defensive(mgr.db)
-        expected_tables = {"core_tasks", "core_tool_executions", "core_plans", "core_triggers"}
-        missing_tables = expected_tables - set(tables)
-        
-        # Verify schema of core_plans has float list of size 384
+    probe_res: dict = {}
+
+    def _probe_lancedb():
         try:
+            from aja.memory.manager import get_memory_manager, list_tables_defensive
+            mgr = get_memory_manager()
+            tables = list_tables_defensive(mgr.db)
+            probe_res["mgr"] = mgr
+            probe_res["tables"] = tables
+        except Exception as e:
+            probe_res["error"] = e
+
+    probe_thread = threading.Thread(target=_probe_lancedb, daemon=True)
+    probe_thread.start()
+    probe_thread.join(timeout=3.0)
+
+    if probe_thread.is_alive():
+        checks.append((
+            "Memory Manager",
+            False,
+            "LanceDB probe timed out after 3.0s (possible sandbox socket/lock deadlock)",
+        ))
+    elif "error" in probe_res:
+        checks.append(("Memory Manager", False, f"Failed to initialize LanceDB connection: {probe_res['error']}"))
+    else:
+        try:
+            mgr = probe_res["mgr"]
+            tables = probe_res["tables"]
+            expected_tables = {"core_tasks", "core_tool_executions", "core_plans", "core_triggers"}
+            missing_tables = expected_tables - set(tables)
+
+            # Verify schema of core_plans has float list of size 384
             plans_tbl = mgr.get_table("core_plans")
             schema = plans_tbl.schema
             vector_type = schema.field("vector").type
-            if hasattr(vector_type, "value_length") and vector_type.value_length == 384:
+            dim = getattr(vector_type, "list_size", getattr(vector_type, "value_length", None))
+            if dim == 384:
                 vector_status = "Standard 384D Vector schema verified"
             else:
-                vector_status = f"Warning: non-standard vector dimension in core_plans: {vector_type}"
+                vector_status = f"Warning: non-standard vector dimension in core_plans: {vector_type} (dim={dim})"
         except Exception as e:
             vector_status = f"Could not verify vector schema: {e}"
 
@@ -103,15 +128,30 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
             checks.append(("Memory Manager", True, f"LanceDB active. All tables verified. ({vector_status})"))
         else:
             checks.append(("Memory Manager", False, f"LanceDB active but missing expected tables: {missing_tables}"))
-    except Exception as e:
-        checks.append(("Memory Manager", False, f"Failed to initialize LanceDB connection: {e}"))
 
     # 4. LLM & Secrets Configuration
     secrets = []
-    if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
-        secrets.append("Gemini/Google API Key set")
+    provider_groups = [
+        ("Google/Gemini", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+        ("OpenAI", ("OPENAI_API_KEY",)),
+        ("Anthropic", ("ANTHROPIC_API_KEY",)),
+        ("Constellation/Gate", ("GATE_API_KEY", "CONSTELLATION_API_KEY", "GATEWAY_KEY")),
+        ("Groq", ("GROQ_API_KEY",)),
+        ("Together", ("TOGETHER_API_KEY",)),
+        ("NVIDIA", ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY")),
+        ("OpenRouter", ("OPENROUTER_API_KEY",)),
+    ]
+
+    active_providers = []
+    for label, env_candidates in provider_groups:
+        matched_key = next((k for k in env_candidates if os.getenv(k, "").strip()), None)
+        if matched_key:
+            active_providers.append(f"{label} ({matched_key})")
+
+    if active_providers:
+        secrets.append(f"Active LLM Provider Keys: {', '.join(active_providers)}")
     else:
-        secrets.append("Gemini API Key missing")
+        secrets.append("No cloud LLM API keys detected (checked Google/Gemini, OpenAI, Anthropic, Constellation/Gate, Groq, Together, NVIDIA, OpenRouter)")
 
     # Per-platform gateway authorization posture
     # (token configured + allowlist set = SECURE; token without allowlist =

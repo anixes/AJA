@@ -31,3 +31,30 @@ def test_backward_compatible_retrieve_function(monkeypatch):
 
     hits = retrieve("test query")
     assert len(hits) == 2
+
+
+def test_vector_search_passes_real_embedding_vector(monkeypatch):
+    monkeypatch.setenv("AJA_MOCK_EMBEDDINGS", "1")
+    captured_embeddings = []
+
+    class InspectableVectorBackend:
+        def search(self, embedding, k=5):
+            captured_embeddings.append(list(embedding))
+            return [SearchHit("doc1", 0.99, "Real vector content", {})]
+
+    vec = InspectableVectorBackend()
+    r = HybridRetriever(vector_backend=vec, bm25_backend=None)
+    hits = r.vector_search("find my documents", top_k=3)
+
+    assert len(hits) == 1
+    assert len(captured_embeddings) == 1
+    assert len(captured_embeddings[0]) == 384
+    assert any(val != 0.0 for val in captured_embeddings[0])
+
+
+def test_vector_search_empty_query_returns_empty():
+    vec = FakeVectorBackend([SearchHit("doc1", 0.99, "Content", {})])
+    r = HybridRetriever(vector_backend=vec, bm25_backend=None)
+    assert r.vector_search("") == []
+    assert r.vector_search("   ") == []
+

@@ -251,7 +251,8 @@ class CommandRegistry:
             from aja.cli.commands.doctor import cmd_doctor
 
             ci_mode = "--ci" in args
-            cmd_doctor(ci_mode=ci_mode, agent_mode=agent_mode)
+            fix_mode = "--fix" in args
+            cmd_doctor(ci_mode=ci_mode, agent_mode=agent_mode, fix_mode=fix_mode)
 
         elif cmd == "healthcheck":
             _cmd_healthcheck(args[1:])

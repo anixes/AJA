@@ -25,9 +25,12 @@ class HybridRetriever:
                 "Vault vector index not initialized. Run `aja doctor` or index your vault.",
                 component="Retriever"
             )
+        if not query or not query.strip():
+            return []
         try:
-            # When embedding vector generation is available, pass real query vector
-            hits = self._vector.search([], k=top_k)
+            from aja.embeddings.service import get_embedding_service
+            query_vector = get_embedding_service().embed(query)
+            hits = self._vector.search(query_vector, k=top_k)
             return [
                 {
                     "content": h.content,
@@ -123,8 +126,9 @@ def get_retriever() -> HybridRetriever:
 def retrieve(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
     return get_retriever().retrieve(query, top_k=top_k)
 
-def vector_search(query: str) -> List[Dict[str, Any]]:
-    return get_retriever().vector_search(query)
+def vector_search(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    return get_retriever().vector_search(query, top_k=top_k)
 
-def keyword_search(query: str) -> List[Dict[str, Any]]:
-    return get_retriever().keyword_search(query)
+def keyword_search(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+    return get_retriever().keyword_search(query, top_k=top_k)
+

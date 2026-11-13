@@ -112,22 +112,46 @@ def write_baton_ipc(path: Path, baton_data: Dict[str, Any]) -> None:
         raise RuntimeError(f"Failed to write worker baton IPC state: {path}") from e
 
 
-def read_baton_ipc(path: Path, use_native: bool = True) -> Dict[str, Any]:
+def read_baton_ipc(path: Path, use_native: bool = True, mmap: bool = False) -> Dict[str, Any]:
     """
     Read a worker baton through the runtime-owned native IPC boundary.
 
     Pass ``use_native=False`` to force the pure-pyarrow recovery path
     (used by agents/worker.py when the native reader fails or panics).
+    Pass ``mmap=False`` (default) to release OS file handles immediately (Windows lock-safe).
     """
     try:
-        if use_native and aja_native and hasattr(aja_native, "read_baton_ipc"):
-            return WorkerBatonPayload.from_json(aja_native.read_baton_ipc(str(path))).data
         import pyarrow as pa
-        with pa.memory_map(str(path), mode="r") as source:
+        from aja.runtime.baton_state import _is_v2_schema, ColumnarBatonState
+
+        def _read_table(source):
             reader = pa.ipc.open_file(source)
-            batch = reader.read_all().to_batches()[0]
+            return reader.read_all()
+
+        if mmap:
+            with pa.memory_map(str(path), mode="r") as source:
+                table = _read_table(source)
+        else:
+            with pa.OSFile(str(path), mode="rb") as source:
+                table = _read_table(source)
+
+        if _is_v2_schema(table.schema):
+            c_state = ColumnarBatonState(table)
+            data = dict(c_state.to_state())
+            data.update(c_state.metadata)
+            return data
+
+        if "payload" in table.schema.names:
+            batch = table.to_batches()[0]
             raw_json = batch.column(0)[0].as_py()
             return WorkerBatonPayload.from_json(raw_json).data
+
+        if use_native and aja_native and hasattr(aja_native, "read_baton_ipc"):
+            return WorkerBatonPayload.from_json(aja_native.read_baton_ipc(str(path))).data
+
+        batch = table.to_batches()[0]
+        raw_json = batch.column(0)[0].as_py()
+        return WorkerBatonPayload.from_json(raw_json).data
     except Exception as e:
         logger.exception("Failed to read worker baton IPC state from %s", path)
         raise RuntimeError(f"Failed to read worker baton IPC state: {path}") from e
@@ -237,7 +261,7 @@ class BatonManager(HandoverManager):
         return code
 
     @durable_activity("baton.pickup")
-    def pickup(self, code: str, mutate_global_trace: bool = True) -> Optional[Any]:
+    def pickup(self, code: str, mutate_global_trace: bool = True, mmap: bool = False) -> Optional[Any]:
         """
         Picks up a baton and 'thaws' the Arrow Table back into a state.
 
@@ -277,7 +301,7 @@ class BatonManager(HandoverManager):
                 if arrow_path.exists():
                     from aja.runtime.baton_state import BatonCorruptionError, read_baton
                     try:
-                        state_obj = read_baton(arrow_path)
+                        state_obj = read_baton(arrow_path, mmap=mmap)
                     except BatonCorruptionError:
                         raise
                     except Exception as mmap_err:
@@ -451,7 +475,93 @@ class BatonManager(HandoverManager):
             except Exception:
                 logger.exception("Failed to clean up baton %s", baton_path)
 
-    def clear_memory_cache(self):
-        """Clear the process-local baton cache owned by this runtime."""
+    def clear_memory_cache(self, code: Optional[str] = None):
+        """Clear the process-local baton cache owned by this runtime (or for a specific code)."""
         with _BATON_LOCK:
-            _IN_MEMORY_BATONS.clear()
+            if code:
+                _IN_MEMORY_BATONS.pop(code, None)
+            else:
+                _IN_MEMORY_BATONS.clear()
+
+    def capture_task(
+        self,
+        baton_path: Path,
+        task_data: Dict[str, Any],
+        run_id: Optional[str] = None,
+        trace_id: Optional[str] = None,
+    ) -> str:
+        """
+        Capture task execution state directly to Columnar v2 Arrow file at baton_path.
+        Maintains write-through disk guarantee and populates RAM cache.
+        """
+        from aja.runtime.baton_state import build_baton_buffer, write_baton_v2
+        from aja.runtime.replay_guards import derive_baton_code
+
+        task_id = str(task_data.get("id") or task_data.get("task_id") or "1")
+        task_run_id = str(task_data.get("run_id") or run_id or f"task-{task_id}")
+        stage = int(task_data.get("stage_idx", 0)) if str(task_data.get("stage_idx", "0")).isdigit() else 0
+        code = derive_baton_code(task_run_id, stage)
+
+        metadata = dict(task_data.get("metadata", {}))
+        for k, v in task_data.items():
+            if k not in ("objective", "run_id", "history", "metadata") and k not in metadata:
+                metadata[k] = v
+
+        from aja.observability.telemetry import get_trace_id
+        metadata["trace_id"] = trace_id or metadata.get("trace_id") or get_trace_id()
+        metadata["run_id"] = task_run_id
+
+        state = {
+            "objective": task_data.get("objective") or task_data.get("task") or "",
+            "run_id": task_run_id,
+            "history": list(task_data.get("history", [])),
+            "metadata": metadata,
+        }
+
+        # Write-through to disk
+        write_baton_v2(baton_path, state)
+        buffer = build_baton_buffer(state)
+
+        # Store in RAM cache
+        _cache_baton(code, buffer)
+
+        # Write JSON descriptor alongside .arrow file
+        desc_path = baton_path.with_suffix(".json")
+        baton_meta = {
+            "code": code,
+            "timestamp": time.time(),
+            "ttl": 3600,
+            "arrow_ref": str(baton_path.resolve()),
+        }
+        with desc_path.open("w", encoding="utf-8") as f:
+            json.dump(baton_meta, f)
+
+        return code
+
+    def update_task(
+        self,
+        baton_path: Path,
+        updates: Dict[str, Any],
+    ) -> Any:
+        """
+        Update an existing Columnar v2 task baton with mmap=False, write-through to disk,
+        and update RAM cache.
+        """
+        from aja.runtime.baton_state import read_baton, write_baton_v2, build_baton_buffer
+        state_obj = read_baton(baton_path, mmap=False)
+        updated_state = state_obj.with_updates(updates)
+        write_baton_v2(baton_path, updated_state.to_state())
+
+        buffer = build_baton_buffer(updated_state.to_state())
+        desc_path = baton_path.with_suffix(".json")
+        if desc_path.exists():
+            try:
+                with desc_path.open("r", encoding="utf-8") as f:
+                    meta = json.load(f)
+                code = meta.get("code")
+                if code:
+                    _cache_baton(code, buffer)
+            except Exception:
+                pass
+        return updated_state
+

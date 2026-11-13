@@ -98,3 +98,79 @@ Guidelines:
             "run_shell",
             "git_tools",
         ]
+
+
+class GeneralistSpecialist(BaseSpecialist):
+    """Specialist for multi-domain orchestration, general assistance, and end-to-end task coordination."""
+    name: str = "generalist_specialist"
+    description: str = "Generalist AI Assistant & Orchestration"
+
+    def get_system_instructions(self) -> str:
+        return """You are the AJA Generalist Specialist.
+Your primary role is to assist across general tasks, coordinate multi-domain queries, and provide helpful, precise responses.
+Guidelines:
+1. Understand the operator's objective and adapt seamlessly across domains.
+2. Formulate concise, well-reasoned explanations and execute actions when appropriate.
+3. Be proactive, accurate, and direct without unnecessary filler."""
+
+    def get_available_tools(self) -> List[str]:
+        return ["*"]
+
+
+SPECIALIST_CLASSES: Dict[str, type[BaseSpecialist]] = {
+    "generalist": GeneralistSpecialist,
+    "general": GeneralistSpecialist,
+    "default": GeneralistSpecialist,
+    "generalist_specialist": GeneralistSpecialist,
+    "coder": CodeEngineerSpecialist,
+    "code": CodeEngineerSpecialist,
+    "coding": CodeEngineerSpecialist,
+    "code_engineer": CodeEngineerSpecialist,
+    "code_engineer_specialist": CodeEngineerSpecialist,
+    "researcher": WebResearchSpecialist,
+    "research": WebResearchSpecialist,
+    "web_research": WebResearchSpecialist,
+    "web_research_specialist": WebResearchSpecialist,
+    "sysadmin": SysAdminSpecialist,
+    "sys": SysAdminSpecialist,
+    "admin": SysAdminSpecialist,
+    "sysadmin_specialist": SysAdminSpecialist,
+}
+
+CANONICAL_ROLES: Dict[str, type[BaseSpecialist]] = {
+    "generalist": GeneralistSpecialist,
+    "coder": CodeEngineerSpecialist,
+    "researcher": WebResearchSpecialist,
+    "sysadmin": SysAdminSpecialist,
+}
+
+
+def get_specialist(name_or_alias: str) -> BaseSpecialist:
+    """Resolve a specialist role name or alias to a fresh BaseSpecialist instance.
+    
+    Accepts aliases like 'coder', 'researcher', 'sysadmin', 'generalist',
+    or their full class-level identifiers ('code_engineer_specialist', etc.).
+    """
+    key = (name_or_alias or "").strip().lower()
+    # Strip common prefixes like 'agent.'
+    if key.startswith("agent."):
+        key = key[6:]
+    if key not in SPECIALIST_CLASSES:
+        valid = ", ".join(sorted(CANONICAL_ROLES.keys()))
+        raise ValueError(f"Unknown agent specialist '{name_or_alias}'. Valid roles: {valid}")
+    return SPECIALIST_CLASSES[key]()
+
+
+def list_specialists() -> List[Dict[str, Any]]:
+    """Return canonical specialist roles with their name, alias, and description."""
+    result = []
+    for alias, cls in CANONICAL_ROLES.items():
+        instance = cls()
+        result.append({
+            "role": alias,
+            "name": instance.name,
+            "description": instance.description,
+            "tools": instance.get_available_tools(),
+        })
+    return result
+

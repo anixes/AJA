@@ -91,29 +91,32 @@ def _reset_leaky_singletons():
         bus.reset()
     except Exception:
         pass
-    try:
-        from aja.memory.experience_store import experience_store
+    if "aja.memory.experience_store" in sys.modules:
+        try:
+            from aja.memory.experience_store import experience_store
 
-        experience_store.store.clear()
-    except Exception:
-        pass
+            experience_store.store.clear()
+        except Exception:
+            pass
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _reset_lancedb_singletons_session():
     yield
-    try:
-        from aja.memory import secretary as _secretary
+    if "aja.memory.secretary" in sys.modules:
+        try:
+            from aja.memory import secretary as _secretary
 
-        _secretary._instance = None
-    except Exception:
-        pass
-    try:
-        from aja.memory import manager as _memmgr
+            _secretary._instance = None
+        except Exception:
+            pass
+    if "aja.memory.manager" in sys.modules:
+        try:
+            from aja.memory import manager as _memmgr
 
-        _memmgr._instance = None
-    except Exception:
-        pass
+            _memmgr._instance = None
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

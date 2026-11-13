@@ -3,10 +3,13 @@ import uuid
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Optional
+from pathlib import Path
+import threading
+from typing import List, Dict, Any, Optional, Union
 import lancedb
 import pyarrow as pa
 from aja.config import PROJECT_ROOT, DATA_DIR
+from aja.memory.manager import get_lancedb_connection, list_tables_defensive
 
 logger = logging.getLogger("aja.memory.secretary")
 
@@ -16,16 +19,6 @@ CHAT_PRUNE_EVERY_N_WRITES = 25
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def list_tables_defensive(db) -> List[str]:
-    try:
-        tables = db.list_tables()
-        if hasattr(tables, "tables"):
-            return tables.tables
-        return tables
-    except Exception:
-        return []
 
 
 def sanitize_value(val: Any) -> str:
@@ -227,8 +220,17 @@ class AJAMemory:
     Utilizes LanceDB/Arrow for high-speed, zero-copy storage.
     """
 
-    def __init__(self, db_path: str = str(DATA_DIR / "lancedb")):
-        self.db = lancedb.connect(db_path)
+    def __init__(
+        self,
+        db_path: Optional[Union[str, Path]] = None,
+        db: Optional[Any] = None,
+    ):
+        if db is not None:
+            self.db = db
+            self.db_path = Path(db_path).resolve() if db_path else (Path(DATA_DIR) / "lancedb").resolve()
+        else:
+            self.db_path = Path(db_path).resolve() if db_path else (Path(DATA_DIR) / "lancedb").resolve()
+            self.db = get_lancedb_connection(self.db_path)
         self._chat_write_counter = 0
         self._init_tables()
 
@@ -1408,12 +1410,41 @@ def parse_task_intent(
 
 # ── Singleton ────────────────────────────────────────────────────────────────
 
+_AJAMEMORY_CACHE: Dict[str, AJAMemory] = {}
+_AJAMEMORY_LOCK = threading.RLock()
 _instance: Optional[AJAMemory] = None
 
 
-def get_aja_memory() -> AJAMemory:
+def get_aja_memory(db_path: Optional[Union[str, Path]] = None) -> AJAMemory:
     global _instance
-    if _instance is None:
-        db_path = f"{DATA_DIR}/lancedb"
-        _instance = AJAMemory(db_path)
-    return _instance
+    if db_path is None and _instance is not None:
+        return _instance
+
+    if db_path is None:
+        target = (Path(DATA_DIR) / "lancedb").resolve()
+    else:
+        target = Path(db_path).resolve()
+
+    key = os.path.normcase(str(target))
+
+    mgr = _AJAMEMORY_CACHE.get(key)
+    if mgr is not None:
+        return mgr
+
+    with _AJAMEMORY_LOCK:
+        if db_path is None and _instance is not None:
+            return _instance
+        if key not in _AJAMEMORY_CACHE:
+            _AJAMEMORY_CACHE[key] = AJAMemory(target)
+            if db_path is None:
+                _instance = _AJAMEMORY_CACHE[key]
+        return _AJAMEMORY_CACHE[key]
+
+
+def reset_aja_memory() -> None:
+    """Resets AJAMemory cache for test fixtures."""
+    global _instance
+    with _AJAMEMORY_LOCK:
+        _AJAMEMORY_CACHE.clear()
+        _instance = None
+

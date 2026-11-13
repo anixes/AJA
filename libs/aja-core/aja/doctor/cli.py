@@ -25,7 +25,12 @@ def doctor_command(console: Console = None) -> None:
     table.add_column("Status", justify="center", width=12)
 
     for key, info in report.items():
-        status_str = "[bold green]✔ OK[/]" if info["status"] else "[bold yellow]! UNCONFIGURED[/]"
+        if info.get("access_denied"):
+            status_str = "[bold red]! ACCESS DENIED[/]"
+        elif info.get("status"):
+            status_str = "[bold green]✔ OK[/]"
+        else:
+            status_str = "[bold yellow]! UNCONFIGURED[/]"
         target = info.get("path") or info.get("model") or "N/A"
         table.add_row(key, target, status_str)
 

@@ -26,6 +26,8 @@ class GateEntry:
     score: float
     baseline_score: Optional[float]
     status: str  # "pass" | "regression" | "new" | "error"
+    metrics: Dict[str, Any] = field(default_factory=dict)
+    failures: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -35,6 +37,8 @@ class GateEntry:
                 None if self.baseline_score is None else round(self.baseline_score, 4)
             ),
             "status": self.status,
+            "metrics": self.metrics,
+            "failures": self.failures,
         }
 
 
@@ -132,24 +136,27 @@ def run_regression_gate(
     """
     Scores the N most recent missions against a stored baseline.
 
-    Baseline JSON shape: {mission_key: score}. Any mission scoring below its
-    baseline by more than REGRESSION_TOLERANCE fails the gate. The baseline is
-    rewritten with the fresh scores afterwards.
+    Supports both:
+    1. Structured golden baseline schema: {"missions": {<mid>: {"metrics": {...}, "expected_score": 1.0}}}
+    2. Legacy flat dictionary shape: {<mid>: score}.
     """
     from aja.config import DATA_DIR
+    from aja.evals.scoring import _duration_ms
 
     baseline_path = Path(baseline_path)
     mdir = Path(missions_dir) if missions_dir else DATA_DIR / "missions"
 
-    baseline: Dict[str, float] = {}
+    baseline_data: Dict[str, Any] = {}
+    is_structured = False
     if baseline_path.exists():
         try:
-            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
+            if isinstance(baseline_data, dict) and "missions" in baseline_data:
+                is_structured = True
         except (OSError, json.JSONDecodeError) as e:
             logger.warning("Could not read baseline %s (%s); starting fresh", baseline_path, e)
-            baseline = {}
+            baseline_data = {}
 
-    # Most recent non-shard mission journals by mtime.
     shard_marker = "_shard_"
     journals = [
         p
@@ -158,37 +165,103 @@ def run_regression_gate(
     ]
     journals.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
-    case = get_case(case_name)
     entries: List[GateEntry] = []
     new_baseline: Dict[str, float] = {}
 
     for path in journals[: max(1, top_n)]:
         mission_id = path.stem.replace("mission_", "", 1)
+        mission_conf = (
+            baseline_data.get("missions", {}).get(mission_id, {})
+            if is_structured
+            else {}
+        )
+        target_case_name = mission_conf.get("case_name", case_name)
+        case = get_case(target_case_name)
+
         try:
             events = _load_journal_events(mission_id, journals_dir=mdir)
             result = score_events(case, events)
         except Exception as e:
-            entries.append(GateEntry(mission_id, 0.0, baseline.get(mission_id), "error"))
+            base_val = mission_conf.get("expected_score") if is_structured else baseline_data.get(mission_id)
+            entries.append(GateEntry(mission_id, 0.0, base_val, "error", failures=[str(e)]))
             logger.warning("Failed scoring mission %s: %s", mission_id, e)
             continue
 
         new_baseline[mission_id] = result.score
-        base = baseline.get(mission_id)
-        if base is None:
+
+        # Structured metrics verification
+        metrics_observed: Dict[str, Any] = {}
+        metric_failures: List[str] = []
+        if is_structured and mission_conf:
+            req_metrics = mission_conf.get("metrics", {})
+            # Latency ceiling
+            dur_ms = _duration_ms(events)
+            metrics_observed["duration_ms"] = dur_ms
+            if "latency_ceiling_ms" in req_metrics and dur_ms is not None:
+                if dur_ms > req_metrics["latency_ceiling_ms"]:
+                    metric_failures.append(
+                        f"Latency {dur_ms:.1f}ms exceeds ceiling {req_metrics['latency_ceiling_ms']}ms"
+                    )
+
+            # Tool invocation count
+            tools_called = sum(
+                1 for e in events if e.get("event_type") in ("TOOL_COMPLETED", "TOOL_CALLED")
+            )
+            completed_tools = sum(1 for e in events if e.get("event_type") == "TOOL_COMPLETED")
+            metrics_observed["tools_called"] = completed_tools or tools_called
+            if "tool_invocation_count" in req_metrics:
+                if metrics_observed["tools_called"] < req_metrics["tool_invocation_count"]:
+                    metric_failures.append(
+                        f"Tools called ({metrics_observed['tools_called']}) < threshold ({req_metrics['tool_invocation_count']})"
+                    )
+
+            # Required event types
+            if "required_event_types" in mission_conf:
+                observed_types = {e.get("event_type") for e in events}
+                missing_types = [
+                    t for t in mission_conf["required_event_types"] if t not in observed_types
+                ]
+                if missing_types:
+                    metric_failures.append(f"Missing required event type(s): {missing_types}")
+
+        # Determine pass/regression status
+        base_score = (
+            mission_conf.get("expected_score")
+            if is_structured
+            else baseline_data.get(mission_id)
+        )
+        tolerance = (
+            baseline_data.get("tolerance", REGRESSION_TOLERANCE)
+            if is_structured
+            else REGRESSION_TOLERANCE
+        )
+
+        if base_score is None:
             status = "new"
-        elif result.score < float(base) - REGRESSION_TOLERANCE:
+        elif result.score < float(base_score) - tolerance or metric_failures:
             status = "regression"
         else:
             status = "pass"
-        entries.append(GateEntry(mission_id, result.score, base, status))
+
+        entries.append(
+            GateEntry(
+                mission_id=mission_id,
+                score=result.score,
+                baseline_score=base_score,
+                status=status,
+                metrics=metrics_observed,
+                failures=list(result.failures) + metric_failures,
+            )
+        )
 
     passed = all(e.status != "regression" for e in entries)
 
-    # Persist updated baseline (atomic-ish write).
-    try:
-        baseline_path.parent.mkdir(parents=True, exist_ok=True)
-        baseline_path.write_text(json.dumps(new_baseline, indent=2), encoding="utf-8")
-    except OSError as e:
-        logger.warning("Could not write baseline %s: %s", baseline_path, e)
+    # Persist updated baseline (only rewrite if legacy flat format)
+    if not is_structured:
+        try:
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_text(json.dumps(new_baseline, indent=2), encoding="utf-8")
+        except OSError as e:
+            logger.warning("Could not write baseline %s: %s", baseline_path, e)
 
     return GateReport(passed=passed, entries=entries, baseline_path=str(baseline_path))

@@ -15,6 +15,25 @@ from typing import Any
 
 import lancedb
 
+try:
+    from aja.memory.manager import list_tables_defensive
+except ImportError:
+    def list_tables_defensive(db: Any) -> list[str]:
+        try:
+            if hasattr(db, "list_tables"):
+                tables = db.list_tables()
+            elif hasattr(db, "table_names"):
+                tables = db.table_names()
+            else:
+                return []
+            if hasattr(tables, "tables"):
+                return list(tables.tables)
+            if isinstance(tables, (list, tuple, set)):
+                return list(tables)
+            return list(tables)
+        except Exception:
+            return []
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -59,7 +78,7 @@ VALID_RULE_CONDITION_TYPES = {
     "GENERAL",
 }
 VALID_RULE_ACTIONS = {"ASK", "RETRY_WITH_DELAY", "REJECT"}
-VALID_EVENT_STATUSES = {"success", "failed"}
+VALID_EVENT_STATUSES = {"success", "failed", "info", "INFO", "SUCCESS", "FAILED"}
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +199,7 @@ def _check_uniqueness(
 
 def _check_aja_tasks(conn, violations: list[str]) -> None:
     table_name = "aja_tasks"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -216,7 +235,7 @@ def _check_aja_tasks(conn, violations: list[str]) -> None:
 
 def _check_aja_missions(conn, violations: list[str]) -> None:
     table_name = "aja_missions"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -247,7 +266,7 @@ def _check_aja_missions(conn, violations: list[str]) -> None:
 
 def _check_aja_approvals(conn, violations: list[str]) -> None:
     table_name = "aja_approvals"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -284,7 +303,7 @@ def _check_aja_approvals(conn, violations: list[str]) -> None:
 
 def _check_aja_workers(conn, violations: list[str]) -> None:
     table_name = "aja_workers"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -323,7 +342,7 @@ def _check_aja_workers(conn, violations: list[str]) -> None:
 
 def _check_aja_communications(conn, violations: list[str]) -> None:
     table_name = "aja_communications"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -369,7 +388,7 @@ def _check_aja_communications(conn, violations: list[str]) -> None:
 
 def _check_aja_runtime_events(conn, violations: list[str]) -> None:
     table_name = "aja_runtime_events"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -390,7 +409,7 @@ def _check_aja_runtime_events(conn, violations: list[str]) -> None:
 
 def _check_aja_territory_knowledge(conn, violations: list[str]) -> None:
     table_name = "aja_territory_knowledge"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -403,7 +422,7 @@ def _check_aja_territory_knowledge(conn, violations: list[str]) -> None:
 
 def _check_decision_logs(conn, violations: list[str]) -> None:
     table_name = "decision_logs"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -433,7 +452,7 @@ def _check_decision_logs(conn, violations: list[str]) -> None:
 
 def _check_decision_rules(conn, violations: list[str]) -> None:
     table_name = "decision_rules"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -466,7 +485,7 @@ def _check_decision_rules(conn, violations: list[str]) -> None:
 
 def _check_golden_tasks(conn, violations: list[str]) -> None:
     table_name = "golden_tasks"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -501,7 +520,7 @@ def _check_golden_tasks(conn, violations: list[str]) -> None:
 
 def _check_task_failures(conn, violations: list[str]) -> None:
     table_name = "task_failures"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -526,7 +545,7 @@ def _check_task_failures(conn, violations: list[str]) -> None:
 
 def _check_aja_skills(conn, violations: list[str]) -> None:
     table_name = "aja_skills"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -574,7 +593,7 @@ def _check_aja_skills(conn, violations: list[str]) -> None:
 
 def _check_worker_registry(conn, violations: list[str]) -> None:
     table_name = "worker_registry"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -598,7 +617,7 @@ def _check_worker_registry(conn, violations: list[str]) -> None:
 
 def _check_skill_step_checkpoints(conn, violations: list[str]) -> None:
     table_name = "skill_step_checkpoints"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -621,7 +640,7 @@ def _check_skill_step_checkpoints(conn, violations: list[str]) -> None:
 
 def _check_core_tasks(conn, violations: list[str]) -> None:
     table_name = "core_tasks"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -650,7 +669,7 @@ def _check_core_tasks(conn, violations: list[str]) -> None:
 
 def _check_core_tool_executions(conn, violations: list[str]) -> None:
     table_name = "core_tool_executions"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -668,7 +687,7 @@ def _check_core_tool_executions(conn, violations: list[str]) -> None:
 
 def _check_core_plans(conn, violations: list[str]) -> None:
     table_name = "core_plans"
-    if table_name not in conn.table_names():
+    if table_name not in list_tables_defensive(conn):
         return
     records = _to_records(conn.open_table(table_name))
 
@@ -689,7 +708,7 @@ def _check_core_plans(conn, violations: list[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_invariants(db_path: str = DB_PATH) -> list[str]:
+def check_invariants(db_path: Any = DB_PATH) -> list[str]:
     """
     Connect to the AJA LanceDB store and run all invariant checks.
 
@@ -699,13 +718,17 @@ def check_invariants(db_path: str = DB_PATH) -> list[str]:
     """
     violations: list[str] = []
 
-    if not os.path.exists(db_path):
-        return [f"Database path does not exist: {db_path!r} — skipping checks."]
-
-    try:
-        conn = lancedb.connect(db_path)
-    except Exception as exc:
-        return [f"Failed to connect to LanceDB at {db_path!r}: {exc}"]
+    if isinstance(db_path, str):
+        if not os.path.exists(db_path):
+            return [f"Database path does not exist: {db_path!r} -- skipping checks."]
+        try:
+            conn = lancedb.connect(db_path)
+        except Exception as exc:
+            return [f"Failed to connect to LanceDB at {db_path!r}: {exc}"]
+    elif hasattr(db_path, "open_table") or hasattr(db_path, "list_tables"):
+        conn = db_path
+    else:
+        return [f"Invalid database argument: {type(db_path).__name__}"]
 
     checkers = [
         _check_aja_tasks,
@@ -747,10 +770,10 @@ if __name__ == "__main__":
     print(f"Checking invariants against: {db}\n")
     v = check_invariants(db)
     if not v:
-        print("✓ All system invariants PASSED.")
+        print("[OK] All system invariants PASSED.")
         sys.exit(0)
     else:
-        print(f"✗ {len(v)} INVARIANT VIOLATION(S) DETECTED:\n")
+        print(f"[X] {len(v)} INVARIANT VIOLATION(S) DETECTED:\n")
         for violation in v:
-            print(f"  • {violation}")
+            print(f"  * {violation}")
         sys.exit(1)

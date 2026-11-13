@@ -82,6 +82,9 @@ def build_baton_table(state: Dict[str, Any]) -> pa.Table:
     """
     history = list(state.get("history", []))
     metadata = dict(state.get("metadata", {}))
+    for k, v in state.items():
+        if k not in ("objective", "run_id", "history", "metadata"):
+            metadata[k] = v
     roles: List[str] = []
     contents: List[str] = []
     tss: List[float] = []
@@ -350,6 +353,8 @@ class ColumnarBatonState:
             return self.metadata
         if key == "history":
             return self._history_exact()
+        if key in self.metadata:
+            return self.metadata[key]
         raise KeyError(key)
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -359,10 +364,37 @@ class ColumnarBatonState:
             return default
 
     def __contains__(self, key: object) -> bool:
-        return key in self._KEYS
+        return key in self._KEYS or (isinstance(key, str) and key in self.metadata)
 
     def keys(self):
-        return self._KEYS
+        return list(dict.fromkeys(list(self._KEYS) + list(self.metadata.keys())))
+
+    def items(self):
+        for k in self.keys():
+            yield (k, self.get(k))
+
+    def values(self):
+        for k in self.keys():
+            yield self.get(k)
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def with_updates(self, updates: Dict[str, Any]) -> ColumnarBatonState:
+        """Produce an updated ColumnarBatonState preserving PyArrow schema."""
+        state = self.to_state()
+        metadata = dict(state.get("metadata", {}))
+        for k, v in updates.items():
+            if k in ("objective", "run_id", "history"):
+                state[k] = v
+            elif k == "metadata":
+                if isinstance(v, dict):
+                    metadata.update(v)
+            else:
+                metadata[k] = v
+        state["metadata"] = metadata
+        table = build_baton_table(state)
+        return ColumnarBatonState(table)
 
     def __repr__(self) -> str:
         return (
@@ -431,3 +463,18 @@ class LegacyJSONState(dict):
 
     def to_state(self) -> Dict[str, Any]:
         return dict(self)
+
+    def with_updates(self, updates: Dict[str, Any]) -> "LegacyJSONState":
+        new_state = dict(self)
+        metadata = dict(new_state.get("metadata", {}))
+        for k, v in updates.items():
+            if k in ("objective", "run_id", "history"):
+                new_state[k] = v
+            elif k == "metadata":
+                if isinstance(v, dict):
+                    metadata.update(v)
+            else:
+                metadata[k] = v
+        new_state["metadata"] = metadata
+        return LegacyJSONState(new_state)
+

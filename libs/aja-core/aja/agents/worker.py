@@ -29,8 +29,13 @@ def append_baton_history(baton, stage, message):
 
 def save_baton(path: Path, baton):
     if str(path).endswith(".arrow"):
+        from aja.runtime.baton_state import write_baton_v2
         from aja.runtime.handover import write_baton_ipc
-        write_baton_ipc(path, baton)
+        try:
+            state = baton.to_state() if hasattr(baton, "to_state") else dict(baton)
+            write_baton_v2(path, state)
+        except Exception:
+            write_baton_ipc(path, baton)
     else:
         path.write_text(json.dumps(baton, indent=2), encoding="utf-8")
 
@@ -46,16 +51,20 @@ async def work(baton_path: str):
         return
 
     if str(path).endswith(".arrow"):
+        from aja.runtime.baton_state import read_baton
+        from aja.runtime.handover import read_baton_ipc
         try:
-            baton = json.loads(aja_native.read_baton_ipc(str(path)))
-        except BaseException as exc:
-            # pyo3 panics surface as PanicException (a BaseException, not
-            # Exception) — re-raise only genuine interrupts, then recover via
-            # the pure-pyarrow reader (native disabled to avoid re-panicking).
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            from aja.runtime.handover import read_baton_ipc
-            baton = read_baton_ipc(path, use_native=False)
+            raw_state = read_baton(path, mmap=False)
+            if hasattr(raw_state, "to_state"):
+                baton = dict(raw_state.to_state())
+                baton.update(raw_state.metadata)
+            else:
+                baton = dict(raw_state)
+        except Exception:
+            try:
+                baton = read_baton_ipc(path, use_native=False, mmap=False)
+            except Exception:
+                baton = json.loads(aja_native.read_baton_ipc(str(path)))
     else:
         baton = json.loads(path.read_text(encoding="utf-8"))
     print(f"Worker {baton['id']} started. Task: {baton['task']}")

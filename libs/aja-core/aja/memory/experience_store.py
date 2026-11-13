@@ -1,8 +1,45 @@
-import time
+"""
+libs/aja-core/aja/memory/experience_store.py
+============================================
+CoALA Episodic Experience Store backed by persistent LanceDB tables (core_experiences).
+Preserves goal trajectories, action sequences, outcomes, rewards, and reflections
+with temporal decay scoring and embedding model verification.
+"""
+
+from __future__ import annotations
+
 import json
-from typing import Dict, List, Any, Optional
+import logging
+import math
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+import pyarrow as pa
+from aja.memory.manager import get_lancedb_connection, list_tables_defensive
+
+logger = logging.getLogger(__name__)
+
+try:
+    from aja.embeddings.service import EmbeddingService, get_embedding_service
+except ImportError:
+    EmbeddingService = None
+    get_embedding_service = None
+
+try:
+    from aja.embeddings.similarity import cosine_similarity
+except ImportError:
+    def cosine_similarity(v1, v2):
+        dot = sum(a * b for a, b in zip(v1, v2))
+        norm1 = math.sqrt(sum(a * a for a in v1))
+        norm2 = math.sqrt(sum(b * b for b in v2))
+        return dot / (norm1 * norm2) if norm1 > 0 and norm2 > 0 else 0.0
+
 
 class Experience:
+    """Represents a discrete task execution experience."""
     def __init__(self, goal: str, plan: Any, result: Any, metrics: Any, timestamp: float):
         self.goal = goal
         self.plan = plan
@@ -10,77 +47,374 @@ class Experience:
         self.metrics = metrics
         self.timestamp = timestamp
 
-class ExperienceStore:
-    def __init__(self):
-        self.store = []
-        self.learning_enabled = True
-        try:
-            from aja.embeddings.service import EmbeddingService
-            self.embedding_service = EmbeddingService()
-        except ImportError:
-            self.embedding_service = None
 
-    def save(self, goal: str, plan: Any, result: Any, metrics: Any):
+class ExperienceStore:
+    """
+    Persistent CoALA Experience Store.
+    Maintains an active in-memory cache for fast lookups and unit test safety,
+    while write-through persisting all records to LanceDB table 'core_experiences'.
+    """
+
+    def __init__(
+        self,
+        db_path: Optional[Union[str, Path]] = None,
+        db: Optional[Any] = None,
+    ):
+        self.store: List[Dict[str, Any]] = []
+        self.learning_enabled: bool = True
+
+        if db is not None:
+            self.db = db
+        else:
+            self.db = get_lancedb_connection(db_path)
+
+        self.table_name = "core_experiences"
+        self._embedding_service_instance = None
+        try:
+            if get_embedding_service is not None:
+                self._embedding_service_instance = get_embedding_service()
+            elif EmbeddingService is not None:
+                self._embedding_service_instance = EmbeddingService()
+        except Exception:
+            self._embedding_service_instance = None
+
+        self._init_table()
+
+    @property
+    def embedding_service(self):
+        if self._embedding_service_instance is None:
+            try:
+                if get_embedding_service is not None:
+                    self._embedding_service_instance = get_embedding_service()
+                elif EmbeddingService is not None:
+                    self._embedding_service_instance = EmbeddingService()
+            except Exception:
+                pass
+        return self._embedding_service_instance
+
+    @embedding_service.setter
+    def embedding_service(self, value):
+        self._embedding_service_instance = value
+
+    def _get_dimension(self) -> int:
+        if self.embedding_service and hasattr(self.embedding_service, "get_dimension"):
+            try:
+                return int(self.embedding_service.get_dimension())
+            except Exception:
+                pass
+        return 384
+
+    def _init_table(self):
+        existing = list_tables_defensive(self.db)
+        if self.table_name not in existing:
+            dim = self._get_dimension()
+            schema = pa.schema(
+                [
+                    ("experience_id", pa.string()),
+                    ("goal", pa.string()),
+                    ("action_sequence", pa.string()),
+                    ("outcome", pa.string()),
+                    ("success", pa.bool_()),
+                    ("reward", pa.float64()),
+                    ("reflection", pa.string()),
+                    ("timestamp", pa.float64()),
+                    ("created_at", pa.string()),
+                    ("embedding_model", pa.string()),
+                    ("metadata_json", pa.string()),
+                    ("vector", pa.list_(pa.float32(), dim)),
+                ]
+            )
+            self.db.create_table(self.table_name, schema=schema)
+
+    def save(
+        self,
+        goal: str,
+        plan: Any,
+        result: Any,
+        metrics: Any,
+        reward: Optional[float] = None,
+        reflection: Optional[str] = None,
+    ) -> str:
         if not self.learning_enabled:
-            return
-            
-        exp = Experience(goal, plan, result, metrics, time.time())
+            return ""
+
+        exp_timestamp = time.time()
         success = getattr(result, "success", False) if not isinstance(result, dict) else result.get("success", False)
         error = getattr(result, "error", "") if not isinstance(result, dict) else result.get("error", "")
         latency = getattr(metrics, "latency", 0.0) if not isinstance(metrics, dict) else metrics.get("latency", 0.0)
-        
+
+        if hasattr(plan, "to_dict"):
+            try:
+                plan_str = json.dumps(plan.to_dict())
+            except Exception:
+                plan_str = str(plan.to_dict())
+        elif isinstance(plan, (dict, list)):
+            plan_str = json.dumps(plan)
+        else:
+            plan_str = str(plan)
+
+        goal_emb = None
+        active_model = "mock-bag-of-words"
+        if self.embedding_service:
+            try:
+                goal_emb = self.embedding_service.embed(goal)
+                active_model = self.embedding_service.get_model_name()
+            except Exception:
+                goal_emb = None
+
+        dim = self._get_dimension()
+        vector = goal_emb if (goal_emb and len(goal_emb) == dim) else [0.0] * dim
+
+        if reward is None:
+            reward = 1.0 if success else 0.0
+            if latency > 10.0:
+                reward = max(0.0, reward - 0.2)
+
+        eff_reflection = reflection or error or ("Task completed successfully" if success else "Task failed")
+        outcome = "SUCCESS" if success else "FAILED"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        exp_id = f"exp_{uuid.uuid4().hex[:12]}"
+
         record = {
+            "experience_id": exp_id,
             "goal": goal,
-            "goal_embedding": self.embedding_service.embed(goal) if self.embedding_service else None,
-            "embedding_model": self.embedding_service.get_model_name() if self.embedding_service else "mock-bag-of-words",
-            "plan_structure": plan.to_dict() if hasattr(plan, 'to_dict') else str(plan),
-            "success": success,
-            "latency": latency,
+            "objective": goal,
+            "goal_embedding": goal_emb,
+            "embedding_model": active_model,
+            "plan_structure": plan_str,
+            "action_sequence": plan_str,
+            "outcome": outcome,
+            "success": bool(success),
+            "reward": float(reward),
+            "reflection": eff_reflection,
+            "latency": float(latency),
             "fail_reason": error,
-            "timestamp": exp.timestamp
+            "timestamp": exp_timestamp,
+            "created_at": now_iso,
         }
         self.store.append(record)
-        
-        # Stability Guard
+
+        try:
+            self._init_table()
+            table = self.db.open_table(self.table_name)
+            meta_json = json.dumps(
+                {
+                    "latency": latency,
+                    "fail_reason": error,
+                    "plan_type": type(plan).__name__,
+                    "metrics": metrics if isinstance(metrics, dict) else {},
+                }
+            )
+            arrow_row = [
+                {
+                    "experience_id": exp_id,
+                    "goal": goal,
+                    "action_sequence": plan_str,
+                    "outcome": outcome,
+                    "success": bool(success),
+                    "reward": float(reward),
+                    "reflection": eff_reflection,
+                    "timestamp": float(exp_timestamp),
+                    "created_at": now_iso,
+                    "embedding_model": active_model,
+                    "metadata_json": meta_json,
+                    "vector": vector,
+                }
+            ]
+            table.add(arrow_row)
+        except Exception as exc:
+            logger.debug("[ExperienceStore] Failed persisting to LanceDB: %s", exc)
+
         self._check_stability()
- 
+        return exp_id
+
     def _check_stability(self):
-        # If learning degrades performance:
         if len(self.store) < 10:
             return
         recent = self.store[-10:]
-        success_rate = sum(1 for r in recent if r["success"]) / len(recent)
-        if success_rate < 0.4:  # success_rate_drop
+        success_rate = sum(1 for r in recent if r.get("success", False)) / len(recent)
+        if success_rate < 0.4:
             print("[ExperienceStore] [STABILITY GUARD] Success rate dropped significantly. Disabling learning.")
             self.learning_enabled = False
- 
+
     def retrieve_similar(self, goal: str, top_k: int = 3) -> List[Dict]:
-        if not self.learning_enabled or not self.embedding_service or not self.store:
+        if not self.learning_enabled:
             return []
-        
-        import math
+        if self.store:
+            return self._retrieve_similar_from_memory(goal, top_k)
+        return self.retrieve_similar_experiences(goal, limit=top_k)
+
+    def _retrieve_similar_from_memory(self, goal: str, top_k: int = 3) -> List[Dict]:
+        if not self.embedding_service or not self.store:
+            return []
+
         goal_emb = self.embedding_service.embed(goal)
-        from aja.embeddings.similarity import cosine_similarity
-        
         curr_model = self.embedding_service.get_model_name()
         scored = []
         for record in self.store:
-            if record["goal_embedding"]:
+            if record.get("goal_embedding"):
                 rec_model = record.get("embedding_model", "mock-bag-of-words")
                 if rec_model != curr_model:
-                    print(f"[ExperienceStore] WARNING: Mismatched embedding model '{rec_model}' vs current '{curr_model}'. Skipping record.")
+                    print(
+                        f"[ExperienceStore] WARNING: Mismatched embedding model '{rec_model}' vs current '{curr_model}'. Skipping record."
+                    )
                     continue
-                
+
                 sim = cosine_similarity(goal_emb, record["goal_embedding"])
-                
-                # Apply temporal decay (lambda = 0.01 per hour)
                 elapsed_hours = (time.time() - record.get("timestamp", time.time())) / 3600.0
                 decay_factor = math.exp(-0.01 * elapsed_hours)
                 decayed_sim = sim * decay_factor
-                
                 scored.append((decayed_sim, record))
-        
+
         scored.sort(key=lambda x: x[0], reverse=True)
         return [r for s, r in scored[:top_k]]
+
+    def retrieve_similar_experiences(
+        self,
+        goal: str,
+        limit: int = 3,
+        filter_str: Optional[str] = None,
+        min_reward: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.learning_enabled:
+            return []
+
+        existing = list_tables_defensive(self.db)
+        if self.table_name not in existing:
+            return []
+
+        try:
+            table = self.db.open_table(self.table_name)
+            count = table.count_rows() if hasattr(table, "count_rows") else len(table)
+            if count == 0:
+                return []
+        except Exception:
+            return []
+
+        goal_emb = None
+        curr_model = "unknown"
+        if self.embedding_service:
+            try:
+                goal_emb = self.embedding_service.embed(goal)
+                curr_model = self.embedding_service.get_model_name()
+            except Exception:
+                goal_emb = None
+
+        dim = self._get_dimension()
+        try:
+            if goal_emb and len(goal_emb) == dim:
+                search_builder = table.search(goal_emb)
+            else:
+                search_builder = table.search()
+
+            filters = []
+            if filter_str:
+                filters.append(f"({filter_str})")
+            if min_reward is not None:
+                filters.append(f"reward >= {float(min_reward)}")
+
+            if filters:
+                search_builder = search_builder.where(" AND ".join(filters))
+
+            candidates = search_builder.limit(limit * 3).to_arrow().to_pylist()
+        except Exception as exc:
+            logger.debug("[ExperienceStore] LanceDB query failed: %s", exc)
+            return []
+
+        scored = []
+        for row in candidates:
+            rec_model = row.get("embedding_model") or "unknown"
+            if curr_model != "unknown" and rec_model != "unknown":
+                clean_rec = rec_model.replace("fastembed/", "")
+                clean_curr = curr_model.replace("fastembed/", "")
+                if clean_rec != clean_curr:
+                    continue
+
+            sim = 1.0
+            row_vec = row.get("vector")
+            if goal_emb and row_vec and len(row_vec) == len(goal_emb):
+                sim = cosine_similarity(goal_emb, row_vec)
+            elif "_distance" in row:
+                sim = max(0.0, 1.0 - (row["_distance"] / 2.0))
+
+            ts = row.get("timestamp") or time.time()
+            elapsed_hours = max(0.0, (time.time() - ts) / 3600.0)
+            decay_factor = math.exp(-0.01 * elapsed_hours)
+            decayed_sim = sim * decay_factor
+
+            rec = {
+                "experience_id": row.get("experience_id"),
+                "goal": row.get("goal"),
+                "objective": row.get("goal"),
+                "action_sequence": row.get("action_sequence"),
+                "plan_structure": row.get("action_sequence"),
+                "outcome": row.get("outcome"),
+                "success": bool(row.get("success", False)),
+                "reward": float(row.get("reward", 0.0)),
+                "reflection": row.get("reflection") or "",
+                "fail_reason": row.get("reflection") or "",
+                "timestamp": float(ts),
+                "created_at": row.get("created_at") or "",
+                "embedding_model": rec_model,
+                "score": float(decayed_sim),
+                "goal_embedding": row_vec,
+            }
+            scored.append((decayed_sim, rec))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [r for s, r in scored[:limit]]
+
+    def search(
+        self, query: str, limit: int = 3, filter_str: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        return self.retrieve_similar_experiences(goal=query, limit=limit, filter_str=filter_str)
+
+    def count(self) -> int:
+        try:
+            if self.table_name in list_tables_defensive(self.db):
+                table = self.db.open_table(self.table_name)
+                return int(table.count_rows() if hasattr(table, "count_rows") else len(table))
+        except Exception:
+            pass
+        return len(self.store)
+
+    def sync_from_db(self) -> int:
+        try:
+            if self.table_name in list_tables_defensive(self.db):
+                table = self.db.open_table(self.table_name)
+                rows = table.to_arrow().to_pylist()
+                self.store = [
+                    {
+                        "experience_id": r.get("experience_id"),
+                        "goal": r.get("goal"),
+                        "objective": r.get("goal"),
+                        "action_sequence": r.get("action_sequence"),
+                        "plan_structure": r.get("action_sequence"),
+                        "outcome": r.get("outcome"),
+                        "success": bool(r.get("success", False)),
+                        "reward": float(r.get("reward", 0.0)),
+                        "reflection": r.get("reflection") or "",
+                        "fail_reason": r.get("reflection") or "",
+                        "timestamp": float(r.get("timestamp") or 0.0),
+                        "created_at": r.get("created_at") or "",
+                        "embedding_model": r.get("embedding_model") or "",
+                        "goal_embedding": r.get("vector"),
+                    }
+                    for r in rows
+                ]
+                return len(self.store)
+        except Exception as exc:
+            logger.debug("[ExperienceStore] Sync failed: %s", exc)
+        return 0
+
+    def clear(self) -> None:
+        self.store.clear()
+        try:
+            if self.table_name in list_tables_defensive(self.db):
+                self.db.drop_table(self.table_name)
+                self._init_table()
+        except Exception as exc:
+            logger.debug("[ExperienceStore] Clear table failed: %s", exc)
+
 
 experience_store = ExperienceStore()

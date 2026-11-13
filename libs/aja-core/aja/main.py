@@ -61,15 +61,24 @@ def main():
         # Default to agent mode (JSON) if stdout is piped or redirected, else human mode
         AGENT_MODE = not sys.stdout.isatty()
 
-    # Fail-fast configuration validation (fast, no network/DB).
-    # Exit non-zero only on severity=="error"; warnings just print.
-    # In agent mode, route output to stderr to keep the stdout JSON contract pure.
-    from aja.utils.startup_checks import format_startup_checks, run_startup_checks
+    # Bypass fail-fast startup checks for diagnostic and setup commands:
+    # Users must be able to run 'doctor', 'setup', 'help', 'healthcheck' to diagnose/repair issues.
+    non_flag_args = [a for a in args if not a.startswith("-")]
+    subcmd = non_flag_args[0].lower() if non_flag_args else (args[0].lower() if args else None)
+    bypass_commands = {"doctor", "setup", "help", "healthcheck"}
+    is_bypass = (
+        subcmd in bypass_commands
+        or any(h in args for h in ("--help", "-h", "help"))
+        or (bool(args) and args[0].lower() in bypass_commands)
+    )
 
-    _out = sys.stderr if AGENT_MODE else None
-    if format_startup_checks(run_startup_checks(), file=_out) > 0:
-        print("Startup validation failed: fix the [ERR] items above.", file=sys.stderr)
-        sys.exit(1)
+    if not is_bypass:
+        from aja.utils.startup_checks import format_startup_checks, run_startup_checks
+
+        _out = sys.stderr if AGENT_MODE else None
+        if format_startup_checks(run_startup_checks(), file=_out) > 0:
+            print("Startup validation failed: fix the [ERR] items above.", file=sys.stderr)
+            sys.exit(1)
 
     # Dispatch subcommand via CLI Command Registry
     registry.dispatch(args, agent_mode=AGENT_MODE)

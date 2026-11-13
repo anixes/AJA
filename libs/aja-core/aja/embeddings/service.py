@@ -229,6 +229,149 @@ def get_active_backend() -> str:
     return "onnx" if _fastembed_available() else "sentence_transformers"
 
 
+def is_offline() -> bool:
+    """Checks if running in offline mode or if outbound connectivity is unavailable."""
+    if (
+        os.environ.get("HF_HUB_OFFLINE") == "1"
+        or os.environ.get("TRANSFORMERS_OFFLINE") == "1"
+        or os.environ.get("AJA_OFFLINE") == "1"
+    ):
+        return True
+    try:
+        import socket
+        sock = socket.create_connection(("huggingface.co", 443), timeout=0.8)
+        sock.close()
+        return False
+    except Exception:
+        return True
+
+
+def _check_hf_cache(repo_id: str, cache_dir: Optional[str] = None) -> bool:
+    """Inspects HuggingFace Hub local cache using try_to_load_from_cache."""
+    if os.path.isdir(repo_id):
+        return True
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        from huggingface_hub.constants import _CACHED_NO_EXIST
+    except ImportError:
+        return False
+
+    repos_to_check = [repo_id]
+    if "/" not in repo_id:
+        repos_to_check.append(f"sentence-transformers/{repo_id}")
+
+    key_files = (
+        "model.safetensors",
+        "pytorch_model.bin",
+        "model.onnx",
+        "onnx/model.onnx",
+        "config.json",
+        "modules.json",
+    )
+    for r in repos_to_check:
+        for fname in key_files:
+            try:
+                res = try_to_load_from_cache(r, fname, cache_dir=cache_dir)
+                if res is not None and res is not _CACHED_NO_EXIST:
+                    if os.path.exists(res):
+                        return True
+            except Exception:
+                continue
+    return False
+
+
+def _check_fastembed_cache(model_name: str, cache_dir: Optional[str] = None) -> bool:
+    """Inspects FastEmbed cache directories on disk without initiating downloads."""
+    import tempfile
+    from pathlib import Path
+
+    candidates: List[Path] = []
+    if cache_dir:
+        candidates.append(Path(cache_dir))
+    env_cache = os.environ.get("FASTEMBED_CACHE_PATH")
+    if env_cache:
+        candidates.append(Path(env_cache))
+
+    candidates.append(Path.home() / ".cache" / "fastembed")
+    candidates.append(Path(tempfile.gettempdir()) / "fastembed_cache")
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "fastembed")
+
+    base_name = model_name.split("/")[-1]
+    normalized_names = [
+        model_name,
+        model_name.replace("/", "--"),
+        model_name.replace("/", "_"),
+        model_name.replace("/", "-"),
+        f"models--{model_name.replace('/', '--')}",
+        f"models--qdrant--{base_name}-onnx",
+        f"qdrant--{base_name}-onnx",
+        f"fast-{base_name}",
+    ]
+
+    for base in candidates:
+        if not base.exists() or not base.is_dir():
+            continue
+        for name in normalized_names:
+            model_dir = base / name
+            if model_dir.exists() and model_dir.is_dir():
+                if list(model_dir.glob("*.onnx")) or list(model_dir.glob("**/*.onnx")):
+                    return True
+                if (model_dir / "config.json").exists() or (model_dir / "tokenizer.json").exists():
+                    return True
+    return False
+
+
+def is_model_cached(
+    model_key: Optional[str] = None,
+    backend: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+) -> bool:
+    """
+    Pre-flight probe to check if model weights are present locally without phoning home.
+    Returns True if model is cached or mock backend is selected, False if missing.
+    """
+    if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
+        return True
+
+    be = (backend or get_active_backend()).strip().lower()
+    if be == "mock":
+        return True
+
+    key = model_key or get_active_model()
+    spec = EMBEDDING_MODELS.get(key, {})
+    st_identifier = spec.get("st", key)
+    fastembed_identifier = spec.get("fastembed", key)
+
+    if be == "onnx":
+        if _check_fastembed_cache(fastembed_identifier, cache_dir=cache_dir):
+            return True
+        if _check_hf_cache(fastembed_identifier, cache_dir=cache_dir):
+            return True
+        return False
+    elif be == "sentence_transformers":
+        import sys
+        if "sentence_transformers" in sys.modules:
+            st_mod = sys.modules["sentence_transformers"]
+            st_cls = getattr(st_mod, "SentenceTransformer", None)
+            if st_cls is not None and getattr(st_cls, "__module__", "") != "sentence_transformers":
+                return True
+        if os.path.isdir(str(st_identifier)):
+            return True
+        return _check_hf_cache(st_identifier, cache_dir=cache_dir)
+    elif be == "llama_cpp":
+        return _llama_cpp_available()
+    else:  # 'auto' or fallback
+        if os.path.isdir(str(st_identifier)):
+            return True
+        if _check_fastembed_cache(fastembed_identifier, cache_dir=cache_dir):
+            return True
+        if _check_hf_cache(st_identifier, cache_dir=cache_dir):
+            return True
+        return False
+
+
 def get_embedding_service(model_name: Optional[str] = None) -> "EmbeddingService":
     """Returns the process-wide EmbeddingService singleton or model-specific instance.
 
@@ -330,6 +473,19 @@ class EmbeddingService:
         """Alias for compatibility with planning modules."""
         return self.embed(text)
 
+    def embed_query(self, text: str) -> List[float]:
+        """Alias for query embedding compatibility (e.g. ObsidianStore / LangChain conventions)."""
+        return self.embed(text)
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        """Batch embed document texts (alias for embed_many())."""
+        return self.embed_many(texts)
+
+    def is_cached(self) -> bool:
+        """Returns True if the active or configured model is cached locally."""
+        model_key = self._model_name if self._model_name else get_active_model()
+        return is_model_cached(model_key)
+
     def embed(self, text: str) -> List[float]:
         """Convert text into a dense vector (cached, thread-safe)."""
         if not text or not text.strip():
@@ -401,7 +557,8 @@ class EmbeddingService:
 
         backend = get_active_backend()
         model_key = self._model_name if self._model_name else get_active_model()
-        spec = EMBEDDING_MODELS[model_key]
+        spec = EMBEDDING_MODELS.get(model_key, {"st": model_key, "fastembed": model_key, "dim": 384})
+
         try:
             if backend == "onnx" and not self._model_name:
                 try:
@@ -414,9 +571,25 @@ class EmbeddingService:
                     if os.environ.get("AJA_EMBEDDING_BACKEND") == "onnx" or _read_config_backend() == "onnx":
                         _raise_onnx_unavailable()
                     raise
+                if not is_model_cached(model_key, backend=backend) and is_offline():
+                    raise OnnxBackendUnavailable(
+                        f"Embedding model '{model_key}' ({spec['fastembed']}) weights are not cached locally "
+                        f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
+                        f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
+                        f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
+                        f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
+                    )
                 logger.info("Loading ONNX embedding model (%s) via fastembed...", spec["fastembed"])
                 _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"])
             elif backend == "sentence_transformers" or self._model_name:
+                if not is_model_cached(model_key, backend=backend) and is_offline():
+                    raise OnnxBackendUnavailable(
+                        f"Embedding model '{model_key}' ({spec['st']}) weights are not cached locally "
+                        f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
+                        f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
+                        f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
+                        f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
+                    )
                 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
                 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
                 with warnings.catch_warnings():

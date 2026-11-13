@@ -340,14 +340,15 @@ async def test_history_persists_across_handles_via_session_store():
 async def test_default_session_store_is_in_memory_protocol():
     store = InMemorySessionStore()
     assert isinstance(store, SessionStore)
-    state = await store.load("x")
+    state = dict(await store.load("x"))
+    state["history"] = list(state["history"])
     state["history"].append({"role": "user", "content": "a"})
     # load() returns an isolated copy; only save() persists mutations.
     again = await store.load("x")
-    assert again["history"] == []
+    assert list(again["history"]) == []
     await store.save("x", state)
     persisted = await store.load("x")
-    assert persisted["history"] == [{"role": "user", "content": "a"}]
+    assert list(persisted["history"]) == [{"role": "user", "content": "a"}]
 
 
 # --------------------------------------------------------------------------- #

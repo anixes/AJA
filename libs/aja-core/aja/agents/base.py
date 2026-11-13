@@ -58,3 +58,78 @@ class BrowserAgent(SubAgent):
                 return {"status": "success" if res.success else "error", "output": getattr(res, "output", {})}
             return res if isinstance(res, dict) else {"status": "success", "output": str(res)}
         return {"status": "error", "error": "Browser instance lacks execute() method"}
+
+
+class SysAdminAgent(SubAgent):
+    name = "agent.sysadmin"
+    max_steps = 15
+    allowed_tools = [
+        "get_system_specs",
+        "get_service_status",
+        "inspect_docker_containers",
+        "get_disk_usage",
+        "get_active_ports",
+        "terminal.exec",
+        "file.read",
+        "file.write",
+    ]
+
+    def __init__(self, executor: Optional[ToolExecutor] = None) -> None:
+        self.executor = executor
+
+    def run(self, task: str, context: Dict[str, Any], limits: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.executor:
+            raise ToolNotAvailableError(
+                "SysAdmin execution tools not initialized. Run `aja doctor` to check tool environment.",
+                component="SysAdminAgent"
+            )
+        return self.executor.execute("terminal.exec", {"command": task, "limits": limits})
+
+
+class ResearchAgent(SubAgent):
+    name = "agent.researcher"
+    max_steps = 20
+    allowed_tools = ["search_web", "fetch_url", "http_fetch", "file.read", "file.write"]
+
+    def __init__(self, executor: Optional[ToolExecutor] = None) -> None:
+        self.executor = executor
+
+    def run(self, task: str, context: Dict[str, Any], limits: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.executor:
+            raise ToolNotAvailableError(
+                "Research execution tools not initialized. Run `aja doctor` to check tool environment.",
+                component="ResearchAgent"
+            )
+        return self.executor.execute("search_web", {"query": task, "limits": limits})
+
+
+class GeneralistAgent(SubAgent):
+    name = "agent.generalist"
+    max_steps = 25
+    allowed_tools = ["*"]
+
+    def __init__(self, executor: Optional[ToolExecutor] = None) -> None:
+        self.executor = executor
+
+    def run(self, task: str, context: Dict[str, Any], limits: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.executor:
+            raise ToolNotAvailableError(
+                "Generalist execution tools not initialized. Run `aja doctor` to check tool environment.",
+                component="GeneralistAgent"
+            )
+        return self.executor.execute("terminal.exec", {"command": task, "limits": limits})
+
+
+AGENT_CLASSES: Dict[str, type[SubAgent]] = {
+    "coder": CodingAgent,
+    "agent.coder": CodingAgent,
+    "browser": BrowserAgent,
+    "agent.browser": BrowserAgent,
+    "researcher": ResearchAgent,
+    "agent.researcher": ResearchAgent,
+    "sysadmin": SysAdminAgent,
+    "agent.sysadmin": SysAdminAgent,
+    "generalist": GeneralistAgent,
+    "agent.generalist": GeneralistAgent,
+}
+
