@@ -1,12 +1,27 @@
 import pytest
 from aja.orchestration.providers.base import ProviderAdapter, ModelSpec, LLMResponse
 from aja.orchestration.providers import (
+    _REGISTRY,
+    _MODEL_SPECS,
     register_adapter,
     get_adapter_class,
     register_model_spec,
     resolve_model_spec,
     available_model_specs,
 )
+
+
+@pytest.fixture(autouse=True)
+def _restore_provider_registry():
+    saved_registry = dict(_REGISTRY)
+    saved_specs = dict(_MODEL_SPECS)
+    try:
+        yield
+    finally:
+        _REGISTRY.clear()
+        _REGISTRY.update(saved_registry)
+        _MODEL_SPECS.clear()
+        _MODEL_SPECS.update(saved_specs)
 
 
 def test_provider_spi_contract_and_dynamic_model_specs():

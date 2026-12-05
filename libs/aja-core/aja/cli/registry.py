@@ -120,7 +120,7 @@ def _cmd_healthcheck(args: List[str]):
 
         results = []
         if not quick:
-            results.extend(check_data_dir_writable())
+            results.append(check_data_dir_writable())
             results.extend(run_startup_checks())
         else:
             results.append(check_data_dir_writable())

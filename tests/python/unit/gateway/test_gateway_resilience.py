@@ -164,9 +164,11 @@ def test_copilot_responses_400_fast_fails_with_status(monkeypatch):
         raise AssertionError("backoff sleep must not fire on a 4xx")
 
     monkeypatch.setattr(gw_mod, "_backoff_sleep", fake_backoff)
+    monkeypatch.setenv("AJA_COPILOT_TOS_ACKNOWLEDGED", "1")
     posts = []
 
-    import aja.copilot_auth as copilot_auth
+    import aja.copilot_auth  # noqa: F401 - snapshot real symbols before patching aja_copilot.auth
+    import aja_copilot.auth as copilot_auth
 
     monkeypatch.setattr(copilot_auth, "resolve_copilot_token",
                         lambda: ("raw-token", "test"))

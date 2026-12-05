@@ -689,9 +689,10 @@ class ConversationCore:
             except Exception:
                 system_prompt = f"You are AJA ({specialist.description}).\n\n{specialist.get_system_instructions()}"
         else:
-            spec_inst = specialist.get_system_instructions()
-            if spec_inst and specialist.name not in system_prompt:
-                system_prompt = f"{system_prompt}\n\n## Active Role: {specialist.name.upper()}\n{spec_inst}"
+            if current_agent not in ("generalist", "generalist_specialist"):
+                spec_inst = specialist.get_system_instructions()
+                if spec_inst and specialist.name not in system_prompt:
+                    system_prompt = f"{system_prompt}\n\n## Active Role: {specialist.name.upper()}\n{spec_inst}"
 
         if recall_block:
             system_prompt = (

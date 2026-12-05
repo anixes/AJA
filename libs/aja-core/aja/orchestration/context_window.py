@@ -139,35 +139,47 @@ def resolve_model_limit(model: str = "", provider: str = "") -> int:
     except Exception:
         pass  # CONFIG unavailable or misconfigured — continue to next tier
 
-    # --- Tier 2: Dynamic Provider Registry ----------------------------------
+    # --- Tier 2: Exact Model Spec in Dynamic Provider Registry --------------
+    provider_spec = None
     try:
         from aja.orchestration.providers import resolve_model_spec
-        for candidate in (model, provider):
-            if candidate:
-                spec = resolve_model_spec(candidate)
-                if spec is not None and spec.context_window > 0:
-                    return int(spec.context_window * _BUDGET_FRACTION)
+        if model:
+            spec = resolve_model_spec(model)
+            if spec is not None and spec.context_window > 0:
+                return int(spec.context_window * _BUDGET_FRACTION)
+        if provider:
+            provider_spec = resolve_model_spec(provider)
     except Exception:
-        pass
+        provider_spec = None
 
-    # --- Tier 3: Built-in lookup table --------------------------------------
+    # --- Tier 3: Built-in lookup table + provider ceiling -------------------
     model_needle = (model or "").lower()
     provider_needle = (provider or "").lower()
 
-    limit = None
+    model_limit = None
     for key, cap in _MODEL_LIMITS.items():
         if key in model_needle:
-            limit = cap
+            model_limit = cap
             break
 
-    if limit is None:
+    provider_cap = (
+        provider_spec.context_window
+        if provider_spec is not None and provider_spec.context_window > 0
+        else None
+    )
+
+    if model_limit is not None:
+        limit = min(model_limit, provider_cap) if provider_cap is not None else model_limit
+    elif provider_cap is not None:
+        limit = provider_cap
+    else:
+        limit = None
         for key, cap in _MODEL_LIMITS.items():
             if key in provider_needle:
                 limit = cap
                 break
-
-    if limit is None:
-        limit = _DEFAULT_LIMIT
+        if limit is None:
+            limit = _DEFAULT_LIMIT
 
     return int(limit * _BUDGET_FRACTION)
 
