@@ -305,7 +305,10 @@ def _search(vm, query):
     """search() with the embedding service pinned to a known model name."""
     from aja.memory import vector as vec_mod
 
-    emb = SimpleNamespace(get_model_name=lambda: "test-model")
+    emb = SimpleNamespace(
+        get_model_name=lambda: "test-model",
+        get_dimension=lambda: len(query),
+    )
     with patch.object(vec_mod, "get_embedding_service", return_value=emb):
         return vm.search(query)
 

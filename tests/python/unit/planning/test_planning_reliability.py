@@ -56,9 +56,12 @@ async def test_planning_ladder_recovers_after_prose(monkeypatch):
     monkeypatch.setattr("aja.llm_structured.structured_completion", fake_structured)
 
     written = []
-    monkeypatch.setattr(
-        "aja.orchestration.swarm.write_baton", lambda p, d: written.append(dict(d))
-    )
+
+    def fake_capture(baton_path, task_data, run_id=None, trace_id=None):
+        written.append(dict(task_data))
+        return "baton-test-1"
+
+    monkeypatch.setattr(engine.baton_manager, "capture_task", fake_capture)
     dispatched = []
     async def fake_execute(baton_path):
         dispatched.append(baton_path.name)
@@ -96,8 +99,8 @@ async def test_planning_rung2_synthesizes_missing_ids(monkeypatch):
 
     plan = await engine._planning_recovery_ladder("prompt", FULL_PLAN_SCHEMA)
     assert plan == [
-        {"id": 1, "task": "alpha"},
-        {"id": 2, "task": "beta"},
+        {"id": 1, "task": "alpha", "dependencies": [], "target_files": []},
+        {"id": 2, "task": "beta", "dependencies": [], "target_files": []},
     ]
 
 
@@ -115,9 +118,12 @@ async def test_planning_ladder_exhausted_falls_back_to_single_step(monkeypatch, 
     monkeypatch.setattr("aja.llm_structured.structured_completion", always_prose)
 
     written = []
-    monkeypatch.setattr(
-        "aja.orchestration.swarm.write_baton", lambda p, d: written.append(dict(d))
-    )
+
+    def fake_capture(baton_path, task_data, run_id=None, trace_id=None):
+        written.append(dict(task_data))
+        return "baton-test-1"
+
+    monkeypatch.setattr(engine.baton_manager, "capture_task", fake_capture)
     async def fake_execute(baton_path):
         return {"status": "completed"}
 

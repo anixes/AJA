@@ -146,20 +146,23 @@ async def test_concurrent_loads_return_independent_copies():
     store = InMemorySessionStore()
     s1, s2 = await asyncio.gather(store.load("c"), store.load("c"))
     assert s1 is not s2
-    s1["history"].append({"role": "user", "content": "from turn one"})
-    s2["tasks"].append("task from turn two")
+    with pytest.raises(TypeError):
+        s1["history"] = [{"role": "user", "content": "from turn one"}]
+    assert not hasattr(s1["history"], "append")
+    assert not hasattr(s2["tasks"], "append")
     fresh = await store.load("c")
-    assert fresh["history"] == []
-    assert fresh["tasks"] == []
+    assert fresh["history"] == ()
+    assert fresh["tasks"] == ()
 
 
 @pytest.mark.anyio
 async def test_save_replaces_atomically_without_aliasing():
     store = InMemorySessionStore()
-    state = await store.load("c")
-    state["history"].append({"role": "user", "content": "a"})
+    loaded_init = await store.load("c")
+    state = {"history": [*loaded_init["history"], {"role": "user", "content": "a"}], "tasks": list(loaded_init["tasks"])}
     await store.save("c", state)
+    state["history"].append({"role": "assistant", "content": "b"})
     loaded = await store.load("c")
-    loaded["history"].append({"role": "assistant", "content": "b"})
+    assert not hasattr(loaded["history"], "append")
     reread = await store.load("c")
-    assert reread["history"] == [{"role": "user", "content": "a"}]
+    assert reread["history"] == ({"role": "user", "content": "a"},)
