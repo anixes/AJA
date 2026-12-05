@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import re
 import subprocess
@@ -9,6 +10,8 @@ from typing import Any, Dict, Optional, Tuple
 from aja.config import CONFIG
 from aja.config_schema import ExecutionPolicy
 from aja.runtime.execution.contracts import ExecutionRequest
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -168,20 +171,21 @@ async def run_governed_process(
         return proc.returncode or 0, stdout, stderr
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         if sys.platform == "win32":
-            # Force kill entire process tree to reap grandchildren
+            # Force kill entire process tree to reap grandchildren without blocking the event loop
             try:
-                subprocess.run(
+                await asyncio.to_thread(
+                    subprocess.run,
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-            except Exception:
-                pass
+            except Exception as kill_err:
+                logger.debug("taskkill cleanup failed for pid %s: %s", proc.pid, kill_err)
         else:
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except Exception as kill_err:
+                logger.debug("proc.kill failed for pid %s: %s", proc.pid, kill_err)
 
         # Drain remaining pipe buffers before finalizing (shielded so cancellation does not abort drain)
         try:

@@ -561,7 +561,7 @@ class BatonManager(HandoverManager):
                 code = meta.get("code")
                 if code:
                     _cache_baton(code, buffer)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to refresh baton RAM cache from %s: %s", desc_path, exc)
         return updated_state
 
