@@ -141,13 +141,20 @@ def read_baton_ipc(path: Path, use_native: bool = True, mmap: bool = False) -> D
             data.update(c_state.metadata)
             return data
 
-        if "payload" in table.schema.names:
-            batch = table.to_batches()[0]
-            raw_json = batch.column(0)[0].as_py()
+        if list(table.schema.names) == ["payload"]:
+            raw_json = table.column("payload")[0].as_py()
             return WorkerBatonPayload.from_json(raw_json).data
 
         if use_native and aja_native and hasattr(aja_native, "read_baton_ipc"):
             return WorkerBatonPayload.from_json(aja_native.read_baton_ipc(str(path))).data
+
+        if "payload" in table.schema.names:
+            raw_json = table.column("payload")[0].as_py()
+            data = WorkerBatonPayload.from_json(raw_json).data
+            for col in table.schema.names:
+                if col != "payload" and col not in data:
+                    data[col] = table.column(col)[0].as_py()
+            return data
 
         batch = table.to_batches()[0]
         raw_json = batch.column(0)[0].as_py()

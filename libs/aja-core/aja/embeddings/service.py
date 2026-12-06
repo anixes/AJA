@@ -355,7 +355,7 @@ def is_model_cached(
         if "sentence_transformers" in sys.modules:
             st_mod = sys.modules["sentence_transformers"]
             st_cls = getattr(st_mod, "SentenceTransformer", None)
-            if st_cls is not None and getattr(st_cls, "__module__", "") != "sentence_transformers":
+            if st_cls is not None and not getattr(st_cls, "__module__", "").startswith("sentence_transformers"):
                 return True
         if os.path.isdir(str(st_identifier)):
             return True

@@ -150,6 +150,15 @@ def create_posix_preexec_fn(limits: BoundedExecutionLimits):
     return preexec
 
 
+def _kill_windows_process_tree(pid: int) -> None:
+    """Force-terminate a Windows process and all of its descendants."""
+    subprocess.run(
+        ["taskkill", "/F", "/T", "/PID", str(pid)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 async def run_governed_process(
     cmd: list[str],
     timeout: float,
@@ -171,14 +180,17 @@ async def run_governed_process(
         return proc.returncode or 0, stdout, stderr
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         if sys.platform == "win32":
-            # Force kill entire process tree to reap grandchildren without blocking the event loop
+            # Force kill entire process tree to reap grandchildren without blocking a running event loop
             try:
-                await asyncio.to_thread(
-                    subprocess.run,
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                try:
+                    asyncio.get_running_loop()
+                    has_loop = True
+                except RuntimeError:
+                    has_loop = False
+                if has_loop:
+                    await asyncio.to_thread(_kill_windows_process_tree, proc.pid)
+                else:
+                    _kill_windows_process_tree(proc.pid)
             except Exception as kill_err:
                 logger.debug("taskkill cleanup failed for pid %s: %s", proc.pid, kill_err)
         else:
