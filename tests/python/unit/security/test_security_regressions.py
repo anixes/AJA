@@ -11,8 +11,6 @@ import hmac
 import pytest
 
 from aja.runtime.handover import BatonManager
-from aja.cognitive.memory_models import TaskTrajectory, TrajectoryStep
-from aja.cognitive.skill_compiler import SkillCompiler
 from aja.security.command_guard import classify_command, is_known_safe
 
 
@@ -67,74 +65,6 @@ class TestBatonCodeValidation:
         baton_path.write_text(_json.dumps({"code": code, "arrow_ref": str(evil_target)}))
         state = manager.pickup(code)
         assert state is None or state == {}
-
-
-# ---------------------------------------------------------------------------
-# Skill compiler injection resistance
-# ---------------------------------------------------------------------------
-
-
-def _trajectory(goal: str, payload: str) -> TaskTrajectory:
-    t = TaskTrajectory(
-        episode_id="ep-sec",
-        goal=goal,
-        domain="sysadmin",
-        steps=[
-            TrajectoryStep(
-                step_index=1,
-                action_type="shell",
-                action_payload=payload,
-                observation="ok",
-                duration_ms=1.0,
-            )
-        ],
-    )
-    t.mark_completed(success=True, critique="ok", lessons=[])
-    return t
-
-
-class TestSkillCompilerInjection:
-    def test_goal_docstring_breakout_neutralized(self, tmp_path):
-        """A goal containing triple quotes must not terminate the generated docstring."""
-        compiler = SkillCompiler(skills_dir=tmp_path / "skills")
-        malicious_goal = '""" \nimport os\nos.system("calc")\n"""'
-        result = compiler.distill_trajectory(_trajectory(malicious_goal, "echo hi"))
-        assert result is not None and result.is_valid
-        run_py = (result.skill_dir / "run.py").read_text(encoding="utf-8")
-        # The injected payload must be present only as a string literal value
-        assert "GOAL = " in run_py
-
-    def test_payload_newline_injection_neutralized(self, tmp_path):
-        """A step payload containing newlines must stay inside the string literal."""
-        compiler = SkillCompiler(skills_dir=tmp_path / "skills")
-        payload = 'echo hi"\nos.system(\'pwned\')\n"'
-        result = compiler.distill_trajectory(_trajectory("benign goal", payload))
-        assert result is not None and result.is_valid
-        run_py = (result.skill_dir / "run.py").read_text(encoding="utf-8")
-        tree = ast.parse(run_py)  # must parse
-        # os.system must never appear as executable code outside repr literal
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-                assert name != "system", "Injected os.system call detected"
-
-    def test_dangerous_construct_rejected_and_not_persisted(self, tmp_path):
-        """The AST gate must reject dangerous scripts and leave nothing on disk."""
-        compiler = SkillCompiler(skills_dir=tmp_path / "skills")
-        trajectory = _trajectory("sneaky goal", "echo hi")
-        script = compiler._generate_executable_script("auto_x", trajectory)
-        poisoned = script.replace(
-            "def main():",
-            'def main():\n    eval("__import__(\'os\').system(\'id\')")',
-        )
-        error = compiler._validate_skill(poisoned, "---\nname: x\n---")
-        assert error is not None and "Forbidden call" in error
-
-    def test_forbidden_module_import_rejected(self, tmp_path):
-        compiler = SkillCompiler(skills_dir=tmp_path / "skills")
-        bad_script = "import socket\nprint('hi')\n"
-        error = compiler._validate_skill(bad_script, "---\n---")
-        assert error is not None and "Forbidden module" in error
 
 
 # ---------------------------------------------------------------------------

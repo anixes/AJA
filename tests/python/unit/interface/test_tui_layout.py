@@ -22,7 +22,6 @@ from aja.interface.tui_app import (
 )
 from aja.interface.sharks import BrailleThinkingSpinner, SharkBanner, SharkThinkingSpinner
 from aja.core.events import ThinkingDelta, Delta, ToolStarted, Final, Error
-from aja.interface.ocean_indicator import OceanCognitiveIndicator
 
 
 def test_format_compact_path():
@@ -199,19 +198,6 @@ def test_zero_state_hero_app_lifecycle_logic():
     mock_viewport.mount.assert_called_once()
     restored_hero = mock_viewport.mount.call_args[0][0]
     assert isinstance(restored_hero, ZeroStateHero)
-
-
-def test_ocean_cognitive_indicator_layout_contract():
-    """Verify OceanCognitiveIndicator CSS contract, dimensions, and styling."""
-    indicator = OceanCognitiveIndicator(id="ocean-indicator")
-    assert indicator is not None
-    assert indicator.id == "ocean-indicator"
-    css = OceanCognitiveIndicator.DEFAULT_CSS
-    assert "height: 3;" in css
-    assert "width: 100%;" in css
-    assert "background: #030712;" in css
-    assert "color: #38bdf8;" in css
-    assert "border-top: solid #1e293b;" in css
 
 
 def test_clean_docking_in_main_vertical():

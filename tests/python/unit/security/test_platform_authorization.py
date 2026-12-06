@@ -175,16 +175,3 @@ def test_orchestrator_warns_once_then_stays_quiet(monkeypatch):
     # Second denial: flag already set, no duplicate warning.
     assert gw._is_telegram_user_authorized(_make_event("43")) is False
     assert len(warnings) == 1
-
-
-# ── Adapter wiring smoke ────────────────────────────────────────────────────
-
-
-def test_adapters_expose_reject_metric_and_import_cleanly():
-    from aja.gateway.adapters.discord_adapter import DiscordAdapter
-    from aja.gateway.adapters.slack_adapter import SlackAdapter
-
-    d = DiscordAdapter({"token": "x"})
-    s = SlackAdapter({"token": "x"})
-    assert d.metrics["events_rejected"] == 0
-    assert s.metrics["events_rejected"] == 0

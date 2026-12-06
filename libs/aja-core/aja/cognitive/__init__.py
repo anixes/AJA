@@ -11,18 +11,9 @@ from aja.cognitive.prompts import (
 )
 
 __all__ = [
-    "WorkingMemory",
-    "TrajectoryStep",
-    "EpisodeReflection",
-    "TaskTrajectory",
-    "SemanticFact",
-    "ProceduralSkill",
-    "CognitiveMemoryManager",
     "BiTemporalEntityGraph",
     "TemporalEntity",
     "TemporalRelation",
-    "CodeActExecutor",
-    "CodeActResult",
     "BaseSpecialist",
     "SysAdminSpecialist",
     "WebResearchSpecialist",
@@ -30,13 +21,6 @@ __all__ = [
     "GeneralistSpecialist",
     "get_specialist",
     "list_specialists",
-    "CognitiveOrchestrator",
-    "StateNode",
-    "StateTree",
-    "CandidateBranch",
-    "TTCPlanner",
-    "SkillCompiler",
-    "CompiledSkillResult",
     "DEFAULT_SOUL",
     "build_system_prompt",
     "load_soul",
@@ -44,18 +28,9 @@ __all__ = [
 ]
 
 _LAZY_MODULES = {
-    "WorkingMemory": "aja.cognitive.memory_models",
-    "TrajectoryStep": "aja.cognitive.memory_models",
-    "EpisodeReflection": "aja.cognitive.memory_models",
-    "TaskTrajectory": "aja.cognitive.memory_models",
-    "SemanticFact": "aja.cognitive.memory_models",
-    "ProceduralSkill": "aja.cognitive.memory_models",
-    "CognitiveMemoryManager": "aja.cognitive.memory_manager",
     "BiTemporalEntityGraph": "aja.cognitive.temporal_graph",
     "TemporalEntity": "aja.cognitive.temporal_graph",
     "TemporalRelation": "aja.cognitive.temporal_graph",
-    "CodeActExecutor": "aja.cognitive.codeact",
-    "CodeActResult": "aja.cognitive.codeact",
     "BaseSpecialist": "aja.cognitive.specialists",
     "SysAdminSpecialist": "aja.cognitive.specialists",
     "WebResearchSpecialist": "aja.cognitive.specialists",
@@ -63,13 +38,6 @@ _LAZY_MODULES = {
     "GeneralistSpecialist": "aja.cognitive.specialists",
     "get_specialist": "aja.cognitive.specialists",
     "list_specialists": "aja.cognitive.specialists",
-    "CognitiveOrchestrator": "aja.cognitive.orchestrator",
-    "StateNode": "aja.cognitive.state_tree",
-    "StateTree": "aja.cognitive.state_tree",
-    "CandidateBranch": "aja.cognitive.ttc_planner",
-    "TTCPlanner": "aja.cognitive.ttc_planner",
-    "SkillCompiler": "aja.cognitive.skill_compiler",
-    "CompiledSkillResult": "aja.cognitive.skill_compiler",
 }
 
 

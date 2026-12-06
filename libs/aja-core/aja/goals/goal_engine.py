@@ -114,12 +114,6 @@ class GoalEngine:
     def __init__(self):
         self.goals: List[Goal] = []
         self.planner = Planner()
-        try:
-            from aja.self_evolve.reflection import knowledge_base
-
-            self.planner.bias(knowledge_base)
-        except Exception as e:
-            print(f"[GoalEngine] Failed to load knowledge base into planner: {e}")
 
         self.autonomy_enabled = True
         self.is_interrupted = False
@@ -331,11 +325,6 @@ class GoalEngine:
         print(
             f"[GoalEngine] Modifying strategy for goal {goal.objective} due to failures."
         )
-        try:
-            from aja.self_build.capability_builder import self_build_cycle
-            self_build_cycle(goal.objective)
-        except Exception as e:
-            print(f"[GoalEngine] Self-build strategy update skipped: {e}")
 
         goal.objective = f"fallback: {goal.objective}"
         goal.retries = 0
@@ -619,17 +608,10 @@ class GoalEngine:
 
         try:
             if plan:
-                from aja.self_evolve.reflection import process_execution
-                process_execution(goal.objective, plan, {"success": True})
-
                 from aja.learning.strategy_store import process_strategy_learning
                 process_strategy_learning(goal.objective, plan, {"success": True})
-
-            from aja.self_evolve.task_generator import curriculum_manager
-            if goal.is_sandbox:
-                curriculum_manager.evaluate_training_result({"success": True})
         except Exception as e:
-            print(f"[SelfEvolve] Failed to process execution: {e}")
+            print(f"[GoalEngine] Failed to process strategy learning: {e}")
 
         goal.status = "DONE"
         self.save_state()

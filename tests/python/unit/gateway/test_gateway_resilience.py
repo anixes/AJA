@@ -17,7 +17,6 @@ import asyncio
 
 import pytest
 
-import aja.decision.engine as engine_mod
 import aja.llm as llm_mod
 import aja.orchestration.providers as providers_pkg
 from aja.orchestration import gateway as gw_mod
@@ -365,55 +364,3 @@ def test_self_healer_result_is_not_a_coroutine(tmp_path, monkeypatch):
     target = _setup_healer(tmp_path, monkeypatch, RecordingGW, checks)
     self_healer.heal_system(str(target))
     assert target.read_text(encoding="utf-8") == "fixed code"
-
-
-# ---------------------------------------------- F6: decision/engine awaits
-
-
-class _EngineGW:
-    def __init__(self, response):
-        self._response = response
-        self.api_key = "k"
-        self.provider = "nvidia"
-
-    async def chat(self, **kwargs):
-        return self._response
-
-
-def _make_engine(monkeypatch, response):
-    monkeypatch.setattr(engine_mod, "get_gateway",
-                        lambda: _EngineGW(response))
-    return engine_mod.DecisionEngine()
-
-
-def test_engine_decide_falls_back_visibly_on_none_response(monkeypatch):
-    eng = _make_engine(monkeypatch, None)
-    decision = eng.decide("do a thing", {})
-    assert decision["type"] == "NEW"
-    assert decision["confidence"] == 0.0
-    assert "gateway" in decision["reason"].lower()
-
-
-def test_engine_decide_parses_valid_llm_response(monkeypatch):
-    eng = _make_engine(
-        monkeypatch,
-        '{"type": "SKILL", "confidence": 0.9, "reason": "exact match"}',
-    )
-    decision = eng.decide("do a thing", {})
-    assert decision["type"] == "SKILL"
-    assert decision["confidence"] >= 0.9
-
-
-def test_engine_chat_response_is_awaited_not_coroutine(monkeypatch):
-    seen = {}
-
-    class ProbeGW(_EngineGW):
-        async def chat(self, **kwargs):
-            seen["called"] = True
-            return '{"type": "ASK", "confidence": 0.8, "reason": "ambiguous"}'
-
-    monkeypatch.setattr(engine_mod, "get_gateway", lambda: ProbeGW(None))
-    eng = engine_mod.DecisionEngine()
-    decision = eng.decide("unclear thing", {})
-    assert seen.get("called") is True
-    assert decision["type"] == "ASK"

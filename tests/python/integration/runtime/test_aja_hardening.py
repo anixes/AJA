@@ -20,9 +20,7 @@ HARDENED_FILES = [
 
     PROJECT_ROOT / "libs" / "aja-core" / "aja" / "security" / "command_guard.py",
     PROJECT_ROOT / "libs" / "aja-core" / "aja" / "orchestration" / "tools" / "executor.py",
-    PROJECT_ROOT / "libs" / "aja-core" / "aja" / "interface" / "tui.py",
     PROJECT_ROOT / "libs" / "aja-core" / "aja" / "utils" / "aja_guard.py",
-    PROJECT_ROOT / "libs" / "aja-core" / "aja" / "utils" / "local_extractor.py",
 ]
 
 

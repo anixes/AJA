@@ -95,15 +95,9 @@ async def _run_poller_until_event(adapter, queue, timeout=10.0):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("adapter_cls", ["telegram", "discord"])
-async def test_null_status_row_is_sanitized_not_crashing(
-    adapter_cls, monkeypatch
-):
+async def test_null_status_row_is_sanitized_not_crashing(monkeypatch):
     """T1#1: tracker-style rows with status=None must not crash the poller."""
-    if adapter_cls == "telegram":
-        from aja.gateway.tg_client import TelegramAdapter as adapter_class
-    else:
-        from aja.gateway.adapters.discord_adapter import DiscordAdapter as adapter_class
+    from aja.gateway.tg_client import TelegramAdapter as adapter_class
 
     rows = [
         {
@@ -123,14 +117,10 @@ async def test_null_status_row_is_sanitized_not_crashing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("adapter_cls", ["telegram", "discord"])
-async def test_failed_enqueue_retries_row_next_tick(adapter_cls, monkeypatch):
+async def test_failed_enqueue_retries_row_next_tick(monkeypatch):
     """T1#1: seen-mark happens AFTER successful enqueue, so a crashing row
     is retried on the next poll instead of being permanently dropped."""
-    if adapter_cls == "telegram":
-        from aja.gateway.tg_client import TelegramAdapter as adapter_class
-    else:
-        from aja.gateway.adapters.discord_adapter import DiscordAdapter as adapter_class
+    from aja.gateway.tg_client import TelegramAdapter as adapter_class
 
     rows = [
         {
@@ -185,13 +175,9 @@ def _make_tail_adapter(adapter_cls, loop):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("adapter_cls", ["telegram", "discord"])
-async def test_tail_session_io_offloads_to_thread(adapter_cls):
+async def test_tail_session_io_offloads_to_thread():
     """A1#4: get_session/update_session in tail_events must not run on the loop."""
-    if adapter_cls == "telegram":
-        from aja.gateway.tg_client import TelegramAdapter as adapter_class
-    else:
-        from aja.gateway.adapters.discord_adapter import DiscordAdapter as adapter_class
+    from aja.gateway.tg_client import TelegramAdapter as adapter_class
 
     loop = asyncio.get_running_loop()
     adapter = _make_tail_adapter(adapter_class, loop)
@@ -217,59 +203,6 @@ async def test_tail_session_io_offloads_to_thread(adapter_cls):
     assert "get" in kinds and "update" in kinds
     on_loop = [on_loop for _, on_loop in adapter.gateway.gateway_state.calls]
     assert not any(on_loop), "session IO must be offloaded via asyncio.to_thread"
-
-
-# --------------------------------------------------------------------------- #
-# T1#2 + T1#4: Slack adapter contract
-# --------------------------------------------------------------------------- #
-
-
-def test_slack_adapter_exposes_tail_contract():
-    from aja.gateway.adapters.slack_adapter import SlackAdapter
-
-    adapter = SlackAdapter({"token": "x", "app_token": "y"})
-    assert callable(getattr(adapter, "start_tail", None))
-    assert callable(getattr(adapter, "tail_events", None))
-    assert callable(getattr(adapter, "stop_tails", None))
-    assert hasattr(adapter, "_tail_tasks")
-    assert hasattr(adapter, "_chat_queues")
-
-
-@pytest.mark.anyio
-async def test_slack_tail_forwards_events():
-    from aja.gateway.adapters.slack_adapter import SlackAdapter
-
-    adapter = SlackAdapter({"token": "x"})
-    sent = []
-
-    async def fake_send_message(chat_id, text, **kwargs):
-        sent.append((chat_id, text))
-        return {"ok": True}
-
-    adapter.send_message = fake_send_message
-    adapter.is_running = True
-    adapter.start_tail("C1")
-
-    queue = adapter._chat_queues["C1"]
-    await queue.put({"status": "ERROR", "message": "boom", "kind": "NODE_FAILED"})
-    await asyncio.wait_for(queue.join(), timeout=5.0)
-
-    adapter.is_running = False
-    await adapter.stop_tails()
-
-    assert sent == [("C1", "[ERROR] boom")]
-    assert adapter._tail_tasks == {}
-
-
-def test_slack_none_text_dropped_not_vision_coerced():
-    """T1#4: the slack envelope builder must coerce NULL text to '' and drop
-    text-less messages rather than emitting an empty-text MessageEvent."""
-    import inspect
-
-    from aja.gateway.adapters.slack_adapter import SlackAdapter
-
-    source = inspect.getsource(SlackAdapter)
-    assert 'event.get("text") or ""' in source
 
 
 # --------------------------------------------------------------------------- #
@@ -396,75 +329,6 @@ async def test_mission_intent_non_dict_mission_guards(monkeypatch):
     await orch.handle_gateway_event(_mission_event())
     assert updated == []
     assert "error" in sent[0][1].lower()
-
-
-# --------------------------------------------------------------------------- #
-# A1#3: GatewayRunner serializes the adapter swap
-# --------------------------------------------------------------------------- #
-
-
-class _FakeOrchestrator:
-    def __init__(self):
-        self.telegram_adapter = "original"
-        self.handled = []
-
-    async def handle_gateway_event(self, event):
-        from aja.gateway.orchestrator import _current_responder
-        self.handled.append((event, _current_responder.get()))
-        await asyncio.sleep(0.02)
-
-
-class _FakeAdapter:
-    def __init__(self, name):
-        self.name = name
-
-    async def poll(self):
-        yield MessageEvent(
-            platform=self.name,
-            chat_id="c",
-            user_id="u",
-            message_type=MessageType.TEXT,
-            text="hi",
-            media_urls=[],
-            message_id=f"m-{self.name}",
-            raw_event=None,
-        )
-
-
-@pytest.mark.anyio
-async def test_runner_routes_each_event_through_its_own_adapter():
-    from aja.gateway.gateway_runner import GatewayRunner
-
-    orch = _FakeOrchestrator()
-    runner = GatewayRunner(orch)
-    ad_a, ad_b = _FakeAdapter("a"), _FakeAdapter("b")
-
-    ev_a = MessageEvent(
-        platform="a", chat_id="c", user_id="u", message_type=MessageType.TEXT,
-        text="a", media_urls=[], message_id="ma", raw_event=None,
-    )
-    ev_b = MessageEvent(
-        platform="b", chat_id="c", user_id="u", message_type=MessageType.TEXT,
-        text="b", media_urls=[], message_id="mb", raw_event=None,
-    )
-    # Tag events so we can map them back after handling.
-    marker_a, marker_b = object(), object()
-    ev_a.raw_event = marker_a
-    ev_b.raw_event = marker_b
-
-    await asyncio.gather(
-        runner.process_event(ad_a, ev_a),
-        runner.process_event(ad_b, ev_b),
-    )
-
-    by_event = {id(ev_a): ad_a, id(ev_b): ad_b}
-    for event, responder in orch.handled:
-        expected = by_event[id(event)]
-        assert responder is expected, (
-            "each event must observe its own adapter as the active responder"
-        )
-    from aja.gateway.orchestrator import _current_responder
-    assert _current_responder.get() is None, "responder must be reset after handling"
 
 
 # --------------------------------------------------------------------------- #

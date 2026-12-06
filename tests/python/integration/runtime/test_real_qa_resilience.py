@@ -22,12 +22,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aja.cognitive.codeact import CodeActExecutor
-from aja.cognitive.memory_manager import CognitiveMemoryManager
-from aja.cognitive.memory_models import WorkingMemory
-from aja.cognitive.orchestrator import CognitiveOrchestrator
-from aja.cognitive.specialists import SysAdminSpecialist, WebResearchSpecialist, CodeEngineerSpecialist
-from aja.kernel.scheduler import KernelScheduler, MissionStatus, PriorityLevel
 from aja.security.command_guard import classify_command
 from aja.workspace.context import (
     WorkspaceContext,
@@ -61,8 +55,6 @@ def qa_env(tmp_path):
     ws_a = registry.add(ws_dir_a, name="alpha", config_overrides={"allow_out_of_bounds_paths": False})
     ws_b = registry.add(ws_dir_b, name="beta", config_overrides={"allow_out_of_bounds_paths": False})
     
-    mem_mgr = CognitiveMemoryManager(root_dir=storage_root / "cognitive")
-    
     yield {
         "root": tmp_path,
         "storage": storage_root,
@@ -71,7 +63,6 @@ def qa_env(tmp_path):
         "ws_a": ws_a,
         "ws_b": ws_b,
         "registry": registry,
-        "mem_mgr": mem_mgr,
     }
     
     shutil.rmtree(tmp_path, ignore_errors=True)
@@ -136,147 +127,8 @@ def test_qa_path_traversal_blocked_in_isolated_workspace(qa_env):
 
 
 # ===========================================================================
-# 2. CODEACT SANDBOX FAULT INJECTION & EDGE CASES
+# 2. MULTI-WORKSPACE CONTEXTVAR CONCURRENCY
 # ===========================================================================
-
-def test_qa_codeact_infinite_loop_timeout_trap():
-    """Ensure infinite loops or deadlocks in CodeAct actions terminate strictly within timeout bounds."""
-    executor = CodeActExecutor(default_timeout_seconds=2.0)
-    
-    code = """
-import time
-while True:
-    time.sleep(0.1)
-"""
-    t0 = time.monotonic()
-    result = executor.execute_python(code, timeout=2.0)
-    elapsed = time.monotonic() - t0
-    
-    assert result.success is False
-    assert "timed out" in result.stderr.lower() or result.exit_code == 124
-    assert elapsed < 4.0, f"Timeout trap took too long: {elapsed:.2f}s"
-
-
-def test_qa_codeact_handles_syntax_and_runtime_crashes():
-    """Ensure syntax errors and runtime exceptions are cleanly returned as observations without crashing."""
-    executor = CodeActExecutor(default_timeout_seconds=5.0)
-    
-    # Syntax error
-    res_syntax = executor.execute_python("def broken_func(:\n    pass")
-    assert res_syntax.success is False
-    assert "SyntaxError" in res_syntax.stderr
-    
-    # ZeroDivision error
-    res_runtime = executor.execute_python("x = 10 / 0")
-    assert res_runtime.success is False
-    assert "ZeroDivisionError" in res_runtime.stderr
-
-
-def test_qa_codeact_markdown_edge_cases():
-    """Ensure multi-fence and malformed markdown blocks are parsed with zero ambiguity."""
-    executor = CodeActExecutor()
-    
-    # Nested markdown backticks inside strings
-    nested_response = """
-Here is the code to inspect:
-```python
-query = "```sql SELECT * FROM users```"
-print("Cleanly parsed")
-```
-"""
-    extracted = executor.extract_code_blocks(nested_response)
-    assert len(extracted) == 1
-    assert extracted[0][0] == "python"
-    assert 'print("Cleanly parsed")' in extracted[0][1]
-    
-    # Mixed Python and Bash
-    mixed_response = """
-First run shell:
-```bash
-echo "step 1"
-```
-Then run python:
-```python
-print("step 2")
-```
-"""
-    mixed_extracted = executor.extract_code_blocks(mixed_response)
-    assert len(mixed_extracted) == 2
-    assert mixed_extracted[0][0] == "bash"
-    assert mixed_extracted[1][0] == "python"
-
-
-# ===========================================================================
-# 3. COALA MEMORY FAULT TOLERANCE & RECOVERY
-# ===========================================================================
-
-def test_qa_semantic_memory_corrupted_json_recovery(qa_env):
-    """Ensure corrupted semantic.json is detected, quarantined, and safely recreated."""
-    mem_mgr = qa_env["mem_mgr"]
-    semantic_file = qa_env["storage"] / "cognitive" / "state" / "semantic.json"
-    semantic_file.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Write corrupt JSON
-    semantic_file.write_text("{ this is corrupt json !!!", encoding="utf-8")
-    
-    # Manager should not crash; it should catch JSONDecodeError, log, and recreate fresh facts
-    facts = mem_mgr.discover_host_facts()
-    assert len(facts) > 0
-    assert "os_name" in facts
-    
-    summary = mem_mgr.get_semantic_context_summary()
-    assert "os_name" in summary
-
-
-def test_qa_procedural_memory_skips_invalid_skills(qa_env):
-    """Ensure broken or malformed skill files do not crash procedural memory indexing."""
-    mem_mgr = qa_env["mem_mgr"]
-    broken_skill_dir = qa_env["storage"] / "cognitive" / "skills" / "broken_skill"
-    broken_skill_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Broken SKILL.md missing frontmatter
-    (broken_skill_dir / "SKILL.md").write_text("No yaml frontmatter here at all", encoding="utf-8")
-    
-    skills = mem_mgr.list_skills()
-    # Should index cleanly without raising an unhandled exception
-    assert isinstance(skills, list)
-
-
-def test_qa_episodic_memory_zero_reflections_recall(qa_env):
-    """Ensure episodic recall returns empty list gracefully when no past trajectories exist."""
-    mem_mgr = qa_env["mem_mgr"]
-    results = mem_mgr.recall_episodes("Fix docker networking port conflict")
-    assert results == []
-
-
-# ===========================================================================
-# 4. KERNEL PRIORITY SCHEDULER INVARIANTS & CONCURRENCY
-# ===========================================================================
-
-def test_qa_kernel_scheduler_priority_ordering():
-    """Ensure URGENT tasks execute before NORMAL and BACKGROUND tasks regardless of submission order."""
-    async def scenario():
-        scheduler = KernelScheduler(max_concurrency=1)
-        
-        # Test item ordering in PriorityQueue directly
-        item_bg = await scheduler.submit("Clean old logs", priority=PriorityLevel.BACKGROUND)
-        item_norm = await scheduler.submit("Build test matrix", priority=PriorityLevel.NORMAL)
-        item_urg = await scheduler.submit("HOTFIX VPS Outage", priority=PriorityLevel.URGENT)
-        
-        # Pull from priority queue directly to verify min-heap ordering
-        p1 = await scheduler.queue.get()
-        p2 = await scheduler.queue.get()
-        p3 = await scheduler.queue.get()
-        
-        assert p1.mission_id == item_urg.id
-        assert p2.mission_id == item_norm.id
-        assert p3.mission_id == item_bg.id
-        
-        assert p1.priority == int(PriorityLevel.URGENT)
-        assert p2.priority == int(PriorityLevel.NORMAL)
-        assert p3.priority == int(PriorityLevel.BACKGROUND)
-
-    asyncio.run(scenario())
 
 
 def test_qa_concurrent_workspace_contextvar_isolation():
@@ -308,39 +160,5 @@ def test_qa_concurrent_workspace_contextvar_isolation():
         ]
         results = await asyncio.gather(*tasks)
         assert results == [f"ws-{i}" for i in range(20)]
-
-    asyncio.run(scenario())
-
-
-# ===========================================================================
-# 5. END-TO-END COGNITIVE SPECIALIST MISSION
-# ===========================================================================
-
-def test_qa_e2e_cognitive_orchestrator_autonomous_sysadmin(qa_env):
-    """
-    End-to-End QA: Executes an autonomous SysAdmin mission via CodeAct,
-    verifies perception, execution, trajectory tracking, and reflection capture.
-    """
-    async def scenario():
-        mem_mgr = qa_env["mem_mgr"]
-        orchestrator = CognitiveOrchestrator(memory_manager=mem_mgr)
-        
-        result = await orchestrator.execute_mission(
-            goal="Inspect host system specs and cores",
-            max_turns=2,
-        )
-        
-        assert result["success"] is True
-        assert result["specialist"] == "sysadmin_specialist"
-        assert "Host System Specifications" in result["output"]
-        
-        # Verify reflection was generated and saved to episodic memory
-        assert result["reflection"] is not None
-        assert result["reflection"]["success"] is True
-        
-        # Verify episode can now be recalled
-        recalled = mem_mgr.recall_episodes("system specs")
-        assert len(recalled) > 0
-        assert recalled[0]["goal"] == "Inspect host system specs and cores"
 
     asyncio.run(scenario())

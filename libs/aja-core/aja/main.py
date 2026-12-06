@@ -17,17 +17,13 @@ from aja.cli.registry import registry
 
 # Re-export command handlers for backwards compatibility
 from aja.cli.commands.run import cmd_run
-from aja.cli.commands.direct import cmd_direct
 from aja.cli.commands.status import cmd_status, run_gpu_check, run_logs_check
 from aja.cli.commands.setup import cmd_setup
 from aja.cli.commands.doctor import cmd_doctor
-from aja.cli.commands.daemon_cmd import cmd_daemon
 from aja.cli.commands.exec_cmd import cmd_exec
 from aja.cli.commands.mcp_cmd import cmd_mcp
 from aja.cli.commands.pickup import cmd_pickup
-from aja.cli.commands.tui_cmd import cmd_tui, cmd_live, cmd_ui
 from aja.cli.commands.projections import cmd_rebuild_projections
-from aja.cli.commands.ws_cmd import cmd_ws
 from aja.cli.commands.help_cmd import show_help
 
 AGENT_MODE = False

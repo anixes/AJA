@@ -622,7 +622,7 @@ class Planner:
         from aja.planning.generator import generate_candidate_plans_async
         return await generate_candidate_plans_async(goal, current_state, k, mode=mode)
 
-    def _decompose_single(self, goal: str, current_state: Optional[Dict] = None, retrieval_retry: int = 0, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> PlanGraph:
+    def _decompose_single(self, goal: str, current_state: Optional[Dict] = None, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> PlanGraph:
         """
         Phase 14: Multi-Plan Planning Architecture.
         Generates, verifies, scores, and selects the optimal plan.
@@ -653,20 +653,8 @@ class Planner:
         # 1.5 Hybrid Retrieval
         try:
             from aja.retrieval.retriever import retrieve
-            from aja.retrieval.validator import validate_answer
             retrieved_items = retrieve(goal)
-            
-            # 5.2 Reject hallucinated context
-            context_text = "\\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
-            if not validate_answer(goal, context_text):
-                if retrieval_retry < 1:
-                    print("[Planner] Hallucinated context detected. Retrying retrieval.")
-                    return self._decompose_single(goal, current_state, retrieval_retry + 1, mode=mode)
-                else:
-                    print("[Planner] Repeated hallucination detected. Proceeding without context.")
-                    context_text = "No external context available."
-            
-            context_str = context_text
+            context_str = "\\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
             print(f"[Planner] Retrieved {len(retrieved_items)} context items via Hybrid Search.")
         except Exception as e:
             print(f"[Planner] [WARN] Retrieval failed: {e}")
@@ -739,7 +727,7 @@ class Planner:
 
         return final_plan
 
-    async def _decompose_single_async(self, goal: str, current_state: Optional[Dict] = None, retrieval_retry: int = 0, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> PlanGraph:
+    async def _decompose_single_async(self, goal: str, current_state: Optional[Dict] = None, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> PlanGraph:
         """
         Async mirror of _decompose_single.
         """
@@ -770,19 +758,8 @@ class Planner:
         # 1.5 Hybrid Retrieval (off-loop: embedding model load)
         try:
             from aja.retrieval.retriever import retrieve
-            from aja.retrieval.validator import validate_answer
             retrieved_items = await asyncio.to_thread(retrieve, goal)
-
-            context_text = "\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
-            if not validate_answer(goal, context_text):
-                if retrieval_retry < 1:
-                    print("[Planner] Hallucinated context detected. Retrying retrieval.")
-                    return await self._decompose_single_async(goal, current_state, retrieval_retry + 1, mode=mode)
-                else:
-                    print("[Planner] Repeated hallucination detected. Proceeding without context.")
-                    context_text = "No external context available."
-
-            context_str = context_text
+            context_str = "\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
             print(f"[Planner] Retrieved {len(retrieved_items)} context items via Hybrid Search.")
         except Exception as e:
             print(f"[Planner] [WARN] Retrieval failed: {e}")

@@ -288,63 +288,6 @@ async def test_failed_journal_write_rolls_back_status(fake_memory):
 
 
 # --------------------------------------------------------------------------- #
-# 5. MEDIUM: DiscordEnvelope edits detach buttons after resolution
-# --------------------------------------------------------------------------- #
-
-
-def _make_interaction(user_id):
-    edits = []
-
-    async def edit_message(content=None, **kwargs):
-        edits.append({"content": content, **kwargs})
-
-    resp = SimpleNamespace(edit_message=edit_message)
-    inter = SimpleNamespace(user=SimpleNamespace(id=user_id), response=resp, edits=edits)
-    return inter
-
-
-def _make_adapter():
-    from aja.gateway.adapters import discord_envelope as de
-
-    class ConcreteAdapter(de.DiscordEnvelopeAdapter):
-        async def send_message(self, chat_id, text, **kwargs):
-            return None
-
-    return ConcreteAdapter({"token": "t"})
-
-
-def test_resolution_edit_passes_view_none(monkeypatch):
-    from aja.gateway.adapters import discord_envelope as de
-
-    async def fake_resolve(platform, user_id, mission_id, action="approve"):
-        return True, "✅ done"
-
-    monkeypatch.setattr(de, "resolve_approval", fake_resolve)
-    monkeypatch.setattr(de, "is_user_authorized", lambda platform, uid: True)
-
-    adapter = _make_adapter()
-    cb = adapter._make_button_callback("perm:reject:M-XYZ")
-    inter = _make_interaction("999")
-    asyncio.run(cb(inter))
-
-    assert inter.edits == [{"content": "✅ done", "view": None}]
-
-
-def test_unauthorized_edit_passes_view_none(monkeypatch):
-    from aja.gateway.adapters import discord_envelope as de
-
-    monkeypatch.setattr(de, "is_user_authorized", lambda platform, uid: False)
-
-    adapter = _make_adapter()
-    cb = adapter._make_button_callback("perm:approve:M-XYZ")
-    inter = _make_interaction("999")
-    asyncio.run(cb(inter))
-
-    assert len(inter.edits) == 1
-    assert inter.edits[0]["view"] is None
-
-
-# --------------------------------------------------------------------------- #
 # 6. MEDIUM: image attachments are not silently dropped
 # --------------------------------------------------------------------------- #
 

@@ -80,7 +80,6 @@ from aja.api.services.config_store import (  # noqa: E402,F401
     mask_api_key,
     save_config as _save_config_store,
 )
-from aja.api.services.legacy_dashboard import dashboard_unavailable_payload
 from aja.api.services.telegram_gateway import (  # noqa: E402,F401
     _escape_mdv2,
     build_aja_chat_context,
@@ -1913,7 +1912,12 @@ async def create_embeddings(req: EmbeddingsRequest):
 
 def start_dashboard():
     """Compatibility shim for the deprecated dashboard launcher."""
-    payload = dashboard_unavailable_payload()
+    payload = {
+        "ok": False,
+        "status": "deprecated",
+        "message": "Dashboard web UI is deprecated; use the local CLI/TUI surfaces.",
+        "path": str(PROJECT_ROOT / "apps" / "dashboard"),
+    }
     print(f"[!] {payload['message']} ({payload['path']})")
     return payload
 
