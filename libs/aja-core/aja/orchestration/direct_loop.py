@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -384,6 +384,7 @@ async def run_direct_loop(
     workspace_root: Optional[Union[Path, str]] = None,
     run_journal: Optional[Any] = None,
     run_id: Optional[str] = None,
+    context_reminder: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run the single-agent tool-calling loop to completion.
 
@@ -633,6 +634,9 @@ async def run_direct_loop(
                         call_prompt.append({"role": "user", "content": f"[Memory Reminder]\n{lessons_block}"})
             except Exception as e:
                 logger.debug("Lesson ledger query skipped: %s", e)
+
+            if context_reminder and iteration == 1:
+                call_prompt.append({"role": "user", "content": context_reminder})
 
             try:
                 response = await gateway.chat(

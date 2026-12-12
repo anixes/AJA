@@ -694,11 +694,6 @@ class ConversationCore:
                 if spec_inst and specialist.name not in system_prompt:
                     system_prompt = f"{system_prompt}\n\n## Active Role: {specialist.name.upper()}\n{spec_inst}"
 
-        if recall_block:
-            system_prompt = (
-                f"{system_prompt}\n\n{recall_block}" if system_prompt else recall_block
-            )
-
         # Re-scope tool visibility and execution permissions to match the active specialist
         from aja.orchestration.tools.scoped import ScopedToolRegistry, ScopedToolExecutor
         turn_tools_registry = ScopedToolRegistry(self._tools_registry, specialist.get_available_tools())
@@ -718,6 +713,7 @@ class ConversationCore:
                 model=self._model,
                 provider=self._provider,
                 hooks=hooks,
+                context_reminder=recall_block or None,
                 **self._loop_overrides,
             )
 

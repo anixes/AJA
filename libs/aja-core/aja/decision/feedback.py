@@ -8,7 +8,13 @@ from aja.memory.manager import MemoryManager, get_memory_manager
 logger = logging.getLogger("agent.decision.feedback")
 FEEDBACK_DECAY_DAYS = 30
 
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+_manager = _LazyManagerProxy()
+_feedback_table_ready = False
 
 _FEEDBACK_SCHEMA = pa.schema([
     ("objective_hash", pa.string()),
@@ -23,14 +29,16 @@ _FEEDBACK_SCHEMA = pa.schema([
 ])
 
 
-def _init_feedback_table():
+def _ensure_feedback_table():
+    global _feedback_table_ready
+    if _feedback_table_ready:
+        return
     existing = _manager.db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "decision_logs" not in existing:
         _manager.db.create_table("decision_logs", schema=_FEEDBACK_SCHEMA)
-
-_init_feedback_table()
+    _feedback_table_ready = True
 
 
 def get_objective_hash(objective: str) -> str:
@@ -47,6 +55,7 @@ def extract_tags(objective: str) -> str:
 def log_decision_outcome(objective: str, decision_type: str, confidence: float,
                          outcome: str, task_id=None):
     try:
+        _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
         obj_hash = get_objective_hash(objective)
         tags = extract_tags(objective)
@@ -83,6 +92,7 @@ def log_decision_outcome(objective: str, decision_type: str, confidence: float,
 
 def get_recent_decisions(objective: str, limit: int = 10):
     try:
+        _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
         obj_hash = get_objective_hash(objective)
         results = table.search().where(f"objective_hash = '{obj_hash}'").limit(limit).to_list()
@@ -96,6 +106,7 @@ def get_recent_decisions(objective: str, limit: int = 10):
 def get_similar_decisions(objective: str, limit: int = 10):
     """Semantic similarity via LanceDB vector search."""
     try:
+        _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
         # In a real impl, generate a vector here and call table.search(vector)
         # For now, fall back to tag-based match
@@ -136,6 +147,7 @@ def cleanup_old_decisions(ttl_days: int = 30):
     """
     from datetime import timedelta
     try:
+        _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
         cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
         table.delete(f"created_at < '{cutoff}'")

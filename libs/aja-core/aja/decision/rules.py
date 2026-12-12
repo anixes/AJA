@@ -18,7 +18,13 @@ CAUSAL_ACTION_MAP = {
 FAILURE_THRESHOLD = 3
 RULES_DECAY_DAYS = 60
 
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+_manager = _LazyManagerProxy()
+_rules_table_ready = False
 
 _RULES_SCHEMA = pa.schema([
     ("rule_id", pa.string()),
@@ -29,14 +35,16 @@ _RULES_SCHEMA = pa.schema([
     ("created_at", pa.string()),
 ])
 
-def _init_rules_table():
+def _ensure_rules_table():
+    global _rules_table_ready
+    if _rules_table_ready:
+        return
     existing = _manager.db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "decision_rules" not in existing:
         _manager.db.create_table("decision_rules", schema=_RULES_SCHEMA)
-
-_init_rules_table()
+    _rules_table_ready = True
 
 _AUTH_PATTERNS = re.compile(r"(authentication|auth|unauthorized|401|403|invalid.?api.?key|token.?expired|forbidden)", re.I)
 _RATE_PATTERNS = re.compile(r"(rate.?limit|429|too.?many.?request|quota.?exceeded|throttl)", re.I)
@@ -57,6 +65,7 @@ def create_rule(pattern: str, condition_type: str, condition_payload: Dict[str, 
     import uuid
     now = datetime.now(timezone.utc).isoformat()
     try:
+        _ensure_rules_table()
         table = _manager.db.open_table("decision_rules")
         existing = table.search().where(
             f"pattern = '{pattern}' AND condition_type = '{condition_type}' AND action = '{action}'"
@@ -80,6 +89,7 @@ def create_rule(pattern: str, condition_type: str, condition_payload: Dict[str, 
 def check_rules(objective: str, context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     obj_lower = objective.lower()
     try:
+        _ensure_rules_table()
         table = _manager.db.open_table("decision_rules")
         rules = table.to_arrow().to_pylist()
         for rule in reversed(rules):  # latest first
@@ -110,6 +120,7 @@ def check_rules(objective: str, context: Dict[str, Any]) -> Optional[Dict[str, A
 
 def check_rules_for_failure(condition_type: str) -> Optional[str]:
     try:
+        _ensure_rules_table()
         table = _manager.db.open_table("decision_rules")
         results = table.search().where(f"condition_type = '{condition_type}'").to_list()
         if results:

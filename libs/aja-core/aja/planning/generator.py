@@ -11,7 +11,7 @@ to produce K candidates. Also includes diversity filtering and revision logic.
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from aja.planning.models import PlanGraph
 from aja.planning.method_retriever import retrieve_methods, method_fit

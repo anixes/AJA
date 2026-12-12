@@ -654,7 +654,7 @@ class Planner:
         try:
             from aja.retrieval.retriever import retrieve
             retrieved_items = retrieve(goal)
-            context_str = "\\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
+            context_str = "\n".join([f"- {item['content']} (Score: {item.get('score', 0)})" for item in retrieved_items])
             print(f"[Planner] Retrieved {len(retrieved_items)} context items via Hybrid Search.")
         except Exception as e:
             print(f"[Planner] [WARN] Retrieval failed: {e}")
@@ -1019,37 +1019,6 @@ class Planner:
         if hasattr(metrics_system, "metrics"):
             mc = metrics_system.metrics.setdefault("mode_contribution", {})
             mc[sel_mode] = mc.get(sel_mode, 0) + 1
-
-        # Phase 26: Exploration vs Exploitation
-        try:
-            from aja.rl.policy_store import policy_store
-            from aja.runtime.execution.activity import get_activity_context
-            from aja.runtime.replay_guards import replay_safe_random
-            act_ctx = get_activity_context()
-            run_id = act_ctx.run_id if (act_ctx and act_ctx.run_id) else "unmanaged"
-            
-            rand_val = replay_safe_random(run_id, len(plans), "rl_exploration")
-            if rand_val < policy_store.exploration_rate and len(plans) > 1:
-                # Explore: pick a random plan instead of the best one
-                print("[Planner] [RL] Exploring new plan instead of best plan.")
-                candidates = [p for p in plans if p != best_plan]
-                if candidates:
-                    rand_choice_val = replay_safe_random(run_id, len(plans), "rl_choice")
-                    best_plan = candidates[int(rand_choice_val * len(candidates))]
-                    
-            # Part J - Telemetry + Metrics (Track)
-            if hasattr(metrics_system, "metrics"):
-                metrics_system.metrics["avg_reward"] = policy_store.avg_reward
-                metrics_system.metrics["exploration_rate"] = policy_store.exploration_rate
-                
-            # Part K - Drift Control (Critical)
-            # if success rate drops significantly, we reset policy
-            if hasattr(metrics_system, "metrics"):
-                success_rate_beta = metrics_system.metrics.get("success_rate_beta", 1.0)
-                if success_rate_beta < 0.8: # drop > 20%
-                    policy_store.reset_policy()
-        except Exception:
-            logger.exception("[Planner] RL policy update failed")
 
         return best_plan
 
@@ -1465,32 +1434,5 @@ class Planner:
         if hasattr(metrics_system, "metrics"):
             mc = metrics_system.metrics.setdefault("mode_contribution", {})
             mc[sel_mode] = mc.get(sel_mode, 0) + 1
-
-        # Phase 26: Exploration vs Exploitation
-        try:
-            from aja.rl.policy_store import policy_store
-            from aja.runtime.execution.activity import get_activity_context
-            from aja.runtime.replay_guards import replay_safe_random
-            act_ctx = get_activity_context()
-            run_id = act_ctx.run_id if (act_ctx and act_ctx.run_id) else "unmanaged"
-
-            rand_val = replay_safe_random(run_id, len(plans), "rl_exploration")
-            if rand_val < policy_store.exploration_rate and len(plans) > 1:
-                print("[Planner] [RL] Exploring new plan instead of best plan.")
-                candidates = [p for p in plans if p != best_plan]
-                if candidates:
-                    rand_choice_val = replay_safe_random(run_id, len(plans), "rl_choice")
-                    best_plan = candidates[int(rand_choice_val * len(candidates))]
-
-            if hasattr(metrics_system, "metrics"):
-                metrics_system.metrics["avg_reward"] = policy_store.avg_reward
-                metrics_system.metrics["exploration_rate"] = policy_store.exploration_rate
-
-            if hasattr(metrics_system, "metrics"):
-                success_rate_beta = metrics_system.metrics.get("success_rate_beta", 1.0)
-                if success_rate_beta < 0.8:  # drop > 20%
-                    policy_store.reset_policy()
-        except Exception:
-            logger.exception("[Planner] RL policy update failed")
 
         return best_plan

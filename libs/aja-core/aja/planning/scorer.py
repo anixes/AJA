@@ -117,14 +117,6 @@ def score_plan(plan: PlanGraph, verifier_score: float, is_from_method: bool = Fa
     elif penalty > 0:
         score -= penalty
         
-    # Phase 26: RL-lite Policy Bonus
-    try:
-        from aja.rl.policy_store import policy_store
-        policy_bonus = policy_store.get_plan_bonus(plan)
-        score += policy_bonus
-    except Exception:
-        pass
-        
     # Phase 21: Apply Disagreement Penalty
     if disagreement_penalty > 0:
         print(f"[Scorer] Applying disagreement penalty of {disagreement_penalty:.2f} to candidate.")

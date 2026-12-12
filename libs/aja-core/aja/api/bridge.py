@@ -1755,9 +1755,9 @@ async def telegram_polling_loop():
         try:
             url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset={offset}&timeout=30"
 
-            def _fetch():
+            def _fetch(target_url: str = url):
                 try:
-                    with urllib.request.urlopen(url, timeout=35) as response:
+                    with urllib.request.urlopen(target_url, timeout=35) as response:
                         return json.loads(response.read().decode("utf-8"))
                 except Exception as e:
                     return {"ok": False, "error": redact_secrets(str(e))}

@@ -4,7 +4,12 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict
 from aja.memory.manager import MemoryManager, get_memory_manager
 
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+_manager = _LazyManagerProxy()
 
 class ToolGuard:
     """

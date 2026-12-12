@@ -11,7 +11,7 @@ import re
 import yaml
 import hashlib
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Union
+from typing import Optional, List, Dict, Any, Tuple, Union
 from datetime import datetime
 from dataclasses import dataclass, field
 from filelock import FileLock, Timeout as FileLockTimeout

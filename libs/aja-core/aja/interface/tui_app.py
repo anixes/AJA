@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from typing import Any, List, Optional, NamedTuple
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from rich.markup import escape
 from rich.text import Text

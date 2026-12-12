@@ -129,13 +129,13 @@ def cmd_run(
         from aja.orchestration.direct_loop import run_direct_loop
         from aja.orchestration.plan_state import init_plan
         from aja.orchestration.plan_gate import plan_gate
-        from aja.tools.registry import ToolsRegistry
-        from aja.tools.executor import ToolExecutor
+        from aja.orchestration.tools.native import NativeToolRegistry
+        from aja.orchestration.tools.executor import ToolExecutor
 
         active_model = resolve_active_model_string(model)
         gateway = get_gateway(active_model)
-        tools_reg = ToolsRegistry()
-        executor = ToolExecutor(registry=tools_reg)
+        tools_reg = NativeToolRegistry()
+        executor = ToolExecutor()
 
         plan_file: Optional[Path] = None
         if not no_plan:

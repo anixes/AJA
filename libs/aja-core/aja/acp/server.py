@@ -61,7 +61,7 @@ class ACPServer:
 
             self.tools_registry = NativeToolRegistry(engine=None)
         if self.executor is None:
-            from aja.runtime.execution.tool_executor import ToolExecutor
+            from aja.orchestration.tools.executor import ToolExecutor
 
             self.executor = ToolExecutor()
 
@@ -187,7 +187,7 @@ class ACPServer:
             tools_registry=self.tools_registry,
             executor=self.executor,
             session_history=history,
-            auto_verify=True,
+            auto_verify=not self.dry_run,
             dry_run=self.dry_run,
         )
         task = asyncio.create_task(loop_coro)

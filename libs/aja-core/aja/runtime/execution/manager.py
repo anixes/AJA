@@ -27,6 +27,8 @@ from aja.runtime.execution.governance import GovernancePolicy
 from aja.runtime.execution.supervisor import snapshot_process, terminate_tree
 from aja.runtime.execution.workspace import WorkspaceManager
 
+logger = logging.getLogger(__name__)
+
 
 class ExecutionManager:
     """Canonical async execution runtime with streaming and cleanup semantics."""

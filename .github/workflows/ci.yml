@@ -78,7 +78,10 @@ jobs:
           cache: "pip"
 
       - name: Install minimal dependencies
-        run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai
+        run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai ruff
+
+      - name: Ruff critical lint gate
+        run: ruff check --select F821,F823,F402,F404,F631,F632,F633,B023 libs/aja-core packages/aja-copilot/src
 
       - name: Run intent routing regression
         env:
@@ -118,11 +121,11 @@ jobs:
         shell: bash
         run: |
           WHEEL=$(ls dist/aja-*.whl | grep -v aja_native | head -n 1)
-          pip install "${WHEEL}[all]"
+          pip install ./packages/aja-copilot "${WHEEL}[all]"
           pip install pytest anyio psutil
 
       - name: Diagnostic Verification (doctor checks)
-        run: aja doctor --ci || true
+        run: aja doctor --ci
 
       - name: Run Full Test Suite
-        run: python -m pytest tests/python -x --tb=short -m "not e2e"
+        run: python -m pytest tests/python packages/aja-copilot/tests -x --tb=short -m "not e2e"

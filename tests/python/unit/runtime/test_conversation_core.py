@@ -245,18 +245,27 @@ async def test_recall_injection_appears_in_llm_prompt():
             }
         ]
 
+    store = FakeSessionStore()
     gateway = FakeGateway(["got it"])
-    core = make_core(gateway=gateway, recall_fn=recall_fn, recall_enabled=True)
+    core = make_core(
+        gateway=gateway,
+        sessions=store,
+        recall_fn=recall_fn,
+        recall_enabled=True,
+    )
     await drain(core, msg("continue that kafka discussion"))
     call = gateway.calls[0]
-    # Recall is injected via the system role, never polluting chat history.
-    rendered = str(call.get("system") or "") + "\n".join(
-        str(m.get("content")) for m in call["prompt"]
+    # Recall is injected into the ephemeral call_prompt (preserving static system_prompt
+    # for prefix caching) and never persisted into session history.
+    assert "kafka consumer offset reset strategy" not in str(call.get("system") or "")
+    assert any(
+        "kafka consumer offset reset strategy" in str(m.get("content"))
+        for m in call["prompt"]
     )
-    assert "kafka consumer offset reset strategy" in rendered
+    saved_history = store.saved["c1"]["history"]
     assert all(
         "kafka consumer offset reset strategy" not in str(m.get("content"))
-        for m in call["prompt"]
+        for m in saved_history
     )
 
 

@@ -263,7 +263,7 @@ def _html_to_text(html: str) -> str:
     for level in range(1, 4):
         text = re.sub(
             rf"<h{level}\b[^>]*>(.*?)</h{level}>",
-            lambda m: "\n" + "#" * level + " " + re.sub(r"<[^>]+>", "", m.group(1)).strip() + "\n",
+            lambda m, lvl=level: "\n" + "#" * lvl + " " + re.sub(r"<[^>]+>", "", m.group(1)).strip() + "\n",
             text,
             flags=re.S | re.I,
         )

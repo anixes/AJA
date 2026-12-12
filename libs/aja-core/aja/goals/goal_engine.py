@@ -3,7 +3,7 @@ import os
 import re
 import time
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import aja.config
 from aja.config import DATA_DIR
@@ -598,15 +598,6 @@ class GoalEngine:
     async def _step_verifying(self, goal: Goal):
         plan = goal.plan
         try:
-            from aja.rl.policy_store import policy_store
-            if plan:
-                policy_store.update_policy(
-                    plan, {"success": True}, latency=0.1, rollbacks=0, repairs=0
-                )
-        except Exception:
-            pass
-
-        try:
             if plan:
                 from aja.learning.strategy_store import process_strategy_learning
                 process_strategy_learning(goal.objective, plan, {"success": True})
@@ -626,4 +617,22 @@ class GoalEngine:
 
 
 
-goal_engine = GoalEngine()
+_goal_engine_instance: Optional[GoalEngine] = None
+
+
+def get_goal_engine() -> GoalEngine:
+    global _goal_engine_instance
+    if _goal_engine_instance is None:
+        _goal_engine_instance = GoalEngine()
+    return _goal_engine_instance
+
+
+class _LazyGoalEngineProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_goal_engine(), name)
+
+    def __setattr__(self, name: str, value):
+        setattr(get_goal_engine(), name, value)
+
+
+goal_engine = _LazyGoalEngineProxy()

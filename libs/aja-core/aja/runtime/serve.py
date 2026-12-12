@@ -111,12 +111,12 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
         fw_rules = getattr(getattr(CONFIG, "file_watchers", None), "rules", [])
         if fw_rules:
             from aja.core.conversation import ConversationCore
-            from aja.llm import get_gateway_for_model
+            from aja.llm import get_gateway_for_model, resolve_active_model_string
             from aja.orchestration.tools.executor import ToolExecutor
             from aja.orchestration.tools.native import NativeToolRegistry
             from aja.automation.file_watcher import FileWatcherService, FileWatcherRule
 
-            gw, _ = get_gateway_for_model("copilot")
+            gw, _ = get_gateway_for_model(resolve_active_model_string())
             core = ConversationCore(
                 gateway=gw,
                 tools_registry=NativeToolRegistry(),

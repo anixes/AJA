@@ -6,7 +6,12 @@ from aja.memory.manager import MemoryManager, get_memory_manager
 
 logger = logging.getLogger(__name__)
 
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+_manager = _LazyManagerProxy()
 
 
 def log_event(event_type: str, payload: dict):

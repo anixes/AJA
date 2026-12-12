@@ -20,7 +20,13 @@ from typing import Optional, Dict, Any
 from aja.memory.manager import MemoryManager, get_memory_manager
 
 logger = logging.getLogger("agent.decision.failure_analysis")
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+_manager = _LazyManagerProxy()
+_failure_table_ready = False
 
 _FAILURE_SCHEMA = pa.schema([
     ("failure_id", pa.string()),
@@ -33,14 +39,16 @@ _FAILURE_SCHEMA = pa.schema([
 ])
 
 
-def _init_failure_table():
+def _ensure_failure_table():
+    global _failure_table_ready
+    if _failure_table_ready:
+        return
     existing = _manager.db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "task_failures" not in existing:
         _manager.db.create_table("task_failures", schema=_FAILURE_SCHEMA)
-
-_init_failure_table()
+    _failure_table_ready = True
 
 # ── Classifiers (pure regex, zero LLM) ──────────────────────────────────────
 _TOOL_P    = re.compile(r"(subprocess|command not found|filenotfound|no such file|importerror|oserror|permissionerror|timeouterror|connectionerror)", re.I)
@@ -62,6 +70,7 @@ def record_failure(task_id, objective: str, error: str, result: str = "", tracke
     import uuid
     root_cause = classify_root_cause(error, result)
     try:
+        _ensure_failure_table()
         table = _manager.db.open_table("task_failures")
         table.add([{
             "failure_id": uuid.uuid4().hex,
@@ -88,6 +97,7 @@ def record_failure(task_id, objective: str, error: str, result: str = "", tracke
 
 def get_failure_summary() -> Dict[str, Any]:
     try:
+        _ensure_failure_table()
         table = _manager.db.open_table("task_failures")
         rows = table.to_arrow().to_pylist()
         summary: Dict[str, int] = {}
@@ -106,6 +116,7 @@ def cleanup_old_failures(ttl_days: int = 30):
     """
     from datetime import timedelta
     try:
+        _ensure_failure_table()
         table = _manager.db.open_table("task_failures")
         cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
         table.delete(f"created_at < '{cutoff}'")

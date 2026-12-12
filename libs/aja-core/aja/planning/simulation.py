@@ -143,7 +143,7 @@ async def select_best_simulated_plan_async(plans: List[PlanGraph], strategies: L
     results.sort(key=lambda x: x[1], reverse=True)
     return results[0][0]
 
-async def _unused():  # pragma: no cover
+def select_best_simulated_plan(plans: List[PlanGraph], strategies: List[Dict[str, Any]] = None) -> Optional[PlanGraph]:
     """
     Part D & G — Select best plan & Diversity
     """

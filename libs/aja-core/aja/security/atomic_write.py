@@ -25,7 +25,7 @@ from pathlib import Path
 import random
 import time
 import uuid
-from typing import Union
+from typing import Optional, Union
 
 logger = logging.getLogger(__name__)
 

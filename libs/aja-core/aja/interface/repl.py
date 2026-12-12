@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from typing import Any, Awaitable, Callable, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 # Suppress pandas computation/expressions version UserWarnings on Anaconda
 warnings.filterwarnings("ignore", category=UserWarning, module=r"pandas\.core\.computation|numexpr")
@@ -641,19 +641,36 @@ class TerminalREPL:
             return "handled"
         if cmd == "/skills":
             def _skills() -> None:
+                from pathlib import Path
+
+                db_skills = []
                 try:
-                    from aja.cognitive.skills_inventory import list_all_skills
-                    skills = list_all_skills()
+                    from aja.skills.skill_store import SkillStore
+
+                    db_skills = SkillStore().list_skills(limit=50)
                 except Exception:
-                    skills = []
-                if not skills:
-                    self._console.print("[dim]No procedural skills found in ~/.aja/skills/[/dim]")
-                else:
-                    self._console.print(f"[bold cyan]Procedural Skills ({len(skills)}):[/bold cyan]")
-                    for sk in skills:
-                        name = getattr(sk, "name", str(sk))
-                        desc = getattr(sk, "description", "")
+                    db_skills = []
+
+                md_skills = []
+                skills_dir = Path.home() / ".aja" / "skills"
+                if skills_dir.is_dir():
+                    md_skills = sorted(skills_dir.glob("*.md"))
+
+                if not db_skills and not md_skills:
+                    self._console.print("[dim]No skills found in SkillStore or ~/.aja/skills/[/dim]")
+                    return
+
+                if db_skills:
+                    self._console.print(f"[bold cyan]SkillStore Skills ({len(db_skills)}):[/bold cyan]")
+                    for sk in db_skills:
+                        name = sk.get("name") or sk.get("skill_id") or "Unnamed"
+                        desc = sk.get("description") or ""
                         self._console.print(f"  • [yellow]{escape(str(name))}[/yellow]: {escape(str(desc))}")
+
+                if md_skills:
+                    self._console.print(f"[bold cyan]Markdown Skills in ~/.aja/skills/ ({len(md_skills)}):[/bold cyan]")
+                    for path in md_skills:
+                        self._console.print(f"  • [yellow]{escape(path.stem)}[/yellow] ({escape(str(path))})")
 
             self._spawn_fg(asyncio.to_thread(_skills))
             return "handled"

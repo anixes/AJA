@@ -3,8 +3,18 @@ from aja.runtime.events import LanceRuntimeEventSink, RuntimeEventSink
 
 class LanceDBLogger:
     def __init__(self, event_sink: RuntimeEventSink | None = None):
-        self.event_sink = event_sink or LanceRuntimeEventSink()
+        self._event_sink = event_sink
         self._setup_subscriptions()
+
+    @property
+    def event_sink(self) -> RuntimeEventSink:
+        if self._event_sink is None:
+            self._event_sink = LanceRuntimeEventSink()
+        return self._event_sink
+
+    @event_sink.setter
+    def event_sink(self, value: RuntimeEventSink | None) -> None:
+        self._event_sink = value
 
     def _setup_subscriptions(self):
         # Subscribe to all standard events

@@ -4,8 +4,13 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional
 from aja.memory.manager import MemoryManager, get_memory_manager
 
-# Singleton manager
-_manager = get_memory_manager()
+class _LazyManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_memory_manager(), name)
+
+
+# Lazy singleton proxy (avoids LanceDB disk I/O at import time)
+_manager = _LazyManagerProxy()
 
 
 def init_db():

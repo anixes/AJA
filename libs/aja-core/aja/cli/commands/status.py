@@ -46,8 +46,6 @@ def cmd_status(agent_mode: bool = False):
                     or data.get("goal")
                     or data.get("metadata", {}).get("objective", "Active Mission")
                 )
-                if is_stale:
-                    obj = f"[yellow]\\[stale][/yellow] {obj}"
 
                 updated_at = data.get("updated_at")
                 if not updated_at and ts:
@@ -57,6 +55,7 @@ def cmd_status(agent_mode: bool = False):
                     {
                         "id": b.stem,
                         "objective": obj,
+                        "stale": is_stale,
                         "updated_at": updated_at or "-",
                     }
                 )
@@ -107,7 +106,13 @@ def cmd_status(agent_mode: bool = False):
         print(json.dumps(output, indent=2), flush=True)
         return
 
-    print_status(mode, batons, tasks)
+    display_batons = [
+        {**b, "objective": f"[yellow]\\[stale][/yellow] {b['objective']}"}
+        if b.get("stale")
+        else b
+        for b in batons
+    ]
+    print_status(mode, display_batons, tasks)
 
 
 def run_gpu_check():
