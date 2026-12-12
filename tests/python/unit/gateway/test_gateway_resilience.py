@@ -78,6 +78,7 @@ def test_gateway_openai_client_timeout_and_no_sdk_retries(monkeypatch):
             assert client.max_retries == 0
         finally:
             await gw.close()
+        assert client.is_closed()
 
     asyncio.run(main())
 
@@ -93,6 +94,7 @@ def test_adapter_openai_client_timeout_and_no_sdk_retries(monkeypatch):
             assert client.max_retries == 0
         finally:
             await adapter.close()
+        assert client.is_closed()
 
     asyncio.run(main())
 

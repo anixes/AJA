@@ -8,6 +8,7 @@ from .client_factory import (
     llm_timeout_s,
     find_project_root,
     get_async_openai_client,
+    aclose_cached_client,
     clear_client_cache,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "llm_timeout_s",
     "find_project_root",
     "get_async_openai_client",
+    "aclose_cached_client",
     "clear_client_cache",
 ]

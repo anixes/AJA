@@ -27,6 +27,12 @@ def clear_gateway_cache():
     _gateway_cache.clear()
     _provider_gateway_cache.clear()
     _gateway = None
+    try:
+        from aja.gateway.client_factory import clear_client_cache
+
+        clear_client_cache()
+    except Exception:
+        pass
 
 
 def _get_cached_provider_gateway(provider, api_key, base_url=None, extra_headers=None):

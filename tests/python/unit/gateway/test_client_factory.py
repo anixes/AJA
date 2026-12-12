@@ -68,3 +68,52 @@ def test_get_async_openai_client_cached():
         clear_client_cache()
 
     asyncio.run(_run())
+
+
+def test_clear_client_cache_closes_dead_loop_client_and_is_gc_safe():
+    import gc
+
+    clear_client_cache()
+    created = {}
+
+    async def _turn1():
+        created["c1"] = get_async_openai_client("https://api.example.com/v1", "key-dead-loop")
+
+    asyncio.run(_turn1())
+    assert not created["c1"].is_closed()
+
+    clear_client_cache()
+    assert created["c1"].is_closed()
+
+    # Dropping ref and forcing GC inside a brand-new loop must never schedule cross-loop cleanup.
+    created.clear()
+    errors = []
+
+    async def _turn2():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx.get("exception") or ctx))
+        gc.collect()
+        await asyncio.sleep(0)
+
+    asyncio.run(_turn2())
+    assert errors == []
+
+
+def test_get_async_openai_client_prunes_closed_loop_entries():
+    clear_client_cache()
+    clients = {}
+
+    async def _turn1():
+        clients["c1"] = get_async_openai_client("https://api.example.com/v1", "key-rotate")
+
+    asyncio.run(_turn1())
+
+    async def _turn2():
+        clients["c2"] = get_async_openai_client("https://api.example.com/v1", "key-rotate")
+
+    asyncio.run(_turn2())
+
+    assert clients["c1"] is not clients["c2"]
+    assert clients["c1"].is_closed()
+    clear_client_cache()
+    assert clients["c2"].is_closed()

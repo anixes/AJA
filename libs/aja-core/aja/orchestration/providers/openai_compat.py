@@ -55,6 +55,7 @@ _NON_RETRYABLE_STATUS = (400, 404, 422)
 
 
 from aja.gateway.client_factory import (
+    aclose_cached_client,
     llm_timeout_s as _llm_timeout_s,
     backoff_sleep_seconds as _backoff_sleep_seconds,
     backoff_sleep as _backoff_sleep,
@@ -90,6 +91,7 @@ class OpenAICompatAdapter:
         self._backoff_sleep_func = backoff_sleep_func
         self._client: Optional["AsyncOpenAI"] = None
         self._client_loop = None
+        self._owns_cached_client = False
 
     # ------------------------------------------------------------------ auth
 
@@ -115,6 +117,7 @@ class OpenAICompatAdapter:
             "X-Title": "AJA Swarm Toolkit",
         }
         extra_headers.update(getattr(self, "extra_headers", {}) or {})
+        self._owns_cached_client = True
         return get_async_openai_client(
             base_url=self.base_url,
             api_key=self.api_key or "dummy-local-key",
@@ -368,3 +371,12 @@ class OpenAICompatAdapter:
                 logger.debug("[%s] client close error: %s", self.provider, exc)
             self._client = None
             self._client_loop = None
+        if getattr(self, "_owns_cached_client", False):
+            self._owns_cached_client = False
+            try:
+                await aclose_cached_client(
+                    self.base_url,
+                    self.api_key or "dummy-local-key",
+                )
+            except Exception as exc:  # best-effort teardown
+                logger.debug("[%s] cached client close error: %s", self.provider, exc)

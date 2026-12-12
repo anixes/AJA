@@ -85,6 +85,13 @@ def _reset_leaky_singletons():
         clear_gateway_cache()
     except Exception:
         pass
+    if "aja.gateway.client_factory" in sys.modules:
+        try:
+            from aja.gateway.client_factory import clear_client_cache
+
+            clear_client_cache()
+        except Exception:
+            pass
     try:
         from aja.runtime.event_bus import bus
 

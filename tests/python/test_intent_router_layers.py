@@ -31,8 +31,22 @@ async def test_layer2_questions():
     assert await gw.route_intent("Why does this happen?") == "CHAT"
 
 @pytest.mark.anyio
-async def test_layer3_mission_heuristic():
+async def test_layer3_mission_heuristic(monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    import aja.gateway.orchestrator as orchestrator_mod
+
     gw = UnifiedGateway()
-    # Complex mission with shell token "run" and length > 6 words
+    mock_completion = MagicMock(
+        return_value=json.dumps({"intent": "MISSION", "reasoning": "build and install command"})
+    )
+    monkeypatch.setattr(orchestrator_mod, "completion", mock_completion)
+    # Complex mission with shell token "run" and length > 6 words should reach Layer 3 offline
     res = await gw.route_intent("Please run the build script and install all dependencies now", history=[])
-    assert res in ["MISSION", "CHAT"]
+    assert res == "MISSION"
+    mock_completion.assert_called_once()
+
+    # Failure in Layer 3 falls back safely to CHAT without propagating exceptions
+    monkeypatch.setattr(orchestrator_mod, "completion", MagicMock(side_effect=RuntimeError("offline")))
+    assert await gw.route_intent("Please run the build script and install all dependencies now", history=[]) == "CHAT"

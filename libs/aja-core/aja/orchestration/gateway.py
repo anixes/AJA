@@ -27,6 +27,7 @@ except ImportError:
 
 from aja.config import DATA_DIR
 from aja.gateway.client_factory import (
+    aclose_cached_client,
     backoff_sleep,
     backoff_sleep_seconds,
     find_project_root,
@@ -226,6 +227,7 @@ class LLMGateway:
 
         self._adapters: Dict[str, Any] = {}
         self._session: Optional[aiohttp.ClientSession] = None
+        self._owns_cached_openai_client = False
 
         if not self.base_url:
             raise ValueError(
@@ -245,6 +247,9 @@ class LLMGateway:
         if self._session and not self._session.closed:
             await self._session.close()
             self._session = None
+        if getattr(self, "_owns_cached_openai_client", False):
+            self._owns_cached_openai_client = False
+            await aclose_cached_client(self.base_url, self.api_key)
 
     async def close(self) -> None:
         """Alias for aclose() to support standard closing conventions."""
@@ -264,6 +269,7 @@ class LLMGateway:
         return self._session
 
     def _get_openai_client(self) -> Any:
+        self._owns_cached_openai_client = True
         return get_async_openai_client(
             base_url=self.base_url,
             api_key=self.api_key,

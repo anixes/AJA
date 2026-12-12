@@ -10,16 +10,18 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import threading
+import weakref
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from openai import AsyncOpenAI
 except ImportError:
     AsyncOpenAI = None  # type: ignore
 
-# Thread/loop-safe client cache keyed by (base_url, api_key, id(event_loop))
-_CLIENT_CACHE: Dict[Tuple[str, str, int], Any] = {}
+# Thread/loop-safe client cache keyed by (base_url, api_key, id(event_loop)) -> (loop_weakref, client)
+_CLIENT_CACHE: Dict[Tuple[str, str, int], Tuple[weakref.ref, Any]] = {}
 
 
 def llm_timeout_s() -> float:
@@ -54,6 +56,99 @@ def find_project_root() -> Path:
     return Path.cwd()
 
 
+def _is_client_closed(client: Any) -> bool:
+    """Return True if an AsyncOpenAI client (or wrapped httpx client) is closed."""
+    is_closed_fn = getattr(client, "is_closed", None)
+    if callable(is_closed_fn):
+        try:
+            return bool(is_closed_fn())
+        except Exception:
+            pass
+    inner = getattr(client, "_client", None)
+    if inner is not None and hasattr(inner, "is_closed"):
+        return bool(inner.is_closed)
+    return False
+
+
+async def _close_best_effort(client: Any) -> None:
+    """Close an AsyncOpenAI client, swallowing dead-loop transport errors."""
+    if _is_client_closed(client):
+        return
+    close_fn = getattr(client, "close", None) or getattr(client, "aclose", None)
+    if close_fn is None:
+        return
+    try:
+        res = close_fn()
+        if asyncio.iscoroutine(res):
+            await res
+    except Exception:
+        pass
+
+
+def _close_client_off_loop(client: Any) -> None:
+    """Run async client close in a dedicated throwaway loop (safe when another loop is running)."""
+    def _worker() -> None:
+        try:
+            asyncio.run(_close_best_effort(client))
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    thread.join(timeout=2.0)
+
+
+def _close_client_safely(client: Any, loop_ref: Optional[weakref.ref] = None) -> None:
+    """Synchronously close or schedule closure of a cached client without cross-loop leaks."""
+    if _is_client_closed(client):
+        return
+
+    owner_loop = loop_ref() if loop_ref is not None else None
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    if owner_loop is not None and not owner_loop.is_closed():
+        if owner_loop is running_loop:
+            try:
+                owner_loop.create_task(_close_best_effort(client))
+                return
+            except Exception:
+                pass
+        elif running_loop is None and not owner_loop.is_running():
+            try:
+                owner_loop.run_until_complete(_close_best_effort(client))
+                return
+            except Exception:
+                pass
+
+    # Owning loop is closed/gone or a different loop is currently running:
+    # never schedule aclose() onto an unrelated running loop (AsyncHttpxClientWrapper
+    # transport teardown raises RuntimeError('Event loop is closed') on that loop).
+    if running_loop is None:
+        try:
+            asyncio.run(_close_best_effort(client))
+        except Exception:
+            pass
+    else:
+        _close_client_off_loop(client)
+
+
+def _prune_closed_clients() -> None:
+    """Evict and close cached clients whose owning event loops are dead/closed."""
+    stale: List[Tuple[Tuple[str, str, int], weakref.ref, Any]] = []
+    for key, entry in list(_CLIENT_CACHE.items()):
+        loop_ref, client = entry
+        owner_loop = loop_ref()
+        if owner_loop is None or owner_loop.is_closed() or _is_client_closed(client):
+            stale.append((key, loop_ref, client))
+
+    for key, loop_ref, client in stale:
+        _CLIENT_CACHE.pop(key, None)
+        _close_client_safely(client, loop_ref)
+
+
 def get_async_openai_client(
     base_url: str,
     api_key: Optional[str] = None,
@@ -67,6 +162,8 @@ def get_async_openai_client(
     if AsyncOpenAI is None:
         raise RuntimeError("The 'openai' package is required for AsyncOpenAI client creation")
 
+    _prune_closed_clients()
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -76,8 +173,13 @@ def get_async_openai_client(
     resolved_key = api_key or "dummy-local-key"
     cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
 
-    if cache_key in _CLIENT_CACHE:
-        return _CLIENT_CACHE[cache_key]
+    existing = _CLIENT_CACHE.get(cache_key)
+    if existing is not None:
+        loop_ref, cached_client = existing
+        if loop_ref() is loop and not loop.is_closed() and not _is_client_closed(cached_client):
+            return cached_client
+        _CLIENT_CACHE.pop(cache_key, None)
+        _close_client_safely(cached_client, loop_ref)
 
     headers = {
         "HTTP-Referer": "https://github.com/aja",
@@ -94,10 +196,33 @@ def get_async_openai_client(
         max_retries=0,  # Application layer handles retries with backoff_sleep
     )
 
-    _CLIENT_CACHE[cache_key] = client
+    _CLIENT_CACHE[cache_key] = (weakref.ref(loop), client)
     return client
 
 
+async def aclose_cached_client(base_url: str, api_key: Optional[str] = None) -> None:
+    """Pop and close the cached AsyncOpenAI client for the current event loop."""
+    _prune_closed_clients()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    resolved_key = api_key or "dummy-local-key"
+    cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
+    entry = _CLIENT_CACHE.pop(cache_key, None)
+    if entry is None:
+        return
+    loop_ref, client = entry
+    if loop_ref() is loop and not loop.is_closed():
+        await _close_best_effort(client)
+    else:
+        _close_client_safely(client, loop_ref)
+
+
 def clear_client_cache() -> None:
-    """Clear cached AsyncOpenAI client instances (hygiene for testing)."""
+    """Clear and close cached AsyncOpenAI client instances (hygiene for testing)."""
+    entries = list(_CLIENT_CACHE.values())
     _CLIENT_CACHE.clear()
+    for loop_ref, client in entries:
+        _close_client_safely(client, loop_ref)
