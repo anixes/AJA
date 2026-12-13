@@ -115,7 +115,7 @@ class ExplorationController:
 
         # Part C - Forced exploration if a strategy dominates
         if self.total_usages > 10:
-            for strat, count in self.strategy_usage.items():
+            for _strat, count in self.strategy_usage.items():
                 if count / self.total_usages > 0.8:
                     print("[Exploration] Top strategy dominates >80%. Forcing exploration.")
                     return True

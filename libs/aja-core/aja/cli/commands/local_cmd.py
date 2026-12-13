@@ -85,7 +85,7 @@ def cmd_local(args: str = "", console: Optional["Console"] = None) -> None:
     engine_table.add_column("Endpoint", style="dim", width=28)
     engine_table.add_column("Models Ready", justify="right")
 
-    for eng_key, status in statuses.items():
+    for _eng_key, status in statuses.items():
         if status.running:
             stat_str = "[bold green]Running[/]"
             count_str = f"[bold green]{status.models_count}[/] active"

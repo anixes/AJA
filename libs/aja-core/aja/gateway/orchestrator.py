@@ -1123,7 +1123,7 @@ class UnifiedGateway:
         elif intent == "TASK_CAPTURE":
             # Personal-assistant: frictionless task capture
             task_text = re.sub(r"^(remember to|add task|note that)\s*", "", content_stripped, flags=re.IGNORECASE)
-            task = self.aja_memory.create_task({
+            self.aja_memory.create_task({
                 "title": task_text[:120] or content_stripped[:120],
                 "context": content_stripped,
                 "owner": "assistant_capture",

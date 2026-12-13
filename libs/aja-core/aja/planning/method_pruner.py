@@ -72,7 +72,7 @@ def prune_methods(
         by_type.setdefault(t, []).append(m)
 
     methods = []
-    for task_type, group in by_type.items():
+    for _task_type, group in by_type.items():
         group.sort(key=lambda m: m.get("score", 0.0), reverse=True)
         methods.extend(group[:top_k_per_type])
 

@@ -127,7 +127,7 @@ class EventRehydrator:
         except ValueError as e:
             # repair_journal raises ValueError(last_valid_seq) on detected corruption
             last_seq = e.args[0] if e.args else -1
-            raise JournalCorruptionError(self.timeline_path, last_valid_seq=last_seq)
+            raise JournalCorruptionError(self.timeline_path, last_valid_seq=last_seq) from e
 
         # ----------------------------------------------------------------
         # Phase 1 Step 2: Parse manifest and reconstruct ExecutionRequest

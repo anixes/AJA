@@ -47,7 +47,6 @@ class AJAGuard:
         # 1. Strip the command and classify risk before execution.
         classification = self.classify_command(cmd_str)
         root = classification["root"]
-        args = classification["args"]
         needs_analysis = classification["needs_analysis"]
         result: Dict[str, Any] = {
             "status": "failed",

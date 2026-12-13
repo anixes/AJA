@@ -46,7 +46,6 @@ SKINS = {
 }
 
 import threading
-import sys
 
 class AsyncKeyboardInput:
     def __init__(self):

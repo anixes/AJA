@@ -29,7 +29,6 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
     if args:
         parts = args.split()
         p_model = parts[0]
-        w_model = parts[1] if len(parts) > 1 else parts[0]
     else:
         console.print(
             f"\n[bold cyan]Engine: Swarm Agents (Planner):[/] {AJA_PLANNER_MODEL}"
@@ -62,7 +61,7 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
             console.print(f"  {k}) {v}")
 
         p_choice = Prompt.ask(
-            "\nSelect [bold cyan]Swarm Planner[/] option",
+            "\nSelect [bold cyan]Active Model[/] option",
             choices=list(choices_map.keys()),
             default="17",
         )
@@ -75,29 +74,9 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
             cmd_local(console=console)
             return
         elif p_choice == "16":
-            p_model = Prompt.ask("Enter Planner model (e.g. copilot:gpt-4o)")
+            p_model = Prompt.ask("Enter model (e.g. copilot:gpt-4o)")
         else:
             p_model = choices_map[p_choice]
-
-        w_choice = Prompt.ask(
-            "Select [bold cyan]Single Agent Worker[/] option (Press Enter to use same)",
-            choices=list(choices_map.keys()) + [""],
-            default="",
-        )
-
-        if w_choice == "" or w_choice == p_choice:
-            w_model = p_model
-        elif w_choice == "17":
-            return
-        elif w_choice == "15":
-            from aja.cli.commands.local_cmd import cmd_local
-
-            cmd_local(console=console)
-            return
-        elif w_choice == "16":
-            w_model = Prompt.ask("Enter Worker model (e.g. copilot:gpt-4o-mini)")
-        else:
-            w_model = choices_map[w_choice]
 
     def _atomic_write_model_config(target_path: Path, model_name: str) -> None:
         cfg_data = {}

@@ -53,8 +53,7 @@ class BrowserRead(Capability):
         url = inputs.get("url")
         if not url:
             return CapabilityResult(success=False, output={}, error="Missing 'url'")
-        
-        clean = inputs.get("clean", True)
+
         use_standby = inputs.get("use_standby", True)
         
         # 1. Try Primary: Obscura (Lightweight)
@@ -107,7 +106,6 @@ class BrowserRead(Capability):
         html = re.sub(r'<(script|style|header|footer|nav|iframe|svg|canvas).*?>.*?</\1>', '', html, flags=re.DOTALL | re.IGNORECASE)
         
         # 2. Extract and label interactive elements
-        elements = []
         counter = 1
         
         def capture_interactive(match):

@@ -206,5 +206,5 @@ async def run_governed_process(
             stdout, stderr = b"", b""
         if isinstance(err, asyncio.CancelledError):
             raise
-        raise TimeoutError(f"Process timed out after {timeout}s (entire process tree terminated)")
+        raise TimeoutError(f"Process timed out after {timeout}s (entire process tree terminated)") from err
 

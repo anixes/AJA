@@ -93,7 +93,11 @@ def test_anthropic_build_body_uses_translated_tools():
 @pytest.fixture()
 def clean_copilot_state(monkeypatch):
     import aja.copilot_auth as ca
+    import aja_copilot.auth as aca
 
+    monkeypatch.setattr(aca, "_keyring_get", lambda: None)
+    monkeypatch.setattr(aca, "_keyring_set", lambda _tok: False)
+    monkeypatch.setattr(aca, "_try_gh_cli_token", lambda: None)
     monkeypatch.setattr(ca, "_CACHED_RAW_TOKEN", None)
     monkeypatch.setattr(ca, "_jwt_cache", {})
     saved_written = set(ca._ENV_TOKENS_WRITTEN)

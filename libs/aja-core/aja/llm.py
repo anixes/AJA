@@ -284,7 +284,7 @@ def resolve_provider_model(
 
     if provider in ("gate", "constellation"):
         low_m = model_name.lower().replace("-", "").replace(".", "").replace(" ", "").replace("_", "")
-        if not model_name.startswith("constellation/") and not "/" in model_name:
+        if not model_name.startswith("constellation/") and "/" not in model_name:
             if "glm" in low_m:
                 model_name = "constellation/glm-5-3-flash-free"
             elif "qwen" in low_m:

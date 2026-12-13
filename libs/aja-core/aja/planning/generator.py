@@ -32,7 +32,7 @@ def generate_candidate_plans(goal: str, state: Dict, k: int, mode: str = "defaul
 
     # 1. Try retrieving methods first
     method_candidates = retrieve_methods(goal, top_n=k)
-    for m, sim in method_candidates:
+    for m, _sim in method_candidates:
         template = m.get("plan_template")
         if template and template.get("nodes"):
             try:
@@ -113,7 +113,7 @@ async def generate_candidate_plans_async(goal: str, state: Dict, k: int, mode: s
 
     # 1. Try retrieving methods first (off-loop: embedding model load)
     method_candidates = await asyncio.to_thread(retrieve_methods, goal, k)
-    for m, sim in method_candidates:
+    for m, _sim in method_candidates:
         template = m.get("plan_template")
         if template and template.get("nodes"):
             try:

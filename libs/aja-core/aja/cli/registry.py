@@ -192,11 +192,7 @@ class CommandRegistry:
                 if arg in ("--bg", "--dry-run", "--swarm", "--no-plan"):
                     i += 1
                     continue
-                elif arg.startswith("--model="):
-                    model = arg.split("=", 1)[1].strip()
-                    i += 1
-                    continue
-                elif arg.startswith("-m="):
+                elif arg.startswith("--model=") or arg.startswith("-m="):
                     model = arg.split("=", 1)[1].strip()
                     i += 1
                     continue

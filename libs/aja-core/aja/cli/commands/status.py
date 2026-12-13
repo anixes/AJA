@@ -15,7 +15,7 @@ def cmd_status(agent_mode: bool = False):
     """Real-time overview of swarm health and active batons."""
     from aja.memory.manager import get_memory_manager
 
-    mgr = get_memory_manager()
+    get_memory_manager()
 
     # Mode Check
     try:
@@ -60,7 +60,7 @@ def cmd_status(agent_mode: bool = False):
                     }
                 )
             except Exception as e:
-                pass
+                print(f"[dim]Skipping unreadable baton {b.name}: {e}[/dim]")
 
     # Recent Tasks from LanceDB / Arrow
     raw_tasks = []

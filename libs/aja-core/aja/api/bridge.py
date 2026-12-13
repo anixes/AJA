@@ -312,7 +312,7 @@ ws_manager = ConnectionManager()
 
 
 def _setup_event_bus_subscriptions():
-    for event_name, event_type in EVENTS.items():
+    for _event_name, event_type in EVENTS.items():
         def make_handler(etype):
             def handler(payload):
                 ws_manager.broadcast_event(etype, payload)
@@ -505,7 +505,6 @@ def ensure_telegram_secret(secret_header: str | None):
 
 
 async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
-    pending = load_telegram_pending()
     normalized = " ".join((text or "").strip().split())
     lower = normalized.lower()
 
@@ -1032,7 +1031,7 @@ async def create_worker_api(request: Request):
         worker = await asyncio.to_thread(get_aja_memory().create_worker, body)
         return {"ok": True, "worker": worker}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @app.patch("/workers/{worker_id}", dependencies=[Depends(verify_token)])
@@ -1045,7 +1044,7 @@ async def update_worker_api(worker_id: str, request: Request):
         )
         return {"ok": True, "worker": worker}
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 @app.delete("/workers/{worker_id}", dependencies=[Depends(verify_token)])
@@ -1719,8 +1718,8 @@ async def trigger_mission(request: Request):
     """
     try:
         body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=422, detail="Invalid JSON body.")
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid JSON body.") from exc
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="Body must be a JSON object.")
 

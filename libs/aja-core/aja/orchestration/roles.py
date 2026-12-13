@@ -198,7 +198,7 @@ Output ONLY a valid JSON array of step objects with this exact structure:
         completed_steps = 0
 
         for step in steps:
-            step_outcome = await self.execute_step(
+            await self.execute_step(
                 step,
                 tools_registry=tools_registry,
                 executor=executor,

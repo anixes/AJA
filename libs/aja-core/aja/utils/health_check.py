@@ -31,7 +31,6 @@ def get_resource_telemetry() -> dict:
     Returns current CPU, RAM, and VRAM (if NVIDIA) metrics.
     """
     import shutil
-    import os
     
     # CPU & RAM (using basic os/shutil to avoid psutil dependency for now)
     try:

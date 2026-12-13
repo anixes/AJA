@@ -38,7 +38,10 @@ def _default_no_export(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _mock_no_keyring():
-    with patch("aja_copilot.auth._keyring_get", return_value=None):
+    with (
+        patch("aja_copilot.auth._keyring_get", return_value=None),
+        patch("aja_copilot.auth._keyring_set", return_value=False),
+    ):
         yield
 
 

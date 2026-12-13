@@ -122,9 +122,9 @@ class TokenManager:
         """
         try:
             loop = asyncio.get_running_loop()
-        except RuntimeError:
+        except RuntimeError as exc:
             # No running loop; this should not happen in async context but handle gracefully
-            raise RuntimeError("No running event loop. Call get_token() from an async context.")
+            raise RuntimeError("No running event loop. Call get_token() from an async context.") from exc
 
         loop_id = id(loop)
 

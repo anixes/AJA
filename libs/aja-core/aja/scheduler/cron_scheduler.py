@@ -577,7 +577,7 @@ class CronScheduler:
         retried once before giving up (logged, never raised).
         """
         last_exc: Optional[Exception] = None
-        for attempt in range(2):
+        for _attempt in range(2):
             try:
                 job = self.store.get_task(job_id)
                 if not job:
@@ -725,7 +725,6 @@ class CronScheduler:
                         continue
                         
                     expr = meta.get("schedule_expr", "")
-                    last_run = meta.get("last_run", 0.0)
                     last_run_tick = meta.get("last_run_tick", 0)
                     
                     is_due = False

@@ -9,7 +9,7 @@ def critique_plan(plan: PlanGraph, state: dict) -> dict:
 
     for node in plan.nodes:
         # Missing preconditions
-        for key, val in getattr(node, "preconditions", {}).items():
+        for key, _val in getattr(node, "preconditions", {}).items():
             if key not in state:
                 issues.append({
                     "type": "missing_precondition",

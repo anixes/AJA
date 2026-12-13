@@ -69,8 +69,7 @@ class DaemonManager:
         else:
             creationflags = 0
 
-        log_handle = open(self.log_file, "a", encoding="utf-8")
-        try:
+        with open(self.log_file, "a", encoding="utf-8") as log_handle:
             # Spawn gateway and worker as child processes
             gateway_proc = subprocess.Popen(
                 [PYTHON, "-u", "-m", "aja.gateway.server"],
@@ -91,8 +90,6 @@ class DaemonManager:
                 stdout=log_handle,
                 stderr=log_handle,
             )
-        finally:
-            log_handle.close()
 
         meta = {
             "pid": gateway_proc.pid,

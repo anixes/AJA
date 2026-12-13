@@ -84,7 +84,7 @@ class MemoryNote:
         try:
             frontmatter_data = yaml.safe_load(frontmatter_str) or {}
         except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML frontmatter in {file_path}: {e}")
+            raise ValueError(f"Invalid YAML frontmatter in {file_path}: {e}") from e
         
         # Extract fields with defaults
         note_id = frontmatter_data.get("id", "")

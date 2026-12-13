@@ -479,7 +479,7 @@ class LLMGateway:
                         model=model,
                         status_code=status_code or 401,
                         cause=e,
-                    )
+                    ) from e
                 if isinstance(status_code, int) and 400 <= status_code < 500 and status_code not in (401, 403, 429):
                     logger.error(
                         "[Gateway Facade] Non-retryable provider error (%s %s): %s",
@@ -535,7 +535,7 @@ class LLMGateway:
                         model=model,
                         status_code=status_code or 401,
                         cause=exc,
-                    )
+                    ) from exc
                 if isinstance(status_code, int) and 400 <= status_code < 500 and status_code not in (401, 403, 429):
                     logger.error(
                         "[Gateway Facade] Non-retryable provider error (%s %s): %s",
@@ -610,7 +610,7 @@ class LLMGateway:
                         model=model,
                         status_code=status_code or 401,
                         cause=e,
-                    )
+                    ) from e
                 if yielded_any:
                     raise
                 logger.debug("[Gateway Facade] Adapter stream failed (%s), trying direct client stream", e)
@@ -650,7 +650,7 @@ class LLMGateway:
                     model=model,
                     status_code=status_code or 401,
                     cause=exc,
-                )
+                ) from exc
             logger.error("[Gateway Facade] Direct client stream failed: %s", redact_secrets(str(exc)))
             raise
 

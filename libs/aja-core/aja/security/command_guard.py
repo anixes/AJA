@@ -351,20 +351,22 @@ def _classify_single(command: str) -> Dict[str, Any]:
             if not ctx:
                 safe_system_prefixes.append(str(PROJECT_ROOT.resolve()))
 
+            def _is_within_prefix(path_str: str, prefix: str) -> bool:
+                try:
+                    cand = Path(os.path.normcase(str(Path(path_str).resolve())))
+                    base = Path(os.path.normcase(str(Path(prefix).resolve())))
+                    return cand == base or cand.is_relative_to(base)
+                except Exception:
+                    return False
+
             for token in args:
-                # Ignore Windows switch flags like /c, /s, /q
-                if os.name == "nt" and re.match(r"^/[a-zA-Z]$", token):
+                # Ignore Windows cmd switch flags like /c, /s, /q
+                if (os.name == "nt" or root.lower() in ("cmd", "cmd.exe")) and re.match(r"^/[a-zA-Z]$", token):
                     continue
 
                 if re.match(r"^[a-zA-Z]:[\\/]", token) or (token.startswith("/") and not token.startswith("/dev/")):
-                    # Check canonical resolved path if path exists
-                    try:
-                        resolved_token = str(Path(token).resolve())
-                    except Exception:
-                        resolved_token = token
-
                     is_safe = any(
-                        token.lower().startswith(prefix.lower()) or resolved_token.lower().startswith(prefix.lower())
+                        _is_within_prefix(token, prefix)
                         for prefix in safe_system_prefixes
                         if prefix
                     )

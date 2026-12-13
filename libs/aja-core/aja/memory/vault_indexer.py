@@ -74,8 +74,6 @@ class MarkdownHeadingChunker:
         h1_h2_pattern = re.compile(r'^(#{1,2}\s+[^\n]+)', re.MULTILINE)
         splits = h1_h2_pattern.split(clean_text)
 
-        current_heading = note_id
-        current_hierarchy = [note_id]
         raw_sections: List[Tuple[str, List[str], str]] = []
 
         if splits and splits[0].strip() and not h1_h2_pattern.match(splits[0]):
@@ -329,10 +327,9 @@ class VaultIndexer:
             lancedb_table = self.multimodal.db.open_table(self.multimodal.table_name)
             rows = []
             now_ts = time.time()
-            bge_dim = self.multimodal.DEFAULT_BGE_DIM
             gemma_dim = self.multimodal.DEFAULT_GEMMA_DIM
 
-            for chunk, vec in zip(chunks, vectors):
+            for chunk, vec in zip(chunks, vectors, strict=True):
                 rows.append({
                     "bge_vector": vec,
                     "gemma_vector": [0.0] * gemma_dim,

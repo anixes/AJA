@@ -72,7 +72,7 @@ class KanbanBoard:
                         objs = filtered["objective"].to_pylist()
                         cols[s] = [
                             {"task_id": tid, "objective": obj}
-                            for tid, obj in zip(ids, objs)
+                            for tid, obj in zip(ids, objs, strict=True)
                         ]
         except Exception:
             pass

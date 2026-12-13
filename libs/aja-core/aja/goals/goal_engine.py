@@ -576,7 +576,8 @@ class GoalEngine:
                 "completed_steps": goal.progress.get("completed_steps", []),
                 "system_operational": True,
             }
-            fb = verify_plan(plan, state=state) if (plan and hasattr(plan, "goal")) else None
+            if plan and hasattr(plan, "goal"):
+                verify_plan(plan, state=state)
             c_score = critic_score(plan, critique_plan(plan, {})) if (plan and hasattr(plan, "nodes")) else 1.0
             confidence = getattr(plan, "confidence", max(0.0, c_score * (1.0 - risk * 0.5)))
 

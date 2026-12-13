@@ -62,7 +62,7 @@ class _SafeExprEvaluator(ast.NodeVisitor):
 
     def visit_Compare(self, node: ast.Compare) -> bool:
         left = self.visit(node.left)
-        for op, comparator in zip(node.ops, node.comparators):
+        for op, comparator in zip(node.ops, node.comparators, strict=True):
             fn = _CMP_OPS.get(type(op))
             if fn is None:
                 raise ValueError(f"unsupported comparison operator: {type(op).__name__}")
@@ -111,10 +111,7 @@ def _evaluate_expression(expr: str, state: dict) -> bool:
 def _parse_yes_no(text: str) -> bool:
     lowered = text.strip().lower()
     head = lowered.splitlines()[0] if lowered else ""
-    for token in ("yes", "y,", "y.", "true"):
-        if head.startswith(token):
-            return True
-    return False
+    return any(head.startswith(token) for token in ("yes", "y,", "y.", "true"))
 
 
 class ConditionEvaluator:

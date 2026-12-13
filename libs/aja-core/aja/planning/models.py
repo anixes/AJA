@@ -172,7 +172,7 @@ class PlanNode(BaseModel):
         
         # Effect Healing: LLMs often put logic in 'outputs' instead of 'effects'
         if not d.get("effects") and d.get("outputs"):
-            d["effects"] = {k: True for k in d["outputs"].keys()}
+            d["effects"] = {k: True for k in d["outputs"]}
             
         return cls.model_validate(d)
 
@@ -254,7 +254,7 @@ class PlanGraph(BaseModel):
         node_ids = {n.id for n in graph.nodes}
         output_key_map = {}
         for n in graph.nodes:
-            for k in n.outputs.keys():
+            for k in n.outputs:
                 output_key_map[k] = n.id
                 
         for n in graph.nodes:
@@ -280,9 +280,7 @@ class PlanGraph(BaseModel):
         for n in graph.nodes:
             for cid in n.children:
                 parent_map[cid] = n.id
-                
-        compound_ids = {n.id for n in graph.nodes if n.is_compound}
-        
+
         for n in graph.nodes:
             # 3a. Remove parent from dependencies
             if n.id in parent_map:

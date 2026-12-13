@@ -311,8 +311,8 @@ class TerminalREPL:
             try:
                 from prompt_toolkit import PromptSession
                 from prompt_toolkit.application import Application
-            except ImportError:  # pragma: no cover - prompt_toolkit is a dep
-                raise RuntimeError("prompt_toolkit is required for interactive input")
+            except ImportError as exc:  # pragma: no cover - prompt_toolkit is a dep
+                raise RuntimeError("prompt_toolkit is required for interactive input") from exc
 
             def _send(event):  # type: ignore[no-untyped-def]
                 event.app.exit(result=event.app.current_buffer.text)

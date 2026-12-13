@@ -84,9 +84,9 @@ def log_decision_outcome(objective: str, decision_type: str, confidence: float,
                 try:
                     from aja.decision.rules import extract_rule_from_failures
                     extract_rule_from_failures(objective, {})
-                except Exception as ex:
+                except Exception:
                     logger.warning("Failed to extract rule", exc_info=True)
-    except Exception as e:
+    except Exception:
         logger.warning("Failed to log outcome", exc_info=True)
 
 
@@ -98,7 +98,7 @@ def get_recent_decisions(objective: str, limit: int = 10):
         results = table.search().where(f"objective_hash = '{obj_hash}'").limit(limit).to_list()
         results.sort(key=lambda r: r["created_at"], reverse=True)
         return results
-    except Exception as e:
+    except Exception:
         logger.warning("Failed to retrieve history", exc_info=True)
         return []
 
@@ -124,7 +124,7 @@ def get_similar_decisions(objective: str, limit: int = 10):
                 seen.add(key)
                 unique.append(r)
         return unique[:limit]
-    except Exception as e:
+    except Exception:
         logger.warning("Failed to get similar decisions", exc_info=True)
         return []
 

@@ -31,13 +31,13 @@ import pytest
 
 try:
     from aja_copilot.token_manager import TokenData, TokenManager
-except ModuleNotFoundError:
+except ModuleNotFoundError as exc:
     # Fallback: try importing from a different location structure
     # Some projects have the package directly in root or under a different name
     raise ImportError(
         f"Could not import 'aja_copilot'. Project root: {project_root}. "
         f"Please ensure the package is installed or accessible via sys.path."
-    )
+    ) from exc
 
 
 @pytest.fixture

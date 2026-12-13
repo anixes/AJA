@@ -537,7 +537,7 @@ class EmbeddingService:
                 ]
             else:
                 computed = [self._mock_embed(t) for t in batch_texts]
-            for i, vec in zip(missing, computed):
+            for i, vec in zip(missing, computed, strict=True):
                 _cache_put(texts[i], vec)
                 results[i] = vec
 

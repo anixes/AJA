@@ -171,12 +171,7 @@ class AuthCircuitBreaker:
         async with self._async_lock:
             with self._lock:
                 current_state = self._get_current_state_locked()
-                if current_state == CircuitState.CLOSED:
-                    return True
-                elif current_state == CircuitState.HALF_OPEN:
-                    return True
-                else:
-                    return False
+                return current_state in (CircuitState.CLOSED, CircuitState.HALF_OPEN)
 
     async def record_success_async(self) -> None:
         """Async version of record_success."""

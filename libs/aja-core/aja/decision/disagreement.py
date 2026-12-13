@@ -83,10 +83,7 @@ def is_outlier(p: PlanGraph, plans: List[PlanGraph]) -> bool:
 
 def minority_veto(plans: List[PlanGraph]) -> bool:
     """If ANY plan strongly contradicts others → trigger veto."""
-    for p in plans:
-        if is_outlier(p, plans):
-            return True
-    return False
+    return any(is_outlier(p, plans) for p in plans)
 
 # Global metrics tracker for Phase 21
 metrics = {

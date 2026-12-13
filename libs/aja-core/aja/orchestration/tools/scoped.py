@@ -201,7 +201,7 @@ class ScopedToolExecutor:
         if allowed_calls and hasattr(self._inner, "dispatch_tool_calls"):
             sub_calls = [tc for _, tc in allowed_calls]
             sub_results = await self._inner.dispatch_tool_calls(tool_calls=sub_calls, **kwargs)
-            for (idx, _), res in zip(allowed_calls, sub_results or []):
+            for (idx, _), res in zip(allowed_calls, sub_results or [], strict=False):
                 results_map[idx] = res
 
         # Re-assemble results in original call order

@@ -54,7 +54,7 @@ class MobileMDRenderer:
             heading = cells[0] if cells and cells[0] else f"Item {index}"
             
             rendered_rows.append(f"**{heading}**")
-            for header, value in zip(headers, cells):
+            for header, value in zip(headers, cells, strict=False):
                 if value and value != heading:
                     rendered_rows.append(f"• {header}: {value}")
         

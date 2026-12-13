@@ -115,9 +115,9 @@ def cmd_run(
             try:
                 asyncio.run(engine.plan_and_execute_batons(objective))
                 return
-            except KeyboardInterrupt:
+            except KeyboardInterrupt as exc:
                 console.print("\n[yellow]⚠ Mission interrupted by user.[/]")
-                raise SystemExit(130)
+                raise SystemExit(130) from exc
             except Exception as e:
                 print_error(f"Swarm Execution Error: {e}")
                 raise SystemExit(1) from e
@@ -184,10 +184,10 @@ def cmd_run(
             asyncio.run(_run_harness())
     except WorkspaceLockError as e:
         print_error(str(e))
-        raise SystemExit(1)
-    except KeyboardInterrupt:
+        raise SystemExit(1) from e
+    except KeyboardInterrupt as exc:
         console.print("\n[yellow]⚠ Mission interrupted by user.[/]")
-        raise SystemExit(130)
+        raise SystemExit(130) from exc
     except SystemExit:
         raise
     except Exception as e:

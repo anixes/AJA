@@ -341,7 +341,7 @@ class TelegramAdapter(BasePlatformAdapter):
             except asyncio.CancelledError:
                 pass
             self._dispatcher_task = None
-        for chat_id, task in list(self._tail_tasks.items()):
+        for _chat_id, task in list(self._tail_tasks.items()):
             task.cancel()
         self._tail_tasks.clear()
         # Unsubscribe bus handlers registered in start() so stopped adapters
@@ -613,7 +613,6 @@ class TelegramAdapter(BasePlatformAdapter):
             yield event
 
     def _make_event_handler(self, event_name: str):
-        loop = asyncio.get_event_loop()
         def handler(payload: dict):
             try:
                 event_id = uuid.uuid4().hex[:8]

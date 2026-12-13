@@ -167,7 +167,6 @@ class DirectSession:
         """
         parts = raw.strip().split(" ", 1)
         cmd = parts[0].lower()
-        args = parts[1] if len(parts) > 1 else ""
 
         if cmd in ("/exit", "/quit"):
             console.print("\n[bold cyan]AJA:[/] Farewell. Session closed. Standing by.")

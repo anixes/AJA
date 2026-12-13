@@ -110,9 +110,9 @@ class SwarmEngine:
         # 1. Initialize Direct Tool Executor
         from aja.runtime.execution.activity import ActivityContext, set_activity_context
         from aja.runtime.execution.sequencer import TelemetryEmitter, EventSequencer
-        from aja.config import PROJECT_ROOT, DATA_DIR
-        
-        direct_root = DATA_DIR / "executions" / "direct"
+        import aja.config as _aja_config
+
+        direct_root = _aja_config.DATA_DIR / "executions" / "direct"
         sequencer = EventSequencer("direct")
         emitter = TelemetryEmitter(direct_root, sequencer)
         
@@ -191,7 +191,7 @@ class SwarmEngine:
                 time.sleep(5)
         except KeyboardInterrupt:
             logger.warning("Recalling the swarm. Terminating all agents...")
-            for territory, process in self.workers.items():
+            for _territory, process in self.workers.items():
                 process.terminate()
             logger.info("Swarm offline.")
 

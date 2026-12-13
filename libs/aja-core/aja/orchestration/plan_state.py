@@ -193,7 +193,7 @@ class PlanFileLock:
                 if time.time() - t0 > self.timeout:
                     raise PlanLockError(
                         f"Timed out after {self.timeout}s waiting for lock: {self.lock_path}"
-                    )
+                    ) from None
                 time.sleep(0.05)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -230,7 +230,7 @@ def _atomic_write(target_path: Path, content: str) -> None:
     try:
         tmp_path.write_bytes(encoded)
 
-        for attempt in range(3):
+        for _attempt in range(3):
             try:
                 os.replace(str(tmp_path), str(target))
                 replace_succeeded = True
@@ -246,11 +246,11 @@ def _atomic_write(target_path: Path, content: str) -> None:
         # Post-write SHA-256 verification (with Windows scanner retry)
         written_bytes: Optional[bytes] = None
         backoff = 0.05
-        for attempt in range(3):
+        for _attempt in range(3):
             try:
                 written_bytes = target.read_bytes()
                 break
-            except PermissionError as e:
+            except PermissionError:
                 time.sleep(backoff)
                 backoff *= 2
 

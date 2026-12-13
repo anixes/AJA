@@ -234,7 +234,7 @@ class MethodStore:
         Old format: { "method_name": ["subtask1", "subtask2", ...] }
         """
         migrated = []
-        for name, subtasks in old.items():
+        for name, _subtasks in old.items():
             migrated.append({
                 "id": name,
                 "task_type": "unknown",

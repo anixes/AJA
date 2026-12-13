@@ -30,7 +30,7 @@ def cmd_pickup(code: str):
 
     print_success(f"Baton verified. Resuming objective: {state['objective']}")
 
-    engine = SwarmEngine()
+    SwarmEngine()
     console.print(
         f"[bold cyan]AJA:[/] Resuming mission logic for: [italic]{state['objective']}[/italic]"
     )

@@ -139,11 +139,12 @@ async def send_documents(
             if size > MAX_DOCUMENT_BYTES:
                 failed.append(f"{p.name}: too large ({size // (1024*1024)} MB)")
                 continue
-            await bot.send_document(
-                chat_id=chat_id,
-                document=open(p, "rb"),
-                caption=caption if p is paths[-1] else "",
-            )
+            with open(p, "rb") as document_handle:
+                await bot.send_document(
+                    chat_id=chat_id,
+                    document=document_handle,
+                    caption=caption if p is paths[-1] else "",
+                )
             delivered.append(p)
         except Exception as e:
             logger.warning("Document send failed for %s: %s", p, e)

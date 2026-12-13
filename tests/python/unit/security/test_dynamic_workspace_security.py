@@ -66,6 +66,15 @@ def test_command_guard_dynamic_workspace_boundary(isolated_workspaces):
         res_cross = classify_command(cmd_cross)
         assert res_cross["decision"] == "ask", "Cross-workspace access should require confirmation"
         assert any("outside the workspace root" in r for r in res_cross["reasons"])
+
+        # Sibling directory sharing the workspace prefix must still be flagged out-of-bounds
+        ws_sibling = ws_a.parent / f"{ws_a.name}_evil"
+        ws_sibling.mkdir(exist_ok=True)
+        evil_file = ws_sibling / "secret.py"
+        evil_file.write_text("secret")
+        res_sibling = classify_command(f'cat "{evil_file}"')
+        assert res_sibling["decision"] == "ask", "Sibling prefix path must not bypass workspace boundary"
+        assert any("outside the workspace root" in r for r in res_sibling["reasons"])
     finally:
         reset_current_workspace(token_a)
 

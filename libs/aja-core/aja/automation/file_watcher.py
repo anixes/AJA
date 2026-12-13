@@ -97,7 +97,7 @@ class FileWatcherService:
         from watchdog.observers import Observer
 
         observer = Observer()
-        for i, rule in enumerate(self.rules):
+        for _i, rule in enumerate(self.rules):
             if not rule.enabled:
                 continue
             handler = _DebouncedHandler(rule, self)

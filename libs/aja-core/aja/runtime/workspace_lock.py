@@ -204,7 +204,7 @@ class WorkspaceLock:
         try:
             fd = os.open(str(self.lock_path), flags, 0o644)
         except OSError as exc:
-            raise WorkspaceLockError(f"Could not open workspace lockfile '{self.lock_path}': {exc}")
+            raise WorkspaceLockError(f"Could not open workspace lockfile '{self.lock_path}': {exc}") from exc
 
         # Attempt kernel-level advisory lock
         if not self._lock_fd(fd):

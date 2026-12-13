@@ -40,17 +40,13 @@ def read_key(timeout: float = 0.05) -> Optional[str]:
                 ch = msvcrt.getch()
                 if ch in (b"\x00", b"\xe0"):  # Special / Arrow key prefix
                     ch2 = msvcrt.getch()
-                    if ch2 == b"H":
-                        return "up"
-                    elif ch2 == b"P":
-                        return "down"
-                    elif ch2 == b"K":
-                        return "left"
-                    elif ch2 == b"M":
-                        return "right"
-                    elif ch2 == b"S":
-                        return "delete"
-                    return None
+                    return {
+                        b"H": "up",
+                        b"P": "down",
+                        b"K": "left",
+                        b"M": "right",
+                        b"S": "delete",
+                    }.get(ch2)
                 elif ch == b"\r":
                     return "enter"
                 elif ch == b"\t":
@@ -92,14 +88,9 @@ def read_key(timeout: float = 0.05) -> Optional[str]:
                     ch2 = sys.stdin.read(1)
                     if ch2 == "[":
                         ch3 = sys.stdin.read(1)
-                        if ch3 == "A":
-                            return "up"
-                        elif ch3 == "B":
-                            return "down"
-                        elif ch3 == "C":
-                            return "right"
-                        elif ch3 == "D":
-                            return "left"
+                        arrow = {"A": "up", "B": "down", "C": "right", "D": "left"}.get(ch3)
+                        if arrow is not None:
+                            return arrow
                 return "escape"
             elif ch == "\r" or ch == "\n":
                 return "enter"

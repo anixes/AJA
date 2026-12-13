@@ -30,7 +30,7 @@ async def _run_local_direct_loop(
     from aja.llm import get_gateway_for_model
     from aja.runtime.mission_journal import MissionJournal
 
-    journal = MissionJournal(mission_id)
+    MissionJournal(mission_id)
     executor = ToolExecutor()
     registry = NativeToolRegistry(engine=None)
 

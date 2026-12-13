@@ -567,8 +567,6 @@ class TestCopilotAdapterCircuitBreakerIntegration:
         exc_500 = RuntimeError("Server Error")
         setattr(exc_500, "status_code", 500)
 
-        exc_value = ValueError("Bad value")
-
         with patch.object(
             type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
         ) as mock_parent_chat:

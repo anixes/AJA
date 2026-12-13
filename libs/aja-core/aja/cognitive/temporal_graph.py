@@ -307,7 +307,6 @@ class BiTemporalEntityGraph:
 
     def search_entities(self, query: str, limit: int = 10, only_active: bool = True) -> List[TemporalEntity]:
         """Full-text keyword search across active or historical entities."""
-        now = self._now()
         fts_q = self._sanitize_fts_query(query)
         escaped_query = query.strip().replace('%', r'\%').replace('_', r'\_')
         like_q = f"%{escaped_query}%"

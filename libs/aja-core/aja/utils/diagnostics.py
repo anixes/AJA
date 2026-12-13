@@ -55,25 +55,19 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
                 # installs importable module "winpty".
                 try:
                     import pywinpty  # noqa: F401
-                    has_pty = True
                 except ImportError:
                     import winpty  # noqa: F401
-                    has_pty = True
                 pty_msg = "Windows ConPTY active via pywinpty"
             except ImportError:
-                has_pty = False
                 pty_msg = "Windows ConPTY inactive (pywinpty missing, falling back to PipeTransport)"
         else:
             # POSIX pseudo-terminal is always natively supported by standard library
-            has_pty = True
             pty_msg = "POSIX pseudo-terminal natively supported"
         
         try:
-            import pyarrow
-            has_arrow = True
+            import pyarrow  # noqa: F401
             arrow_msg = "PyArrow zero-copy buffer mapping supported"
         except ImportError:
-            has_arrow = False
             arrow_msg = "PyArrow missing (falling back to standard IPC disk read/write)"
 
         checks.append(("Execution Transport", True, f"PTY: {pty_msg} | Arrow: {arrow_msg}"))

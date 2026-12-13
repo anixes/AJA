@@ -138,11 +138,11 @@ class TelemetryEmitter:
             try:
                 length = int(len_str, 16)
                 crc = int(crc_str, 16)
-            except ValueError:
+            except ValueError as exc:
                 if is_last_line or is_last_line_truncated:
                     corrupt_found = True
                     break
-                raise ValueError(last_seq)
+                raise ValueError(last_seq) from exc
             
             try:
                 if len(payload) < length and (is_last_line or is_last_line_truncated):
@@ -161,11 +161,11 @@ class TelemetryEmitter:
                         # If JSON parsed successfully and length matches perfectly, this is a fully complete
                         # line but with corrupt CRC. We must treat it as corrupt, not truncated.
                         raise ValueError(last_seq)
-                    except json.JSONDecodeError:
+                    except json.JSONDecodeError as exc:
                         if is_last_line:
                             corrupt_found = True
                             break
-                        raise ValueError(last_seq)
+                        raise ValueError(last_seq) from exc
                 
                 data = json.loads(payload)
                 last_seq = max(last_seq, data.get("sequence", -1))
@@ -176,12 +176,12 @@ class TelemetryEmitter:
                 if is_last_line or is_last_line_truncated:
                     corrupt_found = True
                     break
-                raise ValueError(last_seq)
-            except Exception:
+                raise ValueError(last_seq) from e
+            except Exception as exc:
                 if is_last_line or is_last_line_truncated:
                     corrupt_found = True
                     break
-                raise ValueError(last_seq)
+                raise ValueError(last_seq) from exc
 
         if corrupt_found:
             # Rewrite the journal to drop corrupted/truncated frames
