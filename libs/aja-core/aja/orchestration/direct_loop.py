@@ -242,7 +242,12 @@ def _find_missing_deliverables(content: str) -> List[str]:
     for p_str in claimed_paths:
         # Exclude temporary, scratch, and log files from mandatory deliverable checks
         norm_p = p_str.replace("\\", "/").lower()
-        if any(scratch_dir in norm_p for scratch_dir in ("/scratch/", "scratch/", "/tmp/", ".tmp", "/logs/", ".log")):
+        is_tmp_scratch = norm_p.startswith("tmp/") or (
+            "/tmp/" in norm_p and "/pytest-of-" not in norm_p
+        )
+        if is_tmp_scratch or any(
+            scratch_dir in norm_p for scratch_dir in ("/scratch/", "scratch/", ".tmp", "/logs/", ".log")
+        ):
             continue
         try:
             p = Path(p_str)

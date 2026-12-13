@@ -91,6 +91,16 @@ def test_find_missing_deliverables_resolves_active_workspace(tmp_path: Path):
         reset_current_workspace(token)
 
 
+def test_find_missing_deliverables_checks_linux_pytest_tmp_path():
+    posix_tmp = "/tmp/pytest-of-runner/pytest-0/test_case/missing_output.ipynb"
+    content = f"Saved as: **{posix_tmp}**"
+    missing = _find_missing_deliverables(content)
+    assert posix_tmp in missing
+
+    scratch_tmp = "Saved as: tmp/ephemeral.txt and logs/run.log"
+    assert _find_missing_deliverables(scratch_tmp) == []
+
+
 
 def test_write_file_auto_wraps_ipynb(tmp_path: Path):
     import aja.config

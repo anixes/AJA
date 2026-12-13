@@ -90,7 +90,10 @@ def test_plan_fallback_on_invalid_json():
     asyncio.run(_run())
 
 
-def test_run_heterogeneous_mission_e2e():
+def test_run_heterogeneous_mission_e2e(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+
     async def _run():
         plan_data = [
             {

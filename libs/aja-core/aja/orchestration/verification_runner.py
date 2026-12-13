@@ -138,8 +138,8 @@ def verify_file_syntax(path: Path) -> Tuple[bool, Optional[str]]:
     if b"\x00" in raw_bytes:
         return False, f"- {path.name}: File contains null bytes (binary corruption detected)"
 
-    # 2. Zero-byte code/config file check
-    if len(raw_bytes) == 0:
+    # 2. Zero-byte code/config file check (allow empty __init__.py package markers)
+    if len(raw_bytes) == 0 and path.name != "__init__.py":
         return False, f"- {path.name}: Zero-byte empty code or configuration file detected"
 
     try:
@@ -280,6 +280,14 @@ def verify_syntax_in_workspace(
         "dist",
         ".tox",
         ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".devcontainer",
+        ".opencode",
+        ".aja",
+        ".agents",
+        ".understand-anything",
+        "scratch",
         "node_modules",
     )
     normalized_excludes: Set[str] = {str(Path(e).name).lower() for e in raw_excludes}
