@@ -30,7 +30,8 @@ def test_cli_agent_doctor(capsys, monkeypatch):
         ("Config Validation", True, "ok"),
         ("Native Engine", True, "ok"),
     ]
-    with patch("aja.utils.diagnostics.run_diagnostics", return_value=mock_checks):
+    with patch("aja.utils.diagnostics.run_diagnostics", return_value=mock_checks), \
+         patch("aja.utils.startup_checks.run_startup_checks", return_value=[]):
         main()
             
     captured = capsys.readouterr()
