@@ -9,8 +9,9 @@ User=aja
 Group=aja
 WorkingDirectory=/opt/aja
 Environment="PYTHONUNBUFFERED=1"
+Environment="AJA_DATA_DIR=/opt/aja/.data"
 EnvironmentFile=-/opt/aja/.env
-ExecStart=/opt/aja/venv/bin/python -m aja.gateway.server
+ExecStart=/opt/aja/venv/bin/aja serve
 Restart=always
 RestartSec=5s
 

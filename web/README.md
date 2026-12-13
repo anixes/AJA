@@ -20,8 +20,8 @@ This package contains the interactive Web Operator Console for **AJA (Assistant 
 web/
 ├── public/
 │   └── index.html          # Standalone client application with Tailwind CSS and dark-mode design
-├── server.ts               # Express 5 + TypeScript runtime bridge with WebSocket & Gemini API support
-├── package.json            # Node.js dependencies (@google/genai, express, ws, cors, dotenv)
+├── server.ts               # Express 5 + WebSocket thin proxy forwarding to the AJA Python bridge
+├── package.json            # Node.js dependencies (express, ws, cors, dotenv)
 ├── tsconfig.json           # TypeScript configuration
 ├── metadata.json           # AI Studio app metadata
 ├── AI_STUDIO_SPEC.md       # Full design specification and architectural blueprints
@@ -46,7 +46,7 @@ npm install
 Create a `.env` file in the `web` directory (or use root `.env`):
 ```env
 PORT=3000
-GEMINI_API_KEY=your_gemini_api_key
+AJA_BRIDGE_URL=http://127.0.0.1:8000
 ```
 
 ### Running the Dashboard
@@ -59,6 +59,6 @@ The console will be accessible at: `http://localhost:3000`
 
 ## Architecture & Integration with AJA Core
 
-The Web Operator Console can operate in two modes:
-1. **Standalone / Prototyping Mode:** Uses `server.ts` with in-memory stores and direct `@google/genai` API calls.
-2. **Integrated Core Mode:** The static assets in `web/public/` can be served directly by AJA's FastAPI bridge (`libs/aja-core/aja/api/bridge.py`), connecting the visual console to the actual Python agent execution substrate.
+The Web Operator Console connects to the Python core in two ways:
+1. **Thin Proxy Dev/Web Server:** `server.ts` serves static assets from `web/public/` and proxies HTTP and WebSocket traffic to `AJA_BRIDGE_URL` (default `http://127.0.0.1:8000`).
+2. **Integrated Core Mode:** Static assets in `web/public/` can also be served directly by AJA's FastAPI bridge (`libs/aja-core/aja/api/bridge.py`).

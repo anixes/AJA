@@ -134,7 +134,7 @@ class ReleaseChecker:
         wheel_path = [w for w in wheels if "aja_native" not in w.name][0]
         
         print_step(f"Installing wheel: {wheel_path.name}")
-        self.run_cmd([str(self.venv_pip), "install", f"{str(wheel_path)}[all]"])
+        self.run_cmd([str(self.venv_pip), "install", "./packages/aja-copilot", f"{str(wheel_path)}[all]"])
         
         # Verify import path
         print_step("Verifying import path does not shadow local directory...")
@@ -166,7 +166,10 @@ class ReleaseChecker:
             self.report_error("aja doctor failed.")
             
         print_step("Running Pytest ...")
-        res = self.run_cmd([str(self.venv_python), "-m", "pytest", "tests/python", "-x", "--tb=short"], check=False)
+        res = self.run_cmd(
+            [str(self.venv_python), "-m", "pytest", "tests/python", "packages/aja-copilot/tests", "-x", "--tb=short", "-m", "not e2e and not live_web"],
+            check=False,
+        )
         if res.returncode != 0:
             self.report_error("Pytest failed.")
             

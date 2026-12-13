@@ -1,6 +1,6 @@
 # AJA VPS deployment — single-service profile (Telegram/Discord polling, outbound-only).
 # Usage:
-#   cp .env.vps.example .env   # fill in secrets, then:
+#   cp docker/.env.vps.example docker/.env   # fill in secrets, then:
 #   docker compose -f docker/docker-compose.vps.yml build
 #   docker compose -f docker/docker-compose.vps.yml up -d
 name: aja

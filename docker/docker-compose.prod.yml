@@ -20,7 +20,7 @@ services:
       # (Optional) Mount target project repositories to be managed by AJA
       # - /var/www/my-project:/workspace/my-project
     healthcheck:
-      test: ["CMD", "aja", "doctor"]
+      test: ["CMD", "aja", "healthcheck", "--quick"]
       interval: 30s
       timeout: 10s
       retries: 3

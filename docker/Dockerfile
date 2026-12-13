@@ -60,7 +60,7 @@ ENV AJA_DATA_DIR=/data/aja
 RUN mkdir -p /data/aja && chown aja:aja /data/aja
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD aja doctor || exit 1
+    CMD aja healthcheck --quick || exit 1
 
 USER aja
 CMD ["aja", "serve"]

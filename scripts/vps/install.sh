@@ -17,7 +17,7 @@ INSTALL_DIR="/opt/aja"
 AJA_USER="aja"
 AJA_GROUP="aja"
 REPO_URL="${AJA_REPO_URL:-https://github.com/anixes/AJA.git}"
-BRANCH="${AJA_BRANCH:-native-worker-3}"
+BRANCH="${AJA_BRANCH:-master}"
 
 log_info() {
     echo -e "${BLUE}[AJA VPS INFO]${NC} $1"
@@ -134,7 +134,8 @@ fi
 log_info "Installing AJA packages into venv..."
 sudo -u "$AJA_USER" bash -c "
     export PATH=\"\$HOME/.cargo/bin:\$PATH\"
-    $INSTALL_DIR/venv/bin/pip install -e '.[all]'
+    $INSTALL_DIR/venv/bin/pip install maturin
+    $INSTALL_DIR/venv/bin/pip install ./packages/aja-copilot -e '.[all]'
 "
 log_success "AJA installed successfully."
 

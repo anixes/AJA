@@ -39,7 +39,7 @@ This guide provides step-by-step instructions for deploying **AJA** onto a Linux
 Run the automated VPS provisioning script as `root` or via `sudo`:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/anixes/AJA/native-worker-3/scripts/vps/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/anixes/AJA/master/scripts/vps/install.sh | sudo bash
 ```
 
 ### What the installer automates:
@@ -73,14 +73,10 @@ After the installation completes, configure your credentials in `/opt/aja/.env` 
 ### 2. Configure LLM Provider in `/opt/aja/aja.json`
 ```json
 {
-  "operating_mode": "online",
+  "operating_mode": "hybrid",
   "offline_mode": false,
   "swarm_settings": {
-    "models": {
-      "planner": "copilot:gpt-4o",
-      "worker": "copilot:gpt-4o-mini",
-      "critic": "copilot:gpt-4o-mini"
-    },
+    "active_model": "copilot:gpt-4o",
     "allow_out_of_bounds_paths": false,
     "sandbox_mode": "local"
   }
