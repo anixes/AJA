@@ -43,6 +43,19 @@ def fake_components(monkeypatch):
     monkeypatch.setattr(serve_mod, "main_loop", fake_main_loop)
     monkeypatch.setattr(serve_mod, "CronScheduler", FakeScheduler)
 
+    import uvicorn
+
+    class FakeUvicornServer:
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        async def serve(self):
+            while not self.should_exit:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(uvicorn, "Server", FakeUvicornServer)
+
     import aja.assistant as assistant_pkg
 
     monkeypatch.setattr(
