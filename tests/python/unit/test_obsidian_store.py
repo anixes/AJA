@@ -145,7 +145,7 @@ class TestObsidianVaultStoreInit:
     def test_init_creates_subdirectories(self, tmp_path: Path):
         """Test that all expected subcategory directories are created."""
         vault_path = tmp_path / "vault"
-        store = ObsidianVaultStore(vault_path=vault_path)
+        ObsidianVaultStore(vault_path=vault_path)
         
         expected_dirs = ["episodes", "facts", "skills", "missions", "reflections"]
         for dir_name in expected_dirs:
@@ -735,6 +735,8 @@ class TestVaultHealth:
         assert health["total_notes"] == 2
         assert health["categories"]["facts"] == 2
         assert health["categories"]["episodes"] == 0
+        # Live FileLocks must live under .locks/ and never leave .md.lock litter anywhere in vault
+        assert list(vault_path.rglob("*.md.lock")) == []
 
 
 class TestMultiAgentPKB:
@@ -744,7 +746,7 @@ class TestMultiAgentPKB:
         vault_path = tmp_path / "vault"
         store = ObsidianVaultStore(vault_path=vault_path, default_author="antigravity")
 
-        note_id = store.record_memory(
+        store.record_memory(
             content="Agent discovery regarding async event loops.",
             author="antigravity",
             status="draft",
@@ -765,7 +767,7 @@ class TestMultiAgentPKB:
         store = ObsidianVaultStore(vault_path=vault_path)
 
         # Stage note in Inbox/antigravity
-        note_id = store.record_memory(
+        store.record_memory(
             content="Use sliding window with two pointers for O(N) array problems.",
             author="antigravity",
             status="draft",

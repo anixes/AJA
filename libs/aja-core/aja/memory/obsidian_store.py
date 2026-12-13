@@ -285,7 +285,12 @@ class ObsidianVaultStore:
         Raises:
             FileLockTimeout: If the lock cannot be acquired within timeout period.
         """
-        lock_path = file_path.with_suffix(file_path.suffix + ".lock")
+        locks_dir = self._vault_path / ".locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        path_digest = hashlib.sha256(
+            os.path.normcase(str(file_path.resolve())).encode("utf-8")
+        ).hexdigest()[:24]
+        lock_path = locks_dir / f"{path_digest}.lock"
         lock = FileLock(str(lock_path), timeout=self.LOCK_TIMEOUT)
         lock.acquire()
         return lock
@@ -890,8 +895,12 @@ class ObsidianVaultStore:
             except OSError:
                 pass
         
-        # Check for stale lock files
-        lock_files = list(self._vault_path.rglob("*.md.lock"))
+        # Check for stale lock files (ignore hidden internal .locks directory)
+        lock_files = [
+            f
+            for f in self._vault_path.rglob("*.md.lock")
+            if not any(part.startswith(".") for part in f.relative_to(self._vault_path).parts)
+        ]
         health_report["stale_lock_files"] = len(lock_files)
         if lock_files:
             health_report["issues"].append(f"Found {len(lock_files)} stale lock file(s)")
