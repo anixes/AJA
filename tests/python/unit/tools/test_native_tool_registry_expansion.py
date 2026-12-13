@@ -1,3 +1,4 @@
+import os
 import subprocess
 import time
 import pytest
@@ -102,7 +103,8 @@ def test_delete_path(tmp_path):
         assert not f.exists()
         
         # Try deleting outside root (boundary protection)
-        res_security = registry.execute("delete_path", {"path": "C:\\Windows\\system32"})
+        outside_path = "C:\\Windows\\system32" if os.name == "nt" else "/etc/passwd"
+        res_security = registry.execute("delete_path", {"path": outside_path})
         assert "Security Error" in res_security
     finally:
         aja.config.PROJECT_ROOT = orig_root
