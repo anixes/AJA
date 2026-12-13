@@ -8,6 +8,7 @@ from aja.workspace.context import (
     get_current_workspace,
     set_current_workspace,
     reset_current_workspace,
+    workspace_scope,
 )
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "get_current_workspace",
     "set_current_workspace",
     "reset_current_workspace",
+    "workspace_scope",
     "Workspace",
     "WorkspaceRegistry",
     "get_workspace_registry",

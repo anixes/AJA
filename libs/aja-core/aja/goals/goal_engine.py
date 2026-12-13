@@ -3,6 +3,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import aja.config
@@ -456,40 +457,74 @@ class GoalEngine:
         elif goal.status == "VERIFYING":
             await self._step_verifying(goal)
 
+    def _resolve_goal_workspace_context(self, goal: Goal):
+        """Resolve WorkspaceContext from goal metadata or active workspace."""
+        from aja.workspace.context import WorkspaceContext, get_current_workspace
+        from aja.workspace.manager import get_workspace_registry
+
+        meta = getattr(goal, "metadata", None) or {}
+        ws_id = meta.get("workspace_id")
+        ws_name = meta.get("workspace_name") or ws_id
+        ws_path_raw = meta.get("workspace_path")
+
+        if ws_id or ws_path_raw:
+            reg = get_workspace_registry()
+            ws = reg.get(ws_id) if ws_id else None
+            if ws is not None and ws.resolved_path.exists():
+                return reg.create_context(ws)
+            if ws_path_raw:
+                candidate = Path(str(ws_path_raw)).resolve()
+                if candidate.exists():
+                    return WorkspaceContext(
+                        id=str(ws_id or goal.id),
+                        name=str(ws_name or candidate.name),
+                        path=candidate,
+                    )
+
+        if get_current_workspace() is not None:
+            return None
+
+        active = get_workspace_registry().get_active()
+        if active is not None and active.resolved_path.exists():
+            return get_workspace_registry().create_context(active)
+        return None
+
     async def _step_planning(self, goal: Goal):
         import asyncio
+        from aja.workspace.context import workspace_scope
 
         print(f"\n[GoalEngine] Planning for goal: {goal.objective}")
-        try:
-            # Async-native planning path: awaited directly on this loop (no threads).
-            goal.plan = await self.expand_goal_async(goal)
-            goal.current_node_index = 0
-            plan = goal.plan
+        with workspace_scope(self._resolve_goal_workspace_context(goal)):
+            try:
+                # Async-native planning path: awaited directly on this loop (no threads).
+                goal.plan = await self.expand_goal_async(goal)
+                goal.current_node_index = 0
+                plan = goal.plan
 
-            plan_summary = f"Objective: {goal.objective}"
-            if hasattr(plan, "nodes") and plan.nodes:
-                plan_summary += f"\nSteps: {len(plan.nodes)}"
-                for i, n in enumerate(plan.nodes[:3]):
-                    plan_summary += f"\n  {i + 1}. {getattr(n, 'task', 'step')}"
-                if len(plan.nodes) > 3:
-                    plan_summary += f"\n  ...and {len(plan.nodes) - 3} more"
+                plan_summary = f"Objective: {goal.objective}"
+                if hasattr(plan, "nodes") and plan.nodes:
+                    plan_summary += f"\nSteps: {len(plan.nodes)}"
+                    for i, n in enumerate(plan.nodes[:3]):
+                        plan_summary += f"\n  {i + 1}. {getattr(n, 'task', 'step')}"
+                    if len(plan.nodes) > 3:
+                        plan_summary += f"\n  ...and {len(plan.nodes) - 3} more"
 
-            bus.publish(EVENTS["PLAN_CREATED"], {"plan_summary": plan_summary})
-            # Inline await (no worker thread): planning must not spawn threads.
-            record_result = self.memory.record_scheduler_event(
-                kind="PLAN_CREATED",
-                target=goal.id,
-                metadata={"plan_summary": plan_summary, "message": plan_summary},
-                status=True,
-            )
-            if asyncio.iscoroutine(record_result):
-                await record_result
-            goal.status = "PLANNING"
-            self.save_state()
-        except Exception as e:
-            print(f"[GoalEngine] Planning failed for {goal.objective}: {str(e)}")
-            goal.status = "FAILED"
-            self.save_state()
+                bus.publish(EVENTS["PLAN_CREATED"], {"plan_summary": plan_summary})
+                # Inline await (no worker thread): planning must not spawn threads.
+                record_result = self.memory.record_scheduler_event(
+                    kind="PLAN_CREATED",
+                    target=goal.id,
+                    metadata={"plan_summary": plan_summary, "message": plan_summary},
+                    status=True,
+                )
+                if asyncio.iscoroutine(record_result):
+                    await record_result
+                goal.status = "PLANNING"
+                self.save_state()
+            except Exception as e:
+                print(f"[GoalEngine] Planning failed for {goal.objective}: {str(e)}")
+                goal.status = "FAILED"
+                self.save_state()
 
     async def _step_executing(self, goal: Goal):
         plan = goal.plan
@@ -590,9 +625,12 @@ class GoalEngine:
                     self.save_state()
                     self.escalate_to_user(f"Goal {goal.objective} repeatedly failed after max re-plans.", mission_id=goal.id)
 
-        async with anyio.create_task_group() as tg:
-            for node in ready_nodes:
-                tg.start_soon(_run_single_node, node)
+        from aja.workspace.context import workspace_scope
+
+        with workspace_scope(self._resolve_goal_workspace_context(goal)):
+            async with anyio.create_task_group() as tg:
+                for node in ready_nodes:
+                    tg.start_soon(_run_single_node, node)
 
 
     async def _step_verifying(self, goal: Goal):

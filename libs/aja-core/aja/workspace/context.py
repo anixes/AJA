@@ -6,10 +6,11 @@ using Python's contextvars mechanism. Eliminates global variable mutation
 and guarantees race-condition free multi-workspace concurrency.
 """
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 import os
 
 
@@ -73,3 +74,16 @@ def set_current_workspace(ctx: WorkspaceContext) -> Any:
 def reset_current_workspace(token: Any) -> None:
     """Reset the active workspace context using the previous token."""
     _current_workspace_var.reset(token)
+
+
+@contextmanager
+def workspace_scope(ctx: Optional[WorkspaceContext]) -> Iterator[Optional[WorkspaceContext]]:
+    """Temporarily bind ``ctx`` as the active WorkspaceContext, if not None."""
+    if ctx is None:
+        yield None
+        return
+    token = set_current_workspace(ctx)
+    try:
+        yield ctx
+    finally:
+        reset_current_workspace(token)
