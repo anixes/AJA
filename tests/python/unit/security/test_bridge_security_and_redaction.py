@@ -363,7 +363,10 @@ def test_redact_aws_access_key():
 
 
 def test_send_telegram_message_failure_description_is_redacted(monkeypatch):
-    monkeypatch.setattr(bridge, "TELEGRAM_BOT_TOKEN", "1234567890:" + "B" * 35)
+    bot_token = "1234567890:" + "B" * 35
+    monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
+    monkeypatch.setattr(bridge, "TELEGRAM_BOT_TOKEN", bot_token)
 
     class FakeHTTPError(Exception):
         def __str__(self):

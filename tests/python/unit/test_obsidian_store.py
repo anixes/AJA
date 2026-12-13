@@ -569,6 +569,29 @@ class TestSearchVault:
         assert len(results) == 2
         assert results[0].id == "kb-agents-registry"
 
+    def test_search_vault_scoring_ranks_metadata_higher_even_when_newer_casual(self, tmp_path: Path):
+        """Regression: lexical scores >= 60 must not clamp to a tie resolved by timestamp."""
+        import time
+
+        vault_path = tmp_path / "vault"
+        store = ObsidianVaultStore(vault_path=vault_path)
+
+        store.record_memory(
+            content="Official table of AI models",
+            note_id="kb-agents-registry",
+            tags=["agent/registry"],
+            metadata={"title": "Agents Registry"},
+        )
+        time.sleep(0.01)
+        store.record_memory(
+            content="We should consult the agents registry sometime",
+            note_id="casual-note",
+        )
+
+        results = store.search_vault(query="agents registry")
+        assert len(results) == 2
+        assert results[0].id == "kb-agents-registry"
+
 
 class TestListAllNotes:
     """Tests for list_all_notes method."""

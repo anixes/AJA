@@ -129,4 +129,4 @@ jobs:
         run: aja doctor --ci
 
       - name: Run Full Test Suite
-        run: python -m pytest tests/python packages/aja-copilot/tests -x --tb=short -m "not e2e"
+        run: python -m pytest tests/python packages/aja-copilot/tests -x --tb=short -m "not e2e and not live_web"

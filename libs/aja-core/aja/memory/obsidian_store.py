@@ -781,8 +781,9 @@ class ObsidianVaultStore:
                 
                 # Vector component:
                 v_sim = vector_hits.get(stem, vector_hits.get(rel_path_str, 0.0))
-                # Normalize lexical to roughly 0..1 scale (60+ is strong match)
-                norm_lex = min(1.0, lexical_score / 60.0) if lexical_score > 0 else 0.0
+                # Normalize lexical monotonically to (0, 1) without early clipping
+                # so strong title/tag/id matches never tie with casual body hits.
+                norm_lex = (lexical_score / (lexical_score + 40.0)) if lexical_score > 0 else 0.0
                 tag_match = 1.0 if (tag_set and tag_set.intersection(set(t.lower() for t in note.tags))) else 0.0
 
                 # Triad Hybrid Formula: 0.7 * Vector + 0.2 * Lexical + 0.1 * Tag
