@@ -259,8 +259,13 @@ async def test_telegram_command_honors_star_allowlist(client, fake_memory, fast_
 
 
 async def test_telegram_allowlist_is_read_dynamically(client, fake_memory, fast_shell, monkeypatch):
+    import aja.config as aja_config
+
     monkeypatch.delenv("TELEGRAM_ALLOWED_USER_ID", raising=False)
-    monkeypatch.setattr(bridge, "TELEGRAM_BOT_TOKEN", "1234567890:" + "a" * 35)
+    monkeypatch.setattr(aja_config, "TELEGRAM_ALLOWED_USER_ID", None)
+    bot_token = "1234567890:" + "a" * 35
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
+    monkeypatch.setattr(bridge, "TELEGRAM_BOT_TOKEN", bot_token)
     # No allowlist + configured bot token => denied per auth.py posture.
     resp = client.post(
         "/telegram/command",
