@@ -10,6 +10,9 @@ from aja.api.bridge import app
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.setattr(bridge, "API_TOKEN", "test-token-xyz")
+    # Disable background maintenance/poller threads so TestClient teardown
+    # does not trigger cold LanceDB/TerritoryScanner work in unit tests.
+    monkeypatch.setenv("AJA_BRIDGE_BACKGROUND_DISABLED", "1")
     bridge._trigger_counters.clear()
 
     created = []

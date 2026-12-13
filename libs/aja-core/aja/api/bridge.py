@@ -123,14 +123,20 @@ async def lifespan(app: FastAPI):
     # Launch Maintenance Service in a background thread. Opt out with
     # AJA_BRIDGE_BACKGROUND_DISABLED=1 (tests, aja serve where the scheduler
     # already owns periodic pruning).
+    maintenance_stop = threading.Event()
     if not background_disabled:
         print(f"[*] AJA Core: Initializing Maintenance Service...")
-        maintenance_thread = threading.Thread(target=run_maintenance, daemon=True)
+        maintenance_thread = threading.Thread(
+            target=run_maintenance,
+            kwargs={"stop_event": maintenance_stop},
+            daemon=True,
+        )
         maintenance_thread.start()
 
     yield
 
     # Shutdown
+    maintenance_stop.set()
     if polling_task:
         print(f"[*] AJA Voice Gateway: Stopping Telegram Poller...")
         polling_task.cancel()

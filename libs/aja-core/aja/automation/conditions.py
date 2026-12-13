@@ -200,6 +200,8 @@ class ConditionEvaluator:
             except RuntimeError:
                 pass
             else:
+                if inspect.iscoroutine(outcome):
+                    outcome.close()
                 raise RuntimeError("async gateway completion cannot be awaited inside a running event loop")
             outcome = asyncio.run(outcome)
         text = str(outcome or "")

@@ -1,5 +1,7 @@
-import time
 import logging
+import threading
+import time
+from typing import Optional
 from aja.memory.secretary import get_aja_memory
 from aja.memory.manager import get_memory_manager
 from aja.config import PROJECT_ROOT, DATA_DIR
@@ -11,15 +13,15 @@ from aja.decision.failure_analysis import cleanup_old_failures
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("aja.maintenance")
 
-def run_maintenance():
+def run_maintenance(stop_event: Optional[threading.Event] = None):
     """
     Background maintenance service for AJA.
     Cleans up old logs, prunes LanceDB, and verifies system integrity.
     """
     logger.info("Starting AJA Maintenance Service...")
     mem = get_aja_memory()
-    
-    while True:
+
+    while not (stop_event and stop_event.is_set()):
         try:
             logger.info("Executing periodic pruning...")
             # AJA Memory Pruning
@@ -91,13 +93,21 @@ def run_maintenance():
                 logger.error(f"Territory indexing failed: {e}")
 
             logger.info("Maintenance cycle complete. Sleeping for 1 hour.")
-            time.sleep(3600) # Run every hour
+            if stop_event is not None:
+                if stop_event.wait(3600):
+                    break
+            else:
+                time.sleep(3600) # Run every hour
         except KeyboardInterrupt:
             logger.info("Maintenance service stopping...")
             break
         except Exception as e:
             logger.error(f"Maintenance error: {e}")
-            time.sleep(60) # Retry after 1 minute if it fails
+            if stop_event is not None:
+                if stop_event.wait(60):
+                    break
+            else:
+                time.sleep(60) # Retry after 1 minute if it fails
 
 if __name__ == "__main__":
     run_maintenance()

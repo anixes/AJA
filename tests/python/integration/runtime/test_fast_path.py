@@ -182,9 +182,10 @@ def test_manual_swarm_override_routing():
         import json
         
         gw = UnifiedGateway()
-        # Mock tg_adapter and aja_memory
+        # Mock tg_adapter and aja_memory (start_tail is synchronous on TelegramAdapter)
         gw.telegram_adapter = AsyncMock()
         gw.telegram_adapter.send_message = AsyncMock()
+        gw.telegram_adapter.start_tail = MagicMock()
         
         gw.aja_memory = MagicMock()
         mock_mission = {"mission_id": "M-TEST1", "goal": "dir"}

@@ -1,6 +1,7 @@
-import os
 import asyncio
+import gc
 import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -30,6 +31,7 @@ if "AJA_DATA_DIR" not in os.environ:
 if "AJA_TRACE_DIR" not in os.environ:
     os.environ["AJA_TRACE_DIR"] = str(_isolated_root / "traces")
 os.environ.setdefault("AJA_TEST_MODE", "1")
+os.environ.setdefault("AJA_BRIDGE_BACKGROUND_DISABLED", "1")
 
 if sys.platform == "win32":
     # ProactorEventLoop is required on Windows for async subprocess support.
@@ -112,16 +114,43 @@ def _reset_lancedb_singletons_session():
     yield
     if "aja.memory.secretary" in sys.modules:
         try:
-            from aja.memory import secretary as _secretary
+            from aja.memory.secretary import reset_aja_memory
 
-            _secretary._instance = None
+            reset_aja_memory()
         except Exception:
             pass
     if "aja.memory.manager" in sys.modules:
         try:
-            from aja.memory import manager as _memmgr
+            from aja.memory.manager import reset_memory_managers
 
-            _memmgr._instance = None
+            reset_memory_managers()
+        except Exception:
+            pass
+    if "aja.memory.experience_store" in sys.modules:
+        try:
+            from aja.memory import experience_store as _exp_mod
+
+            _exp_mod.experience_store.store.clear()
+            _exp_mod.experience_store.table = None
+            _exp_mod.experience_store.db = None
+        except Exception:
+            pass
+    if "aja.memory.failure_memory" in sys.modules:
+        try:
+            from aja.memory import failure_memory as _fail_mod
+
+            _fail_mod.failure_memory.table = None
+            _fail_mod.failure_memory.db = None
+        except Exception:
+            pass
+    gc.collect()
+    if "lancedb.background_loop" in sys.modules:
+        try:
+            from lancedb.background_loop import LOOP as _lancedb_loop
+
+            if _lancedb_loop.loop.is_running():
+                _lancedb_loop.loop.call_soon_threadsafe(_lancedb_loop.loop.stop)
+                _lancedb_loop.thread.join(timeout=2.0)
         except Exception:
             pass
 

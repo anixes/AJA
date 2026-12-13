@@ -82,10 +82,22 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
 
     # 3. LanceDB & Unified Memory Stack
     probe_res: dict = {}
+    try:
+        from aja.memory.manager import get_memory_manager, list_tables_defensive
+    except Exception as e:
+        probe_res["error"] = e
+        get_memory_manager = None  # type: ignore[assignment]
+        list_tables_defensive = None  # type: ignore[assignment]
+
+    try:
+        probe_timeout_s = float(os.getenv("AJA_DOCTOR_LANCEDB_TIMEOUT_S", "15.0"))
+    except ValueError:
+        probe_timeout_s = 15.0
 
     def _probe_lancedb():
+        if "error" in probe_res:
+            return
         try:
-            from aja.memory.manager import get_memory_manager, list_tables_defensive
             mgr = get_memory_manager()
             tables = list_tables_defensive(mgr.db)
             probe_res["mgr"] = mgr
@@ -95,13 +107,13 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
 
     probe_thread = threading.Thread(target=_probe_lancedb, daemon=True)
     probe_thread.start()
-    probe_thread.join(timeout=3.0)
+    probe_thread.join(timeout=probe_timeout_s)
 
     if probe_thread.is_alive():
         checks.append((
             "Memory Manager",
             False,
-            "LanceDB probe timed out after 3.0s (possible sandbox socket/lock deadlock)",
+            f"LanceDB probe timed out after {probe_timeout_s:.1f}s (possible sandbox socket/lock deadlock)",
         ))
     elif "error" in probe_res:
         checks.append(("Memory Manager", False, f"Failed to initialize LanceDB connection: {probe_res['error']}"))

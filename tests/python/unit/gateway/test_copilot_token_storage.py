@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import stat
 import time
 from unittest.mock import MagicMock, patch
 
@@ -193,8 +194,11 @@ def test_env_write_restricted_and_not_exported_by_default(tmp_path, monkeypatch)
     assert token == TOKEN
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
     assert f"COPILOT_GITHUB_TOKEN={TOKEN}" in env_text
-    # ACL helper ran against the exact .env path
-    assert any(cmd[0] == "icacls" and str(tmp_path / ".env") in cmd for cmd in acl_cmds)
+    # ACL helper ran against the exact .env path (icacls on Windows, chmod 0600 on POSIX)
+    if os.name == "nt":
+        assert any(cmd[0] == "icacls" and str(tmp_path / ".env") in cmd for cmd in acl_cmds)
+    else:
+        assert stat.S_IMODE((tmp_path / ".env").stat().st_mode) == 0o600
     # Token must NOT leak into child-process environment by default
     assert os.environ.get("COPILOT_GITHUB_TOKEN") != TOKEN
 

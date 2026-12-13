@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout repository
@@ -78,14 +78,14 @@ jobs:
           cache: "pip"
 
       - name: Install minimal dependencies
-        run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai ruff
+        run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai aiohttp platformdirs ruff
 
       - name: Ruff critical lint gate
         run: ruff check --select F821,F823,F402,F404,F631,F632,F633,B023 libs/aja-core packages/aja-copilot/src
 
       - name: Run intent routing regression
         env:
-          PYTHONPATH: libs/aja-core
+          PYTHONPATH: libs/aja-core:packages/aja-copilot/src
         run: |
           python -m pytest tests/python/test_intent_routing.py -v --tb=short
 
@@ -98,8 +98,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.11", "3.12"] # v0.1.0 official support only — ABI3 loads on 3.13 but not officially tested yet
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"] # Match local Windows dev + Linux VPS target without redundant matrix builds
 
     steps:
       - name: Checkout repository

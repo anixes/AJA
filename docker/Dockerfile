@@ -34,6 +34,7 @@ COPY libs/ ./libs/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/packages/aja-native/target \
     maturin build --release --out /build/dist && \
+    pip wheel --no-deps --wheel-dir /build/dist ./packages/aja-copilot && \
     rm -f /build/dist/aja_native-*.whl
 
 # ── Stage 2: Runtime ─────────────────────────────────────────────────────────
@@ -53,7 +54,7 @@ COPY --from=builder /build/dist /app/dist
 RUN set -ex && \
     WHEEL=$(ls /app/dist/aja-*.whl | grep -v aja_native | head -1) && \
     test -n "${WHEEL}" && \
-    pip install --no-cache-dir "${WHEEL}[all]"
+    pip install --no-cache-dir --find-links /app/dist "${WHEEL}[all]"
 
 ENV AJA_DATA_DIR=/data/aja
 RUN mkdir -p /data/aja && chown aja:aja /data/aja
