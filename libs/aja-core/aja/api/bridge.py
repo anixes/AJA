@@ -330,10 +330,12 @@ _setup_event_bus_subscriptions()
 
 def _ws_token_ok(websocket: WebSocket) -> bool:
     """Authenticate a websocket via ?token= query param or Bearer header."""
+    if not API_TOKEN:
+        return False
     provided = websocket.query_params.get("token") or ""
     auth_header = websocket.headers.get("authorization") or ""
     bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-    return bool(API_TOKEN) and API_TOKEN in (provided, bearer)
+    return hmac.compare_digest(API_TOKEN, provided) or hmac.compare_digest(API_TOKEN, bearer)
 
 
 @app.get("/health")
@@ -976,8 +978,16 @@ async def receive_baton_api(request: Request):
 
     Security: when AJA_BATON_SECRET is configured, the request MUST carry a
     valid HMAC-SHA256 signature of the raw body in the X-AJA-Signature header.
-    Baton codes are strictly validated; payloads are size-capped.
+    When AJA_BATON_SECRET is unset, fails closed unless bearer verify_token
+    succeeds. Baton codes are strictly validated; payloads are size-capped.
     """
+    from aja.runtime.handover import BatonManager, _baton_secret
+
+    allow_unsigned = False
+    if not _baton_secret():
+        verify_token(request.headers.get("authorization"))
+        allow_unsigned = True
+
     raw = await request.body()
     if len(raw) > 16 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Baton payload too large")
@@ -985,13 +995,17 @@ async def receive_baton_api(request: Request):
         payload = json.loads(raw)
     except json.JSONDecodeError as e:
         raise HTTPException(status_code=400, detail="Invalid JSON payload") from e
-
-    from aja.runtime.handover import BatonManager
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid baton payload: expected JSON object")
 
     signature = request.headers.get("X-AJA-Signature")
     try:
         code = await asyncio.to_thread(
-            BatonManager().receive_baton, payload, signature, raw
+            BatonManager().receive_baton,
+            payload,
+            signature,
+            raw,
+            allow_unsigned=allow_unsigned,
         )
     except ValueError as e:
         logger.warning("Rejected incoming baton: %s", e)
@@ -1850,9 +1864,10 @@ async def telegram_polling_loop():
                         )
                         await send_telegram_message(chat_id, reply)
                     except Exception as exec_err:
-                        print(f"[Telegram Poller] Execution error: {redact_secrets(str(exec_err))}")
+                        safe_err = redact_secrets(str(exec_err))
+                        print(f"[Telegram Poller] Execution error: {safe_err}")
                         await send_telegram_message(
-                            chat_id, f"❌ *Internal Error*: {exec_err}"
+                            chat_id, f"❌ *Internal Error*: {safe_err}"
                         )
             else:
                 error_msg = str(res.get("error", "Unknown"))

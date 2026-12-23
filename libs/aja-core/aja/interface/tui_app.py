@@ -1179,6 +1179,7 @@ class AJATuiApp(App):
         self._turn_count: int = 0
         self._current_turn_worker: Optional[Worker] = None
         self._active_swarm_cards: dict[str, SwarmMissionCard] = {}
+        self._pending_shell_commands: dict[str, str] = {}
         self.ocean_indicator: Optional[Any] = None
         self._bus_subscriptions: list[tuple[str, Any]] = []
         self._active_turn_token: Any = None
@@ -1415,10 +1416,10 @@ class AJATuiApp(App):
                 for hero in self.conversation_viewport.query(ZeroStateHero):
                     hero.set_agent(agent_display)
             self.conversation_viewport.add_system_message(
-                f"[bold {COLOR_INFO}]{GLYPH_BULLET} Agent role switched to:[/] [cyan]{agent_display}[/] [dim](history preserved)[/dim]"
+                f"[bold {COLOR_INFO}]{GLYPH_BULLET} Agent role switched to:[/] [cyan]{escape(str(agent_display))}[/] [dim](history preserved)[/dim]"
             )
         with contextlib.suppress(Exception):
-            self.notify(f"Active agent switched to {agent_display}", severity="information")
+            self.notify(f"Active agent switched to {escape(str(agent_display))}", severity="information")
 
     def set_model(self, model_name: str) -> None:
         """Update active model, refresh status bar, and notify ConversationCore."""
@@ -1480,31 +1481,33 @@ class AJATuiApp(App):
             cmd = prompt[1:].strip()
             if not cmd:
                 return
-            card = ToolExecutionCard(tool_name="shell", args_summary=cmd)
-            self.conversation_viewport.mount(card)
-            self.conversation_viewport.scroll_end(animate=False)
-            t0 = time.monotonic()
-            try:
-                proc = await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    cwd=PROJECT_ROOT,
-                    timeout=30,
-                )
-                dur = (time.monotonic() - t0) * 1000
-                out = (proc.stdout or "") + (proc.stderr or "")
+            from aja.security.command_guard import classify_command
+
+            verdict = classify_command(cmd)
+            decision = str(verdict.get("decision", "ask")).lower()
+            reasons = "; ".join(str(r) for r in verdict.get("reasons", []))
+            if decision == "deny":
+                card = ToolExecutionCard(tool_name="shell", args_summary=cmd)
+                self.conversation_viewport.mount(card)
                 card.finish(
-                    success=(proc.returncode == 0),
-                    duration_ms=dur,
-                    details=out.strip() or "[Command completed with no output]",
+                    success=False,
+                    duration_ms=0.0,
+                    details=f"Blocked by command guard: {reasons or 'command denied'}",
                 )
-            except Exception as ex:
-                dur = (time.monotonic() - t0) * 1000
-                card.finish(success=False, duration_ms=dur, details=f"Error executing command: {ex}")
-            self.conversation_viewport.scroll_end(animate=False)
+                self.conversation_viewport.scroll_end(animate=False)
+                return
+            if decision == "ask":
+                approval_id = f"shell-{uuid.uuid4().hex[:8]}"
+                self._pending_shell_commands[approval_id] = cmd
+                detail = f" ({reasons})" if reasons else ""
+                gate = ApprovalGateCard(
+                    reason=f"Shell command requires approval: {cmd}{detail}",
+                    approval_id=approval_id,
+                )
+                self.conversation_viewport.mount(gate)
+                self.conversation_viewport.scroll_end(animate=False)
+                return
+            await self._execute_shell_command(cmd)
             return
 
         # 2. Local slash commands (/<cmd>)
@@ -1783,9 +1786,47 @@ class AJATuiApp(App):
             self.conversation_viewport.mount(card)
             self.conversation_viewport.scroll_end(animate=False)
 
+    async def _execute_shell_command(self, cmd: str) -> None:
+        """Run an approved shell command and display its result card."""
+        card = ToolExecutionCard(tool_name="shell", args_summary=cmd)
+        self.conversation_viewport.mount(card)
+        self.conversation_viewport.scroll_end(animate=False)
+        t0 = time.monotonic()
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                cmd,
+                shell=True,
+                capture_output=True,
+                text=True,
+                cwd=PROJECT_ROOT,
+                timeout=30,
+            )
+            dur = (time.monotonic() - t0) * 1000
+            out = (proc.stdout or "") + (proc.stderr or "")
+            card.finish(
+                success=(proc.returncode == 0),
+                duration_ms=dur,
+                details=out.strip() or "[Command completed with no output]",
+            )
+        except Exception as ex:
+            dur = (time.monotonic() - t0) * 1000
+            card.finish(success=False, duration_ms=dur, details=f"Error executing command: {ex}")
+        self.conversation_viewport.scroll_end(animate=False)
+
     def on_approval_decision(self, message: "ApprovalGateCard.Decision") -> None:
         """Receive approve/deny decision bubbled from ApprovalGateCard."""
         granted = message.granted
+        if message.approval_id in self._pending_shell_commands:
+            cmd = self._pending_shell_commands.pop(message.approval_id)
+            if granted:
+                if hasattr(self, "conversation_viewport") and self.conversation_viewport.is_attached:
+                    self.conversation_viewport.add_system_message(f"[green]{GLYPH_SUCCESS} Shell command approved[/]")
+                self.run_worker(self._execute_shell_command(cmd), exclusive=False)
+            else:
+                if hasattr(self, "conversation_viewport") and self.conversation_viewport.is_attached:
+                    self.conversation_viewport.add_system_message(f"[red]{GLYPH_ERROR} Shell command denied[/]")
+            return
         # Attempt to round-trip to core if supported
         resolve_fn = getattr(self.core, "resolve_approval", None)
         if callable(resolve_fn):

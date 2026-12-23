@@ -191,13 +191,33 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
     if any(op in temp for op in [';', '&&', '||', '|', '&', '\n', '\r', '`']):
         return False
 
-    lower = command.lower()
     if root in {"python", "python3"}:
-        return args == ["--version"] or args == ["-V"] or lower.startswith(f"{root} -m pip install")
+        if args == ["--version"] or args == ["-V"]:
+            return True
+        return (
+            len(args) >= 3
+            and args[:3] == ["-m", "pip", "install"]
+            and not any(
+                a in {
+                    "-e", "--editable", "--index-url", "-i",
+                    "--extra-index-url", "--find-links", "-f", "--trusted-host",
+                }
+                or a.startswith((
+                    "--index-url=", "--extra-index-url=", "--find-links=",
+                    "--trusted-host=", "-e=", "--editable=",
+                ))
+                for a in args[3:]
+            )
+            and not any(
+                "://" in a or a.startswith(("git+", "file:"))
+                for a in args[3:]
+            )
+        )
     if root == "npm":
-        return any(arg in {"install", "i", "list"} for arg in args)
+        subcommand = next((a for a in args if not a.startswith("-")), "")
+        return subcommand in {"install", "i", "list"}
     if root == "gh":
-        return lower.startswith("gh repo view") or lower.startswith("gh issue list")
+        return len(args) >= 2 and args[:2] in (["repo", "view"], ["issue", "list"])
     if root == "git":
         # Strict allowlist: only common safe subcommands; -c / --config-env injection is denied.
         if any(
@@ -246,16 +266,25 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
             return False
         return bool(re.match(r"^(?:dir|type|echo|where)(?:\s|$)", payload, re.IGNORECASE))
     if root == "rm":
-        # Every non-flag operand must target a known-safe directory pattern,
-        # matched against exact alphanumeric tokens (so "temporal-data" does
-        # not satisfy the "temp" rule).
+        # Every non-flag operand must be a strictly relative path rooted in a
+        # known-safe directory, with no traversal, absolute prefix, drive letter,
+        # globbing, or environment variable expansion.
         safe_targets = {"temp", "tmp", "cache", "node_modules", "dist", "build"}
         operands = [a for a in args if not a.startswith("-")]
         if not operands:
             return False
         for operand in operands:
-            tokens = {t.lower() for t in re.split(r"[^a-zA-Z0-9]+", operand) if t}
-            if not (tokens & safe_targets):
+            if (
+                operand.startswith(("/", "\\", "~"))
+                or re.match(r"^[a-zA-Z]:", operand)
+                or any(ch in operand for ch in ("*", "?", "[", "]", "$", "%"))
+            ):
+                return False
+            raw_parts = [p for p in re.split(r"[/\\]+", operand) if p]
+            if not raw_parts or ".." in raw_parts:
+                return False
+            parts = [p for p in raw_parts if p != "."]
+            if not parts or parts[0].lower() not in safe_targets:
                 return False
         return True
 

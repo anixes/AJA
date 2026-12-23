@@ -29,7 +29,12 @@ def test_local_arrow_baton_flow():
     # Test cleanup
     mgr.cleanup_expired()
 
-def test_remote_baton_serialization():
+def test_remote_baton_serialization(monkeypatch):
+    import hashlib
+    import hmac
+
+    secret = "remote-handover-test-secret"
+    monkeypatch.setenv("AJA_BATON_SECRET", secret)
     mgr = BatonManager()
     
     objective = "Test remote baton fleet transmission"
@@ -55,6 +60,8 @@ def test_remote_baton_serialization():
         "meta": meta,
         "arrow_data_b64": base64.b64encode(arrow_data).decode("utf-8")
     }
+    raw_body = json.dumps(payload).encode("utf-8")
+    signature = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     
     # Create a new BatonManager instance to simulate a remote worker receiving it
     remote_mgr = BatonManager()
@@ -62,8 +69,8 @@ def test_remote_baton_serialization():
     remote_mgr.baton_dir.mkdir(parents=True, exist_ok=True)
     
     try:
-        # Receive remote baton
-        rx_code = remote_mgr.receive_baton(payload)
+        # Receive remote baton with valid HMAC signature
+        rx_code = remote_mgr.receive_baton(payload, signature=signature, raw_body=raw_body)
         assert rx_code == code
         
         # Pickup remote baton natively

@@ -430,3 +430,90 @@ def test_send_telegram_message_failure_description_is_redacted(monkeypatch):
     desc = result.get("description", "")
     assert "B" * 35 not in desc
     assert "***REDACTED***" in desc
+
+
+def test_ws_token_ok_uses_constant_time_compare(monkeypatch):
+    monkeypatch.setattr(bridge, "API_TOKEN", "secret-ws-tok")
+    calls = []
+    real_compare = bridge.hmac.compare_digest
+
+    def tracking_compare(a, b):
+        calls.append((a, b))
+        return real_compare(a, b)
+
+    monkeypatch.setattr(bridge.hmac, "compare_digest", tracking_compare)
+
+    class FakeWS:
+        def __init__(self, token="", auth=""):
+            self.query_params = {"token": token} if token else {}
+            self.headers = {"authorization": auth} if auth else {}
+
+    assert bridge._ws_token_ok(FakeWS(token="secret-ws-tok")) is True
+    assert len(calls) >= 1
+    assert bridge._ws_token_ok(FakeWS(auth="Bearer wrong")) is False
+
+
+def test_baton_receive_fails_closed_without_secret_or_bearer(client, monkeypatch):
+    monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
+    payload = {"code": "ABC123", "meta": {}, "arrow_data_b64": ""}
+
+    resp = client.post("/baton/receive", json=payload)
+    assert resp.status_code == 401
+
+    resp_ok = client.post("/baton/receive", json=payload, headers=AUTH_HEADER)
+    assert resp_ok.status_code == 200
+    assert resp_ok.json() == {"ok": True, "code": "ABC123"}
+
+
+def test_baton_receive_rejects_malformed_payload_with_400(client, monkeypatch):
+    monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
+    for bad in ([1, 2, 3], {"code": "ABC123"}, {"code": "ABC123", "meta": "x", "arrow_data_b64": ""}, {"code": "ABC123", "meta": {}, "arrow_data_b64": "%%%"}):
+        resp = client.post("/baton/receive", json=bad, headers=AUTH_HEADER)
+        assert resp.status_code == 400, f"Expected 400 for {bad!r}, got {resp.status_code}"
+
+
+async def test_telegram_poller_redacts_execution_error(monkeypatch):
+    secret_tok = "1234567890:" + "Z" * 35
+    sent_messages = []
+
+    monkeypatch.setattr(bridge, "TELEGRAM_BOT_TOKEN", secret_tok)
+    monkeypatch.setattr(bridge, "is_user_authorized", lambda _ch, _uid: True)
+
+    async def fake_execute(_text, _uid, _cid):
+        raise RuntimeError(f"boom https://api.telegram.org/bot{secret_tok}/sendMessage")
+
+    async def fake_send(_cid, text):
+        sent_messages.append(text)
+        return {"ok": True}
+
+    calls = {"n": 0}
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            import json as _json
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _json.dumps({
+                    "ok": True,
+                    "result": [{
+                        "update_id": 1,
+                        "message": {"chat": {"id": 99}, "from": {"id": 42}, "text": "ping"},
+                    }],
+                }).encode("utf-8")
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(bridge, "execute_telegram_command", fake_execute)
+    monkeypatch.setattr(bridge, "send_telegram_message", fake_send)
+    monkeypatch.setattr(bridge.urllib.request, "urlopen", lambda *a, **kw: FakeResp())
+
+    await bridge.telegram_polling_loop()
+
+    assert len(sent_messages) == 1
+    assert secret_tok not in sent_messages[0]
+    assert "***REDACTED***" in sent_messages[0]

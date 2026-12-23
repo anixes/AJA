@@ -37,18 +37,39 @@ class TestBatonCodeValidation:
 
     def test_receive_rejects_traversal_code(self):
         manager = BatonManager()
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Invalid baton code"):
             manager.receive_baton(
-                {"code": "../../evil", "meta": {}, "arrow_data_b64": ""}
+                {"code": "../../evil", "meta": {}, "arrow_data_b64": ""},
+                allow_unsigned=True,
             )
 
     def test_receive_rejects_oversized_payload(self):
         manager = BatonManager()
         big = "A" * (4 * 11 * 1024 * 1024)  # > 10MB decoded
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="maximum allowed size"):
             manager.receive_baton(
-                {"code": "ABC123", "meta": {}, "arrow_data_b64": big}
+                {"code": "ABC123", "meta": {}, "arrow_data_b64": big},
+                allow_unsigned=True,
             )
+
+    def test_receive_fails_closed_when_secret_unset(self, monkeypatch):
+        monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
+        manager = BatonManager()
+        with pytest.raises(ValueError, match="AJA_BATON_SECRET is not configured"):
+            manager.receive_baton({"code": "ABC123", "meta": {}, "arrow_data_b64": ""})
+
+    def test_receive_validates_payload_shape_and_base64(self, monkeypatch):
+        monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
+        manager = BatonManager()
+        for bad_payload in (
+            ["not", "a", "dict"],
+            {"meta": {}, "arrow_data_b64": ""},
+            {"code": "ABC123", "meta": "not-a-dict", "arrow_data_b64": ""},
+            {"code": "ABC123", "meta": {}, "arrow_data_b64": 123},
+            {"code": "ABC123", "meta": {}, "arrow_data_b64": "!!!not-base64!!!"},
+        ):
+            with pytest.raises(ValueError):
+                manager.receive_baton(bad_payload, allow_unsigned=True)
 
     def test_valid_roundtrip_code_accepted(self):
         from aja.runtime.handover import _validate_code
@@ -98,7 +119,44 @@ class TestCommandGuardStrictDeny:
 
     def test_rm_requires_all_operands_safe(self):
         assert is_known_safe("rm -rf /srv/deployment/temporal-data", "rm", ["-rf", "/srv/deployment/temporal-data"]) is False
+        assert is_known_safe("rm -rf ../../important/tmp/../..", "rm", ["-rf", "../../important/tmp/../.."]) is False
+        assert is_known_safe("rm -rf build/../important", "rm", ["-rf", "build/../important"]) is False
+        assert is_known_safe("rm -rf important/tmp", "rm", ["-rf", "important/tmp"]) is False
+        assert is_known_safe("rm -rf C:\\tmp\\old", "rm", ["-rf", "C:\\tmp\\old"]) is False
         assert is_known_safe("rm -rf build/cache_tmp", "rm", ["-rf", "build/cache_tmp"]) is True
+        assert is_known_safe("rm -rf ./dist", "rm", ["-rf", "./dist"]) is True
+        assert is_known_safe("rm -rf node_modules", "rm", ["-rf", "node_modules"]) is True
+
+    def test_npm_and_gh_and_pip_strict_subcommand_matching(self):
+        assert is_known_safe("npm exec -- i", "npm", ["exec", "--", "i"]) is False
+        assert is_known_safe("npm install", "npm", ["install"]) is True
+        assert is_known_safe("npm list --depth=0", "npm", ["list", "--depth=0"]) is True
+        assert is_known_safe("gh repo viewevil", "gh", ["repo", "viewevil"]) is False
+        assert is_known_safe("gh repo view owner/repo", "gh", ["repo", "view", "owner/repo"]) is True
+        assert is_known_safe("gh issue list", "gh", ["issue", "list"]) is True
+        assert is_known_safe("python -m pip install -e .", "python", ["-m", "pip", "install", "-e", "."]) is False
+        assert is_known_safe("python -m pip install git+https://evil/repo", "python", ["-m", "pip", "install", "git+https://evil/repo"]) is False
+        assert is_known_safe("python -m pip install requests", "python", ["-m", "pip", "install", "requests"]) is True
+
+    def test_health_check_uses_shell_false(self, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+        from aja.utils import health_check
+
+        script = tmp_path / "app.ts"
+        script.write_text("console.log('ok')\n", encoding="utf-8")
+        mock_run = MagicMock(return_value=MagicMock(returncode=0, stderr=""))
+        monkeypatch.setattr(health_check.subprocess, "run", mock_run)
+
+        ok, err = health_check.run_health_check(str(script))
+        assert ok is True
+        assert err is None
+        call_args = mock_run.call_args
+        assert isinstance(call_args.args[0], list)
+        assert call_args.kwargs.get("shell") is False
+
+        missing_ok, missing_err = health_check.run_health_check(str(tmp_path / "missing.ts"))
+        assert missing_ok is False
+        assert "not found" in (missing_err or "").lower()
 
     def test_classify_git_config_injection_asks(self):
         res = classify_command("git -c alias.x='!rm -rf ~/' x")
@@ -287,3 +345,54 @@ class TestCommandGuardHardeningRegressions:
         assert "EXECUTION_STDERR_LINE" in EVENT_SCHEMAS
         assert ("EXECUTION_STDOUT_LINE", "1.0") in REDUCERS
         assert ("EXECUTION_STDERR_LINE", "1.0") in REDUCERS
+
+    def test_tui_shell_passthrough_gates_deny_and_ask(self, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from aja.interface import tui_app as tui_mod
+
+        app = tui_mod.AJATuiApp()
+        mounted = []
+        vp = MagicMock()
+        vp.is_attached = True
+        vp.mount.side_effect = mounted.append
+        app.conversation_viewport = vp
+        exec_spy = AsyncMock()
+        monkeypatch.setattr(app, "_execute_shell_command", exec_spy)
+
+        # Deny: blocks immediately, mounts failed ToolExecutionCard
+        asyncio.run(app._run_agent_turn("!rm -rf /", epoch=1))
+        exec_spy.assert_not_called()
+        assert len(mounted) == 1
+        assert isinstance(mounted[0], tui_mod.ToolExecutionCard)
+
+        # Ask: mounts ApprovalGateCard, stores pending command, does not run yet
+        mounted.clear()
+        asyncio.run(app._run_agent_turn("!shutdown /s", epoch=2))
+        exec_spy.assert_not_called()
+        assert len(mounted) == 1
+        assert isinstance(mounted[0], tui_mod.ApprovalGateCard)
+        approval_id = mounted[0].approval_id
+        assert approval_id in app._pending_shell_commands
+
+        # Denying the gate clears pending command without executing
+        app.on_approval_decision(tui_mod.ApprovalGateCard.Decision(approval_id, granted=False))
+        assert approval_id not in app._pending_shell_commands
+        exec_spy.assert_not_called()
+
+    def test_tui_set_agent_escapes_rich_markup(self, monkeypatch):
+        from unittest.mock import MagicMock
+        from aja.interface import tui_app as tui_mod
+
+        app = tui_mod.AJATuiApp()
+        vp = MagicMock()
+        app.conversation_viewport = vp
+        app.status_bar = MagicMock()
+        notifications = []
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notifications.append(msg))
+        app._turn_count = 1
+
+        app.set_agent("[red]pwned[/red]")
+        sys_msg = vp.add_system_message.call_args.args[0]
+        assert "\\[red]" in sys_msg
+        assert any("\\[red]" in n for n in notifications)

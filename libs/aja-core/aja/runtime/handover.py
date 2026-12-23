@@ -405,6 +405,8 @@ class BatonManager(HandoverManager):
         payload_dict: Dict[str, Any],
         signature: Optional[str] = None,
         raw_body: Optional[bytes] = None,
+        *,
+        allow_unsigned: bool = False,
     ) -> str:
         """
         Receives a remote baton payload, deserializes it, and saves it locally.
@@ -412,6 +414,9 @@ class BatonManager(HandoverManager):
 
         When AJA_BATON_SECRET is configured on the receiving host, a valid
         HMAC-SHA256 signature over the raw request body must be supplied.
+        When AJA_BATON_SECRET is unset, reception fails closed unless the
+        caller explicitly passes ``allow_unsigned=True`` (e.g. after bearer
+        token authentication at the HTTP layer).
         """
         expected_secret = _baton_secret()
         if expected_secret:
@@ -419,15 +424,32 @@ class BatonManager(HandoverManager):
             if not signature or not hmac.compare_digest(signature, _sign_payload(body)):
                 logger.error("Rejected baton: missing or invalid HMAC signature")
                 raise ValueError("Invalid baton signature")
+        elif not allow_unsigned:
+            logger.error("Rejected baton: AJA_BATON_SECRET is not configured")
+            raise ValueError("AJA_BATON_SECRET is not configured")
+
+        if not isinstance(payload_dict, dict):
+            raise ValueError("Invalid baton payload: expected object")
+        for required_key in ("code", "meta", "arrow_data_b64"):
+            if required_key not in payload_dict:
+                raise ValueError(f"Invalid baton payload: missing '{required_key}'")
 
         code = _validate_code(payload_dict["code"])
         meta = payload_dict["meta"]
         arrow_data_b64 = payload_dict["arrow_data_b64"]
+        if not isinstance(meta, dict):
+            raise ValueError("Invalid baton payload: 'meta' must be an object")
+        if not isinstance(arrow_data_b64, str):
+            raise ValueError("Invalid baton payload: 'arrow_data_b64' must be a string")
 
         import base64
+        import binascii
         if len(arrow_data_b64) > (_MAX_RECEIVED_BATON_BYTES // 3) * 4:
             raise ValueError("Rejected baton: payload exceeds maximum allowed size")
-        arrow_data = base64.b64decode(arrow_data_b64.encode("utf-8"), validate=True)
+        try:
+            arrow_data = base64.b64decode(arrow_data_b64.encode("utf-8"), validate=True)
+        except (binascii.Error, ValueError, TypeError) as e:
+            raise ValueError("Invalid baton payload: invalid base64 arrow data") from e
         if len(arrow_data) > _MAX_RECEIVED_BATON_BYTES:
             raise ValueError("Rejected baton: decoded payload exceeds maximum allowed size")
         

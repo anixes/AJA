@@ -1,13 +1,20 @@
 import subprocess
 import os
+import shutil
+from pathlib import Path
 
 def run_health_check(file_path="src/prod/app.ts"):
     print(f"[-] Running Health Check on {file_path}...")
     try:
-        # Try to run the app via tsx (using shell=True for Windows resolution)
+        target = Path(file_path)
+        if not target.exists():
+            print(f"[!] Health check target does not exist: {file_path}")
+            return False, f"File not found: {file_path}"
+
+        npx_bin = shutil.which("npx") or shutil.which("npx.cmd") or "npx"
         result = subprocess.run(
-            f"npx tsx {file_path}",
-            shell=True,
+            [npx_bin, "tsx", str(target.resolve())],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=10
