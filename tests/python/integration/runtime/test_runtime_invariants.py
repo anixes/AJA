@@ -96,3 +96,59 @@ def test_rust_token_batch_counting():
     
     individual_res = [aja_native.count_tokens(t) for t in texts]
     assert batch_res == individual_res
+
+
+def test_frame_protocol_validates_utf8_byte_length_and_crc32(tmp_path):
+    """FRAME: header length uses UTF-8 bytes and corrupt/mismatched frames are rejected."""
+    import json
+    import zlib
+    from aja.runtime.execution.manager import ExecutionManager
+    from aja.runtime.execution.sequencer import TelemetryEmitter, EventSequencer
+
+    session_dir = tmp_path / "utf8-sess"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    timeline = session_dir / "timeline.jsonl"
+
+    # Write a valid raw UTF-8 frame (ensure_ascii=False makes byte len != char len)
+    evt = {
+        "event_type": "EXECUTION_STDOUT_LINE",
+        "event_schema_version": "1.0",
+        "sequence": 0,
+        "session_id": "utf8-sess",
+        "text": "héllo 🚀 мир",
+    }
+    raw_str = json.dumps(evt, ensure_ascii=False)
+    raw_bytes = raw_str.encode("utf-8")
+    assert len(raw_bytes) > len(raw_str)
+    valid_crc = zlib.crc32(raw_bytes) & 0xFFFFFFFF
+    timeline.write_text(
+        f"FRAME:{len(raw_bytes):08x}:{valid_crc:08x}:{raw_str}\n"
+        # Corrupt terminal event with wrong CRC must be ignored by orphan detector
+        + f"FRAME:{len(raw_bytes):08x}:deadbeef:"
+        + json.dumps({
+            "event_type": "EXECUTION_SESSION_FINISHED",
+            "sequence": 1,
+            "session_id": "utf8-sess",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    mgr = ExecutionManager(project_root=tmp_path)
+    mgr.base_dir = tmp_path
+    mgr._detect_and_mark_orphaned_sessions()
+
+    lines = timeline.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    crashed_parts = lines[2].split(":", 3)
+    crashed_bytes = crashed_parts[3].encode("utf-8")
+    assert int(crashed_parts[1], 16) == len(crashed_bytes)
+    assert int(crashed_parts[2], 16) == (zlib.crc32(crashed_bytes) & 0xFFFFFFFF)
+    assert json.loads(crashed_parts[3])["event_type"] == "EXECUTION_SESSION_CRASHED"
+
+    # Sequencer emitter + repair_journal also validate UTF-8 byte lengths
+    seq_dir = tmp_path / "seq-sess"
+    emitter = TelemetryEmitter(seq_dir, EventSequencer("seq-sess"))
+    emitter.emit("EXECUTION_STDOUT_LINE", {"text": "café 🚀"})
+    last_seq = TelemetryEmitter.repair_journal(emitter.timeline_path)
+    assert last_seq == 0

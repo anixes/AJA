@@ -76,9 +76,10 @@ class TelemetryEmitter:
         sequenced = self.sequencer.sequence_event(event_type, payload)
         payload_str = json.dumps(sequenced, default=str)
         
-        # Framed Log Protocol: FRAME:LENGTH:CRC32:PAYLOAD
-        length = len(payload_str)
-        crc32 = zlib.crc32(payload_str.encode("utf-8")) & 0xFFFFFFFF
+        # Framed Log Protocol: FRAME:LENGTH:CRC32:PAYLOAD (LENGTH in UTF-8 bytes)
+        payload_bytes = payload_str.encode("utf-8")
+        length = len(payload_bytes)
+        crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
         framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
 
         # Append-only framed persistence
@@ -144,17 +145,18 @@ class TelemetryEmitter:
                     break
                 raise ValueError(last_seq) from exc
             
+            payload_bytes = payload.encode("utf-8")
             try:
-                if len(payload) < length and (is_last_line or is_last_line_truncated):
+                if len(payload_bytes) < length and (is_last_line or is_last_line_truncated):
                     corrupt_found = True
                     break
-                elif len(payload) != length:
+                elif len(payload_bytes) != length:
                     if is_last_line:
                         corrupt_found = True
                         break
                     raise ValueError(last_seq)
                     
-                calculated_crc = zlib.crc32(payload.encode("utf-8")) & 0xFFFFFFFF
+                calculated_crc = zlib.crc32(payload_bytes) & 0xFFFFFFFF
                 if calculated_crc != crc:
                     try:
                         json.loads(payload)

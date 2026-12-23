@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
@@ -21,6 +22,23 @@ from aja.orchestration.providers.openai_compat import OpenAICompatAdapter
 from aja.utils.redact import redact_secrets
 
 logger = logging.getLogger(__name__)
+
+_AUTH_STATUS_TEXT_RE = re.compile(
+    r"(?:error\s+code[:\s]+|status(?:\s+code)?[:\s]+|http(?:\s+error)?\s+)(?:401|403)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    """Return True only for explicit HTTP 401/403 authentication errors."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return True
+    if status is not None:
+        return False
+    return bool(_AUTH_STATUS_TEXT_RE.search(str(exc)))
 
 
 class CopilotAdapter(OpenAICompatAdapter):
@@ -266,10 +284,7 @@ class CopilotAdapter(OpenAICompatAdapter):
                 cb_settled = True
             return resp
         except Exception as exc:
-            status = getattr(exc, "status_code", None) or getattr(
-                getattr(exc, "response", None), "status_code", None
-            )
-            if (status in (401, 403) or "401" in str(exc) or "403" in str(exc)) and self.circuit_breaker:
+            if _is_auth_error(exc) and self.circuit_breaker:
                 self.circuit_breaker.record_failure()
                 cb_settled = True
             raise
@@ -325,39 +340,47 @@ class CopilotAdapter(OpenAICompatAdapter):
             if temperature is not None:
                 kwargs["temperature"] = temperature
 
-            try:
-                response_stream = await self._get_client().chat.completions.create(**kwargs)
-                async for chunk in response_stream:
-                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                        yield chunk.choices[0].delta.content
-                if self.circuit_breaker:
-                    self.circuit_breaker.record_success()
+            for attempt in range(2):
+                yielded_any = False
+                try:
+                    response_stream = await self._get_client().chat.completions.create(**kwargs)
+                    async for chunk in response_stream:
+                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                            yielded_any = True
+                            yield chunk.choices[0].delta.content
+                    if self.circuit_breaker:
+                        self.circuit_breaker.record_success()
+                        cb_settled = True
+                    return
+                except Exception as stream_exc:
+                    if _is_auth_error(stream_exc):
+                        old_key = self.api_key
+                        if (
+                            attempt == 0
+                            and not yielded_any
+                            and await self._refresh_auth_locked()
+                            and self.api_key != old_key
+                        ):
+                            continue
+                        raise
+                    if yielded_any:
+                        raise
+                    logger.debug(
+                        "[CopilotAdapter] stream error, falling back to non-streamed chat: %s",
+                        redact_secrets(str(stream_exc)),
+                    )
+                    full_res = await self._chat_ungated(
+                        model=canonical_model,
+                        messages=messages,
+                        system=system,
+                        temperature=temperature,
+                    )
                     cb_settled = True
-                return
-            except Exception as stream_exc:
-                status = getattr(stream_exc, "status_code", None) or getattr(
-                    getattr(stream_exc, "response", None), "status_code", None
-                )
-                if status in (401, 403) or "401" in str(stream_exc) or "403" in str(stream_exc):
-                    raise
-                logger.debug(
-                    "[CopilotAdapter] stream error, falling back to non-streamed chat: %s",
-                    redact_secrets(str(stream_exc)),
-                )
-                full_res = await self._chat_ungated(
-                    model=canonical_model,
-                    messages=messages,
-                    system=system,
-                    temperature=temperature,
-                )
-                cb_settled = True
-                if full_res and full_res.content:
-                    yield full_res.content
+                    if full_res and full_res.content:
+                        yield full_res.content
+                    return
         except Exception as exc:
-            status = getattr(exc, "status_code", None) or getattr(
-                getattr(exc, "response", None), "status_code", None
-            )
-            if (status in (401, 403) or "401" in str(exc) or "403" in str(exc)) and self.circuit_breaker:
+            if _is_auth_error(exc) and self.circuit_breaker:
                 self.circuit_breaker.record_failure()
                 cb_settled = True
             raise

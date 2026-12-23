@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +108,7 @@ class TokenManager:
         self._refresh_func = refresh_func
         self._in_memory_cache: Optional[TokenData] = None
         self._generation: int = 0
+        self._state_lock = threading.Lock()
         self._lock: Optional[asyncio.Lock] = None
         self._lock_event_loop_id: Optional[int] = None
 
@@ -164,14 +166,21 @@ class TokenManager:
             logger.warning(f"Failed to load token from disk: {e}")
             return None
 
-    def _save_to_disk(self, token_data: TokenData) -> bool:
+    def _save_to_disk(
+        self,
+        token_data: TokenData,
+        expected_generation: Optional[int] = None,
+    ) -> bool:
         """Atomically save token data to disk using temp file + os.replace.
 
         Implements Tier 3: atomic disk cache publication with retry on PermissionError
-        for Windows NTFS compatibility.
+        for Windows NTFS compatibility. When ``expected_generation`` is provided,
+        the final replace is guarded by ``_state_lock`` so a concurrent
+        ``invalidate()`` can never be resurrected by a finishing write.
 
         Args:
             token_data: The TokenData instance to persist.
+            expected_generation: Optional generation counter captured before refresh.
 
         Returns:
             True if saved successfully, False otherwise.
@@ -193,8 +202,17 @@ class TokenManager:
                         tmp_file.flush()
                         os.fsync(tmp_file.fileno())
 
-                    # Atomic replace
-                    os.replace(tmp_path, str(self._disk_path))
+                    # Guard final publication against concurrent invalidate()
+                    with self._state_lock:
+                        if (
+                            expected_generation is not None
+                            and self._generation != expected_generation
+                        ):
+                            with contextlib.suppress(OSError):
+                                os.unlink(tmp_path)
+                            logger.info("Discarded stale disk token save after invalidation.")
+                            return False
+                        os.replace(tmp_path, str(self._disk_path))
                     logger.debug("Token saved to disk atomically.")
                     return True
 
@@ -274,15 +292,15 @@ class TokenManager:
 
             # If invalidate() ran while _refresh_func() was in flight, do not
             # resurrect the pre-invalidation token into memory or onto disk.
-            if self._generation != gen_before:
-                logger.info("Token refresh discarded due to concurrent invalidation.")
-                return new_token
-
-            # Update in-memory cache
-            self._in_memory_cache = new_token
+            with self._state_lock:
+                if self._generation != gen_before:
+                    logger.info("Token refresh discarded due to concurrent invalidation.")
+                    return new_token
+                # Update in-memory cache
+                self._in_memory_cache = new_token
 
             # --- Tier 3: Atomic disk cache publication (off the event loop) ---
-            await asyncio.to_thread(self._save_to_disk, new_token)
+            await asyncio.to_thread(self._save_to_disk, new_token, gen_before)
 
             logger.debug("New token obtained and cached.")
             return new_token
@@ -294,16 +312,17 @@ class TokenManager:
         Subsequent calls to get_token() will trigger a refresh.
         """
         logger.info("Invalidating token cache.")
-        self._generation += 1
-        self._in_memory_cache = None
+        with self._state_lock:
+            self._generation += 1
+            self._in_memory_cache = None
 
-        # Remove disk cache file
-        if self._disk_path.exists():
-            try:
-                os.unlink(str(self._disk_path))
-                logger.debug("Disk cache file removed.")
-            except OSError as e:
-                logger.warning(f"Failed to remove disk cache file: {e}")
+            # Remove disk cache file
+            if self._disk_path.exists():
+                try:
+                    os.unlink(str(self._disk_path))
+                    logger.debug("Disk cache file removed.")
+                except OSError as e:
+                    logger.warning(f"Failed to remove disk cache file: {e}")
 
     @property
     def status(self) -> Dict[str, Any]:

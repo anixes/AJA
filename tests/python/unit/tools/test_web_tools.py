@@ -125,6 +125,73 @@ class TestFetchUrl:
         assert len(data["content"]) < 1200
         assert "truncated" in data["content"]
 
+    def test_blocks_cgnat_100_64_range(self):
+        with pytest.raises(RuntimeError, match="SSRF"):
+            web._validate_public_http_url("http://100.64.0.1/internal")
+
+        rebind_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.127.255.254", 80))]
+        with (
+            patch("socket.getaddrinfo", return_value=rebind_dns),
+            pytest.raises(RuntimeError, match="SSRF"),
+        ):
+            web._validate_public_http_url("http://cgnat.example/internal")
+
+    def test_fetch_url_pins_validated_ip_preventing_dns_rebinding(self):
+        """Even if DNS changes after validation, fetch_url connects to the validated IP."""
+        dns_calls = {"n": 0}
+        connected_addresses = []
+
+        def fake_getaddrinfo(host, port, type=0):
+            dns_calls["n"] += 1
+            ip = "93.184.216.34" if dns_calls["n"] == 1 else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        class _FakeConn:
+            def __init__(self, host, port=None, **kw):
+                self.host = host
+                self.port = port or 80
+                self.timeout = kw.get("timeout")
+                self.source_address = kw.get("source_address")
+
+            def trigger(self):
+                return self._create_connection((self.host, self.port), self.timeout, self.source_address)
+
+        def fake_create_connection(address, timeout=None, source_address=None):
+            connected_addresses.append(address)
+            return MagicMock()
+
+        def fake_build_opener(*handlers):
+            http_handler = next(h for h in handlers if h.__class__.__name__ == "_PinnedHTTPHandler")
+
+            def fake_open(req, timeout=None):
+                captured_cls = {}
+
+                def capture_do_open(conn_cls, _req, **kw):
+                    captured_cls["cls"] = conn_cls
+
+                http_handler.do_open = capture_do_open
+                http_handler.http_open(req)
+                conn_cls = captured_cls["cls"]
+                conn_cls._create_connection(("rebind.example", 80), timeout, None)
+                return self._serve("<html><title>Pinned</title><body>ok</body></html>")
+
+            opener = MagicMock()
+            opener.open.side_effect = fake_open
+            return opener
+
+        global url
+        url = "http://rebind.example/page"
+        with (
+            patch("socket.getaddrinfo", side_effect=fake_getaddrinfo),
+            patch("socket.create_connection", side_effect=fake_create_connection),
+            patch("urllib.request.build_opener", side_effect=fake_build_opener),
+        ):
+            data = web.fetch_url(url)
+
+        assert data["title"] == "Pinned"
+        assert dns_calls["n"] == 1
+        assert connected_addresses == [("93.184.216.34", 80)]
+
 
 @pytest.mark.live_web
 def test_live_search_smoke():

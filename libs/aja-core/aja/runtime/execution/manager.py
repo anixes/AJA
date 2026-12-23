@@ -558,8 +558,9 @@ class ExecutionManager:
         event["sequence"] = seq
         session.timeline.append(event)
         payload_str = json.dumps(event, default=str)
-        length = len(payload_str)
-        crc32 = zlib.crc32(payload_str.encode("utf-8")) & 0xFFFFFFFF
+        payload_bytes = payload_str.encode("utf-8")
+        length = len(payload_bytes)
+        crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
         framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
         self._append_text(session.root / "timeline.jsonl", framed_line)
 
@@ -660,10 +661,19 @@ class ExecutionManager:
                 try:
                     if line.startswith("FRAME:"):
                         parts = line.split(":", 3)
-                        if len(parts) == 4:
-                            evt = json.loads(parts[3])
-                        else:
+                        if len(parts) != 4:
                             continue
+                        try:
+                            expected_len = int(parts[1], 16)
+                            expected_crc = int(parts[2], 16)
+                        except ValueError:
+                            continue
+                        payload_bytes = parts[3].encode("utf-8")
+                        if len(payload_bytes) != expected_len:
+                            continue
+                        if (zlib.crc32(payload_bytes) & 0xFFFFFFFF) != expected_crc:
+                            continue
+                        evt = json.loads(parts[3])
                     else:
                         evt = json.loads(line)
                     
@@ -692,8 +702,9 @@ class ExecutionManager:
                 
                 # Write CRC32 framed event using same frame protocol
                 payload_str = json.dumps(crashed_event, default=str)
-                length = len(payload_str)
-                crc32 = zlib.crc32(payload_str.encode("utf-8")) & 0xFFFFFFFF
+                payload_bytes = payload_str.encode("utf-8")
+                length = len(payload_bytes)
+                crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
                 framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
                 
                 try:

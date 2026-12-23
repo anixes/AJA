@@ -9,6 +9,7 @@ circuit is open, allowing time for recovery before attempting canary probes.
 import asyncio
 import threading
 import time
+import weakref
 from enum import Enum
 from typing import Optional
 
@@ -73,7 +74,17 @@ class AuthCircuitBreaker:
         self._opened_at: Optional[float] = None
         self._half_open_probe_in_flight = False
         self._lock = threading.Lock()
-        self._async_lock = asyncio.Lock()
+        self._async_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+    def _get_async_lock(self) -> asyncio.Lock:
+        """Return an asyncio.Lock bound to the currently running event loop."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            lock = self._async_locks.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._async_locks[loop] = lock
+            return lock
 
     @property
     def state(self) -> CircuitState:
@@ -186,18 +197,18 @@ class AuthCircuitBreaker:
         Returns:
             True if the request is allowed, False otherwise.
         """
-        async with self._async_lock:
+        async with self._get_async_lock():
             with self._lock:
                 return self._allow_request_locked()
 
     async def record_success_async(self) -> None:
         """Async version of record_success."""
-        async with self._async_lock:
+        async with self._get_async_lock():
             self.record_success()
 
     async def record_failure_async(self) -> None:
         """Async version of record_failure."""
-        async with self._async_lock:
+        async with self._get_async_lock():
             self.record_failure()
 
     def reset(self) -> None:

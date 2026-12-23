@@ -423,3 +423,78 @@ def test_get_session_accepts_valid_dict_and_fills_defaults(monkeypatch):
     session = state.get_session("c1")
     assert session["history"] == [{"role": "user", "text": "hi"}]
     assert session["metadata"] == {}
+
+
+@pytest.mark.anyio
+async def test_tg_poller_retries_failed_event_without_skipping_watermark(monkeypatch):
+    """If an earlier event fails to enqueue, last_seen_ts must not advance past it."""
+    from aja.gateway.tg_client import TelegramAdapter as adapter_class
+
+    rows = [
+        {
+            "event_id": "evt-fail-1",
+            "kind": "AGENT_LOOP_TICK",
+            "status": "SUCCESS",
+            "message": "first event",
+            "timestamp": "2026-01-01T00:00:10+00:00",
+        },
+        {
+            "event_id": "evt-ok-2",
+            "kind": "AGENT_LOOP_TICK",
+            "status": "SUCCESS",
+            "message": "second event",
+            "timestamp": "2026-01-01T00:00:20Z",
+        },
+    ]
+
+    where_exprs = []
+
+    class _RecordingQuery:
+        def __init__(self, data):
+            self._data = data
+
+        def where(self, expr):
+            where_exprs.append(expr)
+            return self
+
+        def limit(self, n):
+            return self
+
+        def to_list(self):
+            return list(self._data)
+
+    class _RecordingTable:
+        def __init__(self):
+            self.calls = 0
+
+        def search(self):
+            self.calls += 1
+            return _RecordingQuery([] if self.calls == 1 else rows)
+
+    import aja.memory.secretary as secretary
+
+    table = _RecordingTable()
+    monkeypatch.setattr(
+        secretary,
+        "get_aja_memory",
+        lambda: SimpleNamespace(db=SimpleNamespace(open_table=lambda _n: table)),
+    )
+
+    adapter = adapter_class({"token": "test-token"})
+    adapter.is_running = True
+    adapter.telemetry_queue = FlakyQueue()
+
+    seen = []
+    task = asyncio.create_task(adapter._poll_lancedb_events())
+    try:
+        seen.append(await asyncio.wait_for(adapter.telemetry_queue.get(), timeout=5.0))
+        seen.append(await asyncio.wait_for(adapter.telemetry_queue.get(), timeout=5.0))
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert {ev["event_id"] for ev in seen} == {"evt-fail-1", "evt-ok-2"}
+    assert adapter.telemetry_queue.put_calls >= 3
+    # Watermark must never have skipped past evt-fail-1 before retry succeeded
+    assert not any("00:00:20" in expr for expr in where_exprs)

@@ -787,20 +787,59 @@ class TelegramAdapter(BasePlatformAdapter):
         logger.info("Starting background LanceDB event polling task.")
         seen_event_ids: OrderedDict[str, None] = OrderedDict()
         last_seen_ts = ""
+        last_seen_dt: Optional[datetime] = None
+
+        def _parse_ts(raw_ts: Any) -> Optional[datetime]:
+            if not raw_ts:
+                return None
+            text = str(raw_ts).strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+
+        def _ts_sort_key(raw_ts: Any):
+            dt = _parse_ts(raw_ts)
+            if dt is not None:
+                return (1, dt.timestamp(), str(raw_ts or ""))
+            return (0, 0.0, str(raw_ts or ""))
+
+        def _is_newer_ts(ev_ts: str, ev_dt: Optional[datetime]) -> bool:
+            if not ev_ts:
+                return False
+            if ev_dt is not None and last_seen_dt is not None:
+                return ev_dt > last_seen_dt
+            if ev_dt is not None and not last_seen_ts:
+                return True
+            return ev_ts > last_seen_ts
 
         def _fetch_events(since_ts: str = "", limit: int = 200):
             from aja.memory.secretary import get_aja_memory
             memory = get_aja_memory()
             table = memory.db.open_table("aja_runtime_events")
+            fetch_cap = max(limit, 500) if limit else 500
             if since_ts:
                 esc = since_ts.replace("'", "''")
                 try:
-                    rows = table.search().where(f"timestamp >= '{esc}'").to_list()
+                    rows = table.search().where(f"timestamp >= '{esc}'").limit(fetch_cap).to_list()
+                except Exception:
+                    try:
+                        rows = table.search().limit(fetch_cap).to_list()
+                    except Exception:
+                        rows = table.to_arrow().to_pylist()
+            else:
+                try:
+                    rows = table.search().limit(fetch_cap).to_list()
                 except Exception:
                     rows = table.to_arrow().to_pylist()
-            else:
-                rows = table.to_arrow().to_pylist()
-            rows.sort(key=lambda r: str(r.get("timestamp") or ""))
+            rows.sort(key=lambda r: _ts_sort_key(r.get("timestamp")))
             return rows[-limit:] if limit else rows
 
         # Pre-populate seen event IDs with existing ones so we don't dump historical events on startup
@@ -810,9 +849,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 eid = ev.get("event_id")
                 if eid:
                     seen_event_ids[eid] = None
-                ts = str(ev.get("timestamp") or "")
-                if ts > last_seen_ts:
-                    last_seen_ts = ts
+                ev_ts = str(ev.get("timestamp") or "")
+                ev_dt = _parse_ts(ev_ts)
+                if _is_newer_ts(ev_ts, ev_dt):
+                    last_seen_ts = ev_ts
+                    last_seen_dt = ev_dt
             logger.info(f"Pre-populated {len(seen_event_ids)} existing event IDs.")
         except Exception as e:
             logger.error(f"Failed to pre-populate seen event IDs: {e}")
@@ -820,9 +861,11 @@ class TelegramAdapter(BasePlatformAdapter):
         while self.is_running:
             try:
                 # Fetch recent events off the event loop (blocking disk I/O),
-                # ordered by timestamp so events past row 100 are never hidden.
+                # ordered by normalized UTC timestamp so events past row 100
+                # are never hidden and offset differences compare accurately.
                 events = await asyncio.to_thread(_fetch_events, last_seen_ts, 200)
-                
+                had_failure = False
+
                 for ev in events:
                     eid = ev.get("event_id")
                     if not eid or eid in seen_event_ids:
@@ -866,13 +909,19 @@ class TelegramAdapter(BasePlatformAdapter):
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:
+                        # Stop advancing the watermark past the earliest failed
+                        # event so the next poll retries it instead of skipping.
+                        had_failure = True
                         logger.error(f"Failed to process event {eid}: {e}")
                         continue
 
                     seen_event_ids[eid] = None
-                    ev_ts = str(ev.get("timestamp") or "")
-                    if ev_ts > last_seen_ts:
-                        last_seen_ts = ev_ts
+                    if not had_failure:
+                        ev_ts = str(ev.get("timestamp") or "")
+                        ev_dt = _parse_ts(ev_ts)
+                        if _is_newer_ts(ev_ts, ev_dt):
+                            last_seen_ts = ev_ts
+                            last_seen_dt = ev_dt
                     # Evict oldest insertion-ordered entries to keep bounded
                     while len(seen_event_ids) > 5000:
                         seen_event_ids.popitem(last=False)

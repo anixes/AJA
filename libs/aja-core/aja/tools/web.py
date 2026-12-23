@@ -192,8 +192,12 @@ _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
 _MAX_FETCH_BYTES = 2 * 1024 * 1024  # 2 MiB hard response size cap
 
 
-def _validate_public_http_url(url: str) -> None:
-    """Reject non-http(s) URLs and hosts resolving to non-global/private/loopback/metadata IPs."""
+def _validate_public_http_url(url: str) -> List[str]:
+    """Reject non-http(s) URLs and hosts resolving to non-global/private/loopback/CGNAT/metadata IPs.
+
+    Returns the list of validated IP strings so callers can pin connections and
+    eliminate DNS rebinding TOCTOU between validation and connect().
+    """
     import ipaddress
     import socket
 
@@ -210,8 +214,9 @@ def _validate_public_http_url(url: str) -> None:
         raise RuntimeError(f"Blocked loopback host '{host}' (SSRF protection).")
 
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    cgnat_network = ipaddress.ip_network("100.64.0.0/10")
 
-    def _check_ip(ip_str: str) -> None:
+    def _check_ip(ip_str: str) -> str:
         addr = ipaddress.ip_address(ip_str)
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
@@ -222,15 +227,16 @@ def _validate_public_http_url(url: str) -> None:
             or addr.is_multicast
             or addr.is_reserved
             or addr.is_unspecified
+            or addr in cgnat_network
         ):
             raise RuntimeError(
                 f"Blocked non-public destination IP '{addr}' for host '{host}' (SSRF protection)."
             )
+        return str(addr)
 
     # Literal IP check first
     try:
-        _check_ip(host)
-        return
+        return [_check_ip(host)]
     except ValueError:
         pass
 
@@ -242,9 +248,12 @@ def _validate_public_http_url(url: str) -> None:
     if not infos:
         raise RuntimeError(f"Host '{host}' resolved to no addresses.")
 
+    validated_ips: List[str] = []
     for info in infos:
-        ip_str = info[4][0]
-        _check_ip(ip_str)
+        ip_str = _check_ip(info[4][0])
+        if ip_str not in validated_ips:
+            validated_ips.append(ip_str)
+    return validated_ips
 
 
 def fetch_url(url: str, max_chars: int = 8000) -> Dict[str, Any]:
@@ -256,20 +265,69 @@ def fetch_url(url: str, max_chars: int = 8000) -> Dict[str, Any]:
     whitespace collapsed. Non-HTML content types return a short descriptor.
 
     Security: only http/https schemes targeting public (non-loopback,
-    non-private, non-link-local) IPs are allowed, redirects are re-validated,
-    and response bodies are capped at _MAX_FETCH_BYTES.
+    non-private, non-link-local, non-CGNAT) IPs are allowed, connections are
+    pinned to validated IPs to prevent DNS rebinding TOCTOU, redirects are
+    re-validated and re-pinned, and response bodies are capped at
+    _MAX_FETCH_BYTES.
     """
-    _validate_public_http_url(url)
-
-    import urllib.request
+    import http.client
+    import socket
     import urllib.error
+    import urllib.request
+
+    pinned_ips: Dict[str, List[str]] = {}
+
+    def _pin_url(target_url: str) -> None:
+        ips = _validate_public_http_url(target_url)
+        host = (urlparse(target_url).hostname or "").strip().strip("[]").lower()
+        if host and ips:
+            pinned_ips[host] = list(ips)
+
+    _pin_url(url)
+
+    def _pinned_create_connection(
+        address,
+        timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address=None,
+    ):
+        host, port = address
+        host_key = str(host).strip("[]").lower()
+        ips = pinned_ips.get(host_key)
+        if ips:
+            last_err: Optional[OSError] = None
+            for ip in ips:
+                try:
+                    return socket.create_connection((ip, port), timeout, source_address)
+                except OSError as err:
+                    last_err = err
+            if last_err is not None:
+                raise last_err
+        return socket.create_connection(address, timeout, source_address)
+
+    class _PinnedHTTPConnection(http.client.HTTPConnection):
+        _create_connection = staticmethod(_pinned_create_connection)
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        _create_connection = staticmethod(_pinned_create_connection)
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_PinnedHTTPConnection, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
     class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
-            _validate_public_http_url(newurl)
+            _pin_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    opener = urllib.request.build_opener(
+        _SafeRedirectHandler(),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+    )
     max_chars = max(200, min(int(max_chars), _MAX_FETCH_CHARS))
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:

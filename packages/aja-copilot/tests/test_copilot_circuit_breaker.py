@@ -835,3 +835,85 @@ class TestCopilotAdapterCircuitBreakerIntegration:
                 )
             ]
         assert chunks == ["tools ok"]
+
+    @pytest.mark.anyio
+    async def test_stream_retries_once_on_401_after_refresh(self):
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="old-key")
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+
+        class _Chunk:
+            def __init__(self, text):
+                self.choices = [type("C", (), {"delta": type("D", (), {"content": text})()})()]
+
+        async def _good_stream():
+            yield _Chunk("reauth ")
+            yield _Chunk("ok")
+
+        create_mock = AsyncMock(side_effect=[exc_401, _good_stream()])
+        fake_client = type(
+            "FakeClient",
+            (),
+            {"chat": type("Chat", (), {"completions": type("Comp", (), {"create": create_mock})()})()},
+        )()
+
+        async def _fake_refresh():
+            adapter.api_key = "fresh-key"
+            return True
+
+        with (
+            patch.object(adapter, "_get_client", return_value=fake_client),
+            patch.object(adapter, "_refresh_auth_locked", side_effect=_fake_refresh) as refresh_mock,
+        ):
+            chunks = [
+                c
+                async for c in adapter.stream(
+                    model="copilot:gpt-4o",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+            ]
+
+        assert chunks == ["reauth ", "ok"]
+        assert refresh_mock.call_count == 1
+        assert create_mock.call_count == 2
+        assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    def test_is_auth_error_ignores_bare_numeric_substrings(self):
+        from aja_copilot.adapter import _is_auth_error
+
+        assert _is_auth_error(RuntimeError("Connection refused on port 40123")) is False
+        assert _is_auth_error(RuntimeError("Payload size 403 bytes exceeded")) is False
+        err_500 = RuntimeError("Error code: 401 in upstream body")
+        setattr(err_500, "status_code", 500)
+        assert _is_auth_error(err_500) is False
+        assert _is_auth_error(RuntimeError("Error code: 401 - Unauthorized")) is True
+        err_403 = RuntimeError("forbidden")
+        setattr(err_403, "status_code", 403)
+        assert _is_auth_error(err_403) is True
+
+    def test_token_manager_invalidate_prevents_disk_resurrection(self, tmp_path):
+        import time
+        from aja_copilot.token_manager import TokenData, TokenManager
+
+        tm = TokenManager(cache_dir=str(tmp_path))
+        tok = TokenData(access_token="stale-tok", expires_at=time.time() + 3600)
+        gen_before = tm._generation
+        tm.invalidate()
+        saved = tm._save_to_disk(tok, expected_generation=gen_before)
+        assert saved is False
+        assert not tm._disk_path.exists()
+        assert tm._in_memory_cache is None
+
+    def test_circuit_breaker_async_lock_binds_per_event_loop(self):
+        cb = AuthCircuitBreaker(failure_threshold=2, recovery_timeout=1.0)
+
+        async def _use():
+            assert await cb.allow_request_async() is True
+            await cb.record_failure_async()
+            await cb.record_success_async()
+
+        asyncio.run(_use())
+        asyncio.run(_use())
+        assert cb.state == CircuitState.CLOSED
