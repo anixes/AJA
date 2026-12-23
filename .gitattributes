@@ -1,0 +1,4 @@
+# Preserve byte-exact vendored tokenizer blobs across Windows/POSIX checkouts
+# so SHA-256 integrity checks embedded by include_str!() match on every OS.
+packages/aja-native/vendor/cl100k_base.tiktoken -text
+packages/aja-native/vendor/cl100k_base.tiktoken.sha256 text eol=lf
