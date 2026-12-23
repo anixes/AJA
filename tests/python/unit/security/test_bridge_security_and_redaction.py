@@ -238,6 +238,41 @@ async def test_telegram_command_accepts_comma_allowlist_member(client, fake_memo
     assert resp.json()["ok"] is True
 
 
+async def test_telegram_command_omitted_user_id_uses_first_numeric_allowlist_entry(
+    client, fake_memory, fast_shell, monkeypatch
+):
+    import aja.api.bridge as bridge
+
+    # Stale import-time module global must NOT break dynamic env allowlist lookup
+    monkeypatch.setattr(bridge, "TELEGRAM_ALLOWED_USER_ID", "")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "42, 777")
+    resp = client.post(
+        "/telegram/command",
+        json={"text": "status"},
+        headers=AUTH_HEADER,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+
+    # Negative numeric IDs (e.g. group/channel IDs) are also supported
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "-100123, 777")
+    neg = client.post(
+        "/telegram/command",
+        json={"text": "status"},
+        headers=AUTH_HEADER,
+    )
+    assert neg.status_code == 200
+    assert neg.json()["ok"] is True
+
+    for invalid_id in ("not-an-int", True, False, 42.5, ["42"]):
+        bad = client.post(
+            "/telegram/command",
+            json={"user_id": invalid_id, "text": "status"},
+            headers=AUTH_HEADER,
+        )
+        assert bad.status_code == 400, f"Expected 400 for user_id={invalid_id!r}"
+
+
 async def test_telegram_command_denies_non_allowlisted_user(client, fake_memory, fast_shell, monkeypatch):
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_ID", "42")
     resp = client.post(

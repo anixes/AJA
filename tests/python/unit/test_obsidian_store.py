@@ -399,25 +399,36 @@ class TestDeleteMemoryNote:
         assert success is False
 
     def test_delete_removes_lock_file(self, tmp_path: Path):
-        """Test that deletion also removes associated lock file if present."""
+        """Test that deletion also removes associated hashed lock file under .locks/."""
+        import hashlib
+        import os
+
         vault_path = tmp_path / "vault"
         store = ObsidianVaultStore(vault_path=vault_path)
-        
+
         note_id = store.record_memory(content="With lock")
-        
-        # Manually create a lock file
+
+        # Locate the hashed lock file created by ObsidianVaultStore._acquire_lock
         safe_id = re.sub(r'[^\w\-]', '_', note_id)
         md_file = vault_path / "facts" / f"{safe_id}.md"
-        lock_file = md_file.with_suffix(md_file.suffix + ".lock")
+        path_digest = hashlib.sha256(
+            os.path.normcase(str(md_file.resolve())).encode("utf-8")
+        ).hexdigest()[:24]
+        lock_file = vault_path / ".locks" / f"{path_digest}.lock"
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
         lock_file.touch()
-        
+        legacy_lock_file = md_file.with_suffix(md_file.suffix + ".lock")
+        legacy_lock_file.touch()
+
         assert lock_file.exists()
-        
+        assert legacy_lock_file.exists()
+
         success = store.delete_memory_note(note_id)
         assert success is True
-        
+
         assert not md_file.exists()
         assert not lock_file.exists()
+        assert not legacy_lock_file.exists()
 
 
 class TestSearchVault:

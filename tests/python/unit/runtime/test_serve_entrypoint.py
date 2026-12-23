@@ -153,3 +153,48 @@ def test_main_loop_stop_event_exits_immediately(monkeypatch, capsys):
     stop_event.set()
     result = asyncio.run(al.main_loop(stop_event))
     assert result is None
+
+
+@pytest.mark.anyio
+async def test_serve_starts_and_stops_file_watcher_when_rules_configured(fake_components, monkeypatch, tmp_path):
+    import aja.config as config_mod
+    import aja.llm as llm_mod
+    import aja.automation.file_watcher as fw_mod
+    from aja.config_schema import FileWatcherRule as SchemaRule, FileWatcherSettings
+
+    events = {"started": False, "stopped": False, "rules": []}
+
+    class FakeWatcher:
+        def __init__(self, rules=None, core=None):
+            events["rules"] = list(rules or [])
+
+        def start(self):
+            events["started"] = True
+
+        def stop(self):
+            events["stopped"] = True
+
+    monkeypatch.setattr(fw_mod, "FileWatcherService", FakeWatcher)
+    monkeypatch.setattr(
+        config_mod.CONFIG,
+        "file_watchers",
+        FileWatcherSettings(rules=[SchemaRule(path=str(tmp_path), patterns=["*.py"], goal="Check {changed_files}")]),
+    )
+    monkeypatch.setattr(llm_mod, "resolve_active_model_string", lambda *a, **kw: "copilot:gpt-4o")
+    monkeypatch.setattr(llm_mod, "get_gateway_for_model", lambda *a, **kw: (object(), "copilot:gpt-4o"))
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.05)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await asyncio.wait_for(serve_mod.serve(stop_event), timeout=5.0)
+    finally:
+        stopper.cancel()
+
+    assert events["started"] is True
+    assert events["stopped"] is True
+    assert len(events["rules"]) == 1

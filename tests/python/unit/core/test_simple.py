@@ -1,4 +1,6 @@
 def test_simple():
-    print("test script start")
     import os
-    print(f"CWD: {os.getcwd()}")
+
+    cwd = os.getcwd()
+    assert isinstance(cwd, str) and len(cwd) > 0
+    assert os.path.isdir(cwd)

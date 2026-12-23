@@ -1,5 +1,6 @@
 def test_numpy():
-    print("Importing numpy...")
     import numpy
-    print("Numpy imported.")
-    print(f"Numpy config: {numpy.show_config()}")
+
+    arr = numpy.array([1, 2, 3], dtype=numpy.float32)
+    assert arr.shape == (3,)
+    assert float(arr.sum()) == 6.0

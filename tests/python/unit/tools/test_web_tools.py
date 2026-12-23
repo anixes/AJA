@@ -4,11 +4,15 @@ All network access is mocked; live smokes are tagged and skipped by default.
 """
 
 import json
-from unittest.mock import patch
+import socket
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from aja.tools import web
+
+
+_FAKE_PUBLIC_DNS = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
 
 class TestSearchWeb:
@@ -68,13 +72,19 @@ class TestFetchUrl:
 
         headers = email.message.Message()
         headers["Content-Type"] = content_type
+        raw = body if isinstance(body, bytes) else body.encode()
         ctx = type("R", (), {})()
         ctx.headers = headers
         ctx.get_content_charset = lambda: "utf-8"
         ctx.geturl = lambda: url
-        ctx.read = lambda: (body if isinstance(body, bytes) else body.encode())
+        ctx.read = lambda n=-1: raw if n is None or n < 0 else raw[:n]
         cm = type("CM", (), {"__enter__": lambda s: ctx, "__exit__": lambda s, *a: False})()
         return cm
+
+    def _mock_opener(self, cm):
+        opener = MagicMock()
+        opener.open.return_value = cm
+        return opener
 
     def test_fetch_extracts_markdownish_content(self):
         global url
@@ -82,7 +92,10 @@ class TestFetchUrl:
         html = """<html><head><title>My Article</title><style>x{}</style></head>
         <body><nav>menu junk</nav><h1>Hello</h1><p>World <a href="https://lnk">link text</a></p>
         <script>alert(1)</script></body></html>"""
-        with patch("urllib.request.urlopen", return_value=self._serve(html)):
+        with (
+            patch("socket.getaddrinfo", return_value=_FAKE_PUBLIC_DNS),
+            patch("urllib.request.build_opener", return_value=self._mock_opener(self._serve(html))),
+        ):
             data = web.fetch_url(url)
         assert data["title"] == "My Article"
         assert "# Hello" in data["content"]
@@ -93,7 +106,10 @@ class TestFetchUrl:
     def test_non_html_returns_descriptor(self):
         global url
         url = "https://example.com/file.zip"
-        with patch("urllib.request.urlopen", return_value=self._serve(b"MZ", "application/zip")):
+        with (
+            patch("socket.getaddrinfo", return_value=_FAKE_PUBLIC_DNS),
+            patch("urllib.request.build_opener", return_value=self._mock_opener(self._serve(b"MZ", "application/zip"))),
+        ):
             data = web.fetch_url(url)
         assert "Non-HTML" in data["content"]
 
@@ -101,7 +117,10 @@ class TestFetchUrl:
         global url
         url = "https://example.com/big"
         big = "<html><head></head><body>" + ("word " * 5000) + "</body></html>"
-        with patch("urllib.request.urlopen", return_value=self._serve(big)):
+        with (
+            patch("socket.getaddrinfo", return_value=_FAKE_PUBLIC_DNS),
+            patch("urllib.request.build_opener", return_value=self._mock_opener(self._serve(big))),
+        ):
             data = web.fetch_url(url, max_chars=1000)
         assert len(data["content"]) < 1200
         assert "truncated" in data["content"]

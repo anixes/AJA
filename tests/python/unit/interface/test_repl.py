@@ -269,3 +269,58 @@ def test_banner_disabled_by_default_kwarg():
     TerminalREPL(core=MockCore(), console=console, banner=True)
     # Banner only prints inside run(); direct construction must not write.
     assert buf.getvalue() == ""
+
+
+def test_slash_skills_empty_store_and_missing_dir(monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+
+    fake_mod = ModuleType("aja.skills.skill_store")
+
+    class _EmptyStore:
+        def list_skills(self, limit=50):
+            return []
+
+    fake_mod.SkillStore = _EmptyStore
+    monkeypatch.setitem(sys.modules, "aja.skills.skill_store", fake_mod)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    console, buf = make_console()
+    core = MockCore()
+    repl = TerminalREPL(core=core, console=console, banner=False)
+    asyncio.run(_run_with_input(repl, ["/skills", "/exit"]))
+
+    out = buf.getvalue()
+    assert "No skills found in SkillStore or ~/.aja/skills/" in out
+    assert core.received == []
+
+
+def test_slash_skills_populated_with_markup_escaping(monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+
+    fake_mod = ModuleType("aja.skills.skill_store")
+
+    class _PopulatedStore:
+        def list_skills(self, limit=50):
+            return [{"name": "[bold]db_skill[/bold]", "description": "Handles [red]alerts[/red]"}]
+
+    fake_mod.SkillStore = _PopulatedStore
+    monkeypatch.setitem(sys.modules, "aja.skills.skill_store", fake_mod)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    skills_dir = tmp_path / ".aja" / "skills"
+    skills_dir.mkdir(parents=True)
+    (skills_dir / "deploy[prod].md").write_text("# Deploy skill\n", encoding="utf-8")
+
+    console, buf = make_console()
+    core = MockCore()
+    repl = TerminalREPL(core=core, console=console, banner=False)
+    asyncio.run(_run_with_input(repl, ["/skills", "/exit"]))
+
+    out = buf.getvalue()
+    assert "SkillStore Skills (1)" in out
+    assert "[bold]db_skill[/bold]" in out
+    assert "Handles [red]alerts[/red]" in out
+    assert "Markdown Skills in ~/.aja/skills/ (1)" in out
+    assert "deploy[prod]" in out

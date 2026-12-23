@@ -7,9 +7,13 @@ live_web-tagged smokes in test_web_tools.py.
 """
 
 import json
-from unittest.mock import patch
+import socket
+from unittest.mock import MagicMock, patch
 
 from aja.orchestration.tools.native import NativeToolRegistry
+
+
+_FAKE_PUBLIC_DNS = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
 
 def _fake_ddg_html():
@@ -44,7 +48,12 @@ def test_research_flow_search_fetch_synthesize():
         return _cm(_fake_page(u))
     fetched = []
     for r in results:
-        with patch("urllib.request.urlopen", side_effect=lambda req, **kw: _route(req)):
+        opener = MagicMock()
+        opener.open.side_effect = lambda req, **kw: _route(req)
+        with (
+            patch("socket.getaddrinfo", return_value=_FAKE_PUBLIC_DNS),
+            patch("urllib.request.build_opener", return_value=opener),
+        ):
             page = registry.execute("fetch_url", {"url": r["url"], "max_chars": 2000})
         assert "# Content" in page or "About asyncio." in page
         fetched.append({"source": r["url"], "excerpt": page[:120]})
@@ -79,5 +88,5 @@ def _cm(body):
     ctx.headers = headers
     ctx.get_content_charset = lambda: "utf-8"
     ctx.geturl = lambda: "https://example.com/"
-    ctx.read = lambda: data
+    ctx.read = lambda n=-1: data if n is None or n < 0 else data[:n]
     return type("CM", (), {"__enter__": lambda s: ctx, "__exit__": lambda s, *a: False})()

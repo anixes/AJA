@@ -1,4 +1,5 @@
 def test_native():
-    print("Importing aja_native...")
     from aja import aja_native
-    print("aja_native imported.")
+
+    assert hasattr(aja_native, "count_tokens")
+    assert aja_native.count_tokens("hello world") > 0

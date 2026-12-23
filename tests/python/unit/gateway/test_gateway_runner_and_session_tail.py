@@ -31,6 +31,9 @@ class _FakeQuery:
     def __init__(self, rows):
         self._rows = rows
 
+    def where(self, expr):
+        return self
+
     def limit(self, n):
         return self
 
@@ -39,12 +42,17 @@ class _FakeQuery:
 
 
 class _FakeTable:
-    """First search (seen-ID pre-population) returns nothing; later searches
+    """First read (seen-ID pre-population) returns nothing; later reads
     return the queued rows."""
 
     def __init__(self, rows):
         self.rows = rows
         self.searches = 0
+
+    def to_arrow(self):
+        self.searches += 1
+        data = [] if self.searches == 1 else list(self.rows)
+        return SimpleNamespace(to_pylist=lambda: list(data))
 
     def search(self):
         self.searches += 1

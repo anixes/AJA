@@ -227,3 +227,63 @@ def test_execution_fails_closed_when_sandbox_creation_fails(tmp_path):
         assert "refusing to execute without isolation" in (result.error or "")
 
     asyncio.run(scenario())
+
+
+class TestCommandGuardHardeningRegressions:
+    def test_env_split_string_and_caret_wrapper_not_allowed(self):
+        from aja.security.command_guard import classify_command
+
+        for cmd in (
+            'env -S "sh -c id"',
+            'env --split-string="sh -c id"',
+            'e^nv BASH_ENV=/tmp/x.sh bash -c id',
+        ):
+            res = classify_command(cmd)
+            assert res["decision"] != "allow", f"Expected non-allow for {cmd!r}, got {res}"
+
+    def test_powershell_destructive_aliases_subexpr_and_abbreviated_flags(self):
+        from aja.security.command_guard import classify_command
+
+        for cmd in (
+            'powershell -Command "Get-Process | Out-File x.txt"',
+            'powershell -Command "Get-Process | iwr http://example.com"',
+            'powershell -Command "Get-Process | spps"',
+            'powershell -Command "Get-Process | rm foo"',
+            'powershell -Command "Get-Process $(whoami)"',
+            'powershell -fi get-process.ps1',
+            'powershell -ec ZABpAHIA',
+        ):
+            res = classify_command(cmd)
+            assert res["decision"] != "allow", f"Expected non-allow for {cmd!r}, got {res}"
+            assert res.get("known_safe") is not True, f"Expected known_safe=False for {cmd!r}"
+
+        safe = classify_command('powershell -Command "Get-Process | Select-Object -First 5"')
+        assert safe["decision"] == "allow"
+
+    def test_full_path_cmd_inline_script_expanded(self):
+        from aja.security.command_guard import classify_command
+
+        res = classify_command(r'C:\Windows\System32\cmd.exe /c "rm -rf /"')
+        assert res["decision"] == "deny"
+        assert res["level"] == "CRITICAL"
+
+    def test_toolguard_fail_escapes_quotes(self):
+        from unittest.mock import MagicMock, patch
+        from aja.persistence import tools as tools_mod
+
+        fake_table = MagicMock()
+        fake_mgr = MagicMock()
+        fake_mgr.get_table.return_value = fake_table
+        guard = tools_mod.ToolGuard(run_id="r'1", tool_name="t", args={})
+        with patch.object(tools_mod, "_manager", fake_mgr):
+            guard.fail("boom")
+        where_clause = fake_table.update.call_args.kwargs["where"]
+        assert "r''1" in where_clause
+
+    def test_stream_line_reducers_registered(self):
+        from aja.runtime.event_schema import EVENT_SCHEMAS, REDUCERS
+
+        assert "EXECUTION_STDOUT_LINE" in EVENT_SCHEMAS
+        assert "EXECUTION_STDERR_LINE" in EVENT_SCHEMAS
+        assert ("EXECUTION_STDOUT_LINE", "1.0") in REDUCERS
+        assert ("EXECUTION_STDERR_LINE", "1.0") in REDUCERS

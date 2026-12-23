@@ -84,16 +84,17 @@ def test_conversation_core_mission_error_marks_failed():
             yield Error(code="EXECUTE_FAILED", message="Test execution failure")
 
         with patch.object(core, "_exec_chat", side_effect=mock_exec_chat):
-            with patch("aja.persistence.tasks.update_task_status") as mock_update_status:
-                events = []
-                async for ev in core._exec_mission(intent, session, []):
-                    events.append(ev)
+            with patch("aja.persistence.tasks.create_task", return_value="task-mock-1"):
+                with patch("aja.persistence.tasks.update_task_status") as mock_update_status:
+                    events = []
+                    async for ev in core._exec_mission(intent, session, []):
+                        events.append(ev)
 
-                assert any(isinstance(e, Error) for e in events)
-                assert session["tasks"][-1]["status"] == "failed"
-                # Verify update_task_status called with FAILED
-                failed_calls = [call for call in mock_update_status.call_args_list if call[0][1] == "FAILED"]
-                assert len(failed_calls) > 0
+                    assert any(isinstance(e, Error) for e in events)
+                    assert session["tasks"][-1]["status"] == "failed"
+                    # Verify update_task_status called with FAILED
+                    failed_calls = [call for call in mock_update_status.call_args_list if call[0][1] == "FAILED"]
+                    assert len(failed_calls) > 0
 
     asyncio.run(_run())
 

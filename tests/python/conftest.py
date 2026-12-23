@@ -104,7 +104,8 @@ def _reset_leaky_singletons():
         try:
             from aja.memory.experience_store import experience_store
 
-            experience_store.store.clear()
+            if getattr(experience_store, "_instance", experience_store) is not None:
+                experience_store.store.clear()
         except Exception:
             pass
 
@@ -130,17 +131,21 @@ def _reset_lancedb_singletons_session():
         try:
             from aja.memory import experience_store as _exp_mod
 
-            _exp_mod.experience_store.store.clear()
-            _exp_mod.experience_store.table = None
-            _exp_mod.experience_store.db = None
+            _exp = _exp_mod.experience_store
+            if getattr(_exp, "_instance", _exp) is not None:
+                _exp.store.clear()
+                _exp.table = None
+                _exp.db = None
         except Exception:
             pass
     if "aja.memory.failure_memory" in sys.modules:
         try:
             from aja.memory import failure_memory as _fail_mod
 
-            _fail_mod.failure_memory.table = None
-            _fail_mod.failure_memory.db = None
+            _fail = _fail_mod.failure_memory
+            if getattr(_fail, "_instance", _fail) is not None:
+                _fail.table = None
+                _fail.db = None
         except Exception:
             pass
     gc.collect()
@@ -151,6 +156,8 @@ def _reset_lancedb_singletons_session():
             if _lancedb_loop.loop.is_running():
                 _lancedb_loop.loop.call_soon_threadsafe(_lancedb_loop.loop.stop)
                 _lancedb_loop.thread.join(timeout=2.0)
+            if not _lancedb_loop.thread.is_alive() and not _lancedb_loop.loop.is_closed():
+                _lancedb_loop.loop.close()
         except Exception:
             pass
 

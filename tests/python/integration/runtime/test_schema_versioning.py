@@ -21,14 +21,14 @@ def test_event_schema_registry_structure():
     assert ("EXECUTION_STATE_CHANGED", "1.0") in REDUCERS
     assert ("EXECUTION_SESSION_FINISHED", "1.0") in REDUCERS
 
-def test_versioned_rehydration_graceful_skipping(caplog):
+def test_versioned_rehydration_graceful_skipping(caplog, tmp_path):
     """
     Assert that the VersionedEventRehydrator gracefully skips unrecognized event versions
     and issues a warning log, rather than crashing the rehydration loop.
     """
     session_id = "TEST-SESS-V6-SKIP"
-    from aja.config import PROJECT_ROOT
-    session_dir = PROJECT_ROOT / ".aja" / "executions" / session_id
+    executions_dir = tmp_path / "executions"
+    session_dir = executions_dir / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     
     manifest_path = session_dir / "manifest.json"
@@ -127,7 +127,7 @@ def test_versioned_rehydration_graceful_skipping(caplog):
     
     try:
         # Rehydrate and assert it skips 2.0 but folds 1.0 successfully without raising exceptions
-        rehydrator = EventRehydrator(session_id, base_dir=PROJECT_ROOT / ".aja" / "executions")
+        rehydrator = EventRehydrator(session_id, base_dir=executions_dir)
         
         with caplog.at_level(logging.WARNING):
             session = rehydrator.rehydrate()

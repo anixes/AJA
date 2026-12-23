@@ -1,21 +1,19 @@
 from aja.security.stripper import CommandStripper
-import json
+
 
 def test_stripper():
-    tests = [
-        'DEBUG=true sudo timeout 10s npm install',
-        'nice -n 19 python script.py',
-        'env VAR=val stdbuf -oL /usr/bin/gcc main.c',
-        'sudo chmod +x script.sh'
+    cases = [
+        ("DEBUG=true sudo timeout 10s npm install", "npm", {"DEBUG": "true"}, ["sudo", "timeout"]),
+        ("nice -n 19 python script.py", "python", {}, ["nice"]),
+        ("env VAR=val stdbuf -oL /usr/bin/gcc main.c", "/usr/bin/gcc", {"VAR": "val"}, ["env", "stdbuf"]),
+        ("sudo chmod +x script.sh", "chmod", {}, ["sudo"]),
     ]
 
-    for cmd in tests:
+    for cmd, expected_root, expected_envs, expected_wrappers in cases:
         s = CommandStripper(cmd)
         s.strip()
         r = s.report()
-        print(f"CMD: {cmd}")
-        print(f"  ROOT: {r['Root Binary']}")
-        print(f"  ENVS: {r['Env Vars']}")
-        print(f"  WRAPPERS: {r['Wrappers']}")
-        print("-" * 20)
+        assert r["Root Binary"] == expected_root, f"{cmd}: got {r['Root Binary']!r}"
+        assert r["Env Vars"] == expected_envs, f"{cmd}: got {r['Env Vars']!r}"
+        assert r["Wrappers"] == expected_wrappers, f"{cmd}: got {r['Wrappers']!r}"
 

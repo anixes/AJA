@@ -227,10 +227,14 @@ def test_real_world_goal_command_guard_sandbox_defense(tmp_path):
     traversal_decision = classify_command("cat ../../../../../etc/shadow")
     assert traversal_decision["decision"] in ("deny", "ask")
 
-    # 4. Safe local command should be allowed
-    safe_decision = classify_command(f"{sys.executable} -m pytest --version")
+    # 4. Safe local command should be allowed (arbitrary `python -m <mod>` now requires ask)
+    safe_decision = classify_command(f"{sys.executable} --version")
     assert safe_decision["decision"] == "allow"
     assert safe_decision["level"] == "LOW"
+
+    # 5. Module execution stays guarded (requires explicit approval)
+    module_decision = classify_command(f"{sys.executable} -m pytest --version")
+    assert module_decision["decision"] == "ask"
 
 
 # ===========================================================================

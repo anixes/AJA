@@ -72,10 +72,14 @@ def test_framed_log_crc32_and_repair(tmp_path):
 def test_rust_token_batch_counting():
     """Verify PyO3 batch token counting correctly returns token lengths in a single GIL crossing."""
     try:
-        import aja_native
+        from aja import aja_native
         has_native = True
     except ImportError:
-        has_native = False
+        try:
+            import aja_native
+            has_native = True
+        except ImportError:
+            has_native = False
 
     if not has_native:
         pytest.skip("aja_native module is not installed or available.")

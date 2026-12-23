@@ -55,23 +55,31 @@ def test_vault_indexer_incremental(tmp_path):
     assert mock_tbl.add.called
 
 
-def test_v1_embeddings_schema():
+def test_v1_embeddings_schema(monkeypatch):
     from fastapi.testclient import TestClient
-    from aja.api.bridge import app
+    import aja.api.bridge as bridge
 
-    client = TestClient(app)
-    
+    token = "test-v1-token"
+    monkeypatch.setattr(bridge, "API_TOKEN", token)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    client = TestClient(bridge.app)
+
+    # Anonymous access must stay rejected
+    assert client.get("/v1/models").status_code == 401
+    assert client.post("/v1/embeddings", json={"input": [], "model": "bge-m3"}).status_code == 401
+
     # Test GET /v1/models
-    res_models = client.get("/v1/models")
+    res_models = client.get("/v1/models", headers=headers)
     assert res_models.status_code == 200
     models_data = res_models.json()
     model_ids = [m["id"] for m in models_data["data"]]
     assert "bge-m3" in model_ids
     assert "embeddinggemma-2" in model_ids
-    
+
     # Test POST /v1/embeddings with dummy payload
     # Note: We test empty input fast path to verify schema without loading weights in unit test
-    res_embed = client.post("/v1/embeddings", json={"input": [], "model": "bge-m3"})
+    res_embed = client.post("/v1/embeddings", json={"input": [], "model": "bge-m3"}, headers=headers)
     assert res_embed.status_code == 200
     assert res_embed.json()["object"] == "list"
     assert res_embed.json()["data"] == []

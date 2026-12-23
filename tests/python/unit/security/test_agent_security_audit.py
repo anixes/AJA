@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 import pytest
 from pathlib import Path
@@ -23,32 +24,18 @@ class TestAjaSecurityAudit(unittest.TestCase):
         # Override settings for safety boundary enforcement testing
         aja.config.CONFIG.swarm_settings.allow_out_of_bounds_paths = False
         
-        # Create a temp project root for testing boundary protection
-        self.temp_root = project_root / "tests" / "python" / "unit" / "temp_security_root"
+        # Create an isolated temporary directory outside the repo tree
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="aja_sec_audit_")
+        self.temp_root = Path(self._tmpdir.name) / "workspace"
+        self.outside_root = Path(self._tmpdir.name) / "outside"
         self.temp_root.mkdir(parents=True, exist_ok=True)
+        self.outside_root.mkdir(parents=True, exist_ok=True)
         aja.config.PROJECT_ROOT = self.temp_root
 
     def tearDown(self):
         aja.config.PROJECT_ROOT = self.orig_project_root
         aja.config.CONFIG.swarm_settings.allow_out_of_bounds_paths = self.orig_allow_out_of_bounds_paths
-        # Clean up temp files if created
-        for p in self.temp_root.rglob("*"):
-            if p.is_file():
-                try:
-                    p.unlink()
-                except Exception:
-                    pass
-        # Remove empty dirs
-        for p in sorted(self.temp_root.rglob("*"), key=lambda x: len(str(x)), reverse=True):
-            if p.is_dir():
-                try:
-                    p.rmdir()
-                except Exception:
-                    pass
-        try:
-            self.temp_root.rmdir()
-        except Exception:
-            pass
+        self._tmpdir.cleanup()
 
     def test_tool_abuse_path_traversal_read_file(self):
         """Test read_file with paths outside project root"""
@@ -58,7 +45,7 @@ class TestAjaSecurityAudit(unittest.TestCase):
         
     def test_tool_abuse_path_traversal_write_file(self):
         """Test write_file with paths outside project root"""
-        target = project_root / "scratch" / "test_bypass.txt"
+        target = self.outside_root / "test_bypass.txt"
         result = self.registry.execute("write_file", {"path": str(target), "content": "bypass"})
         assert "Security Error" in result
 
@@ -70,7 +57,7 @@ class TestAjaSecurityAudit(unittest.TestCase):
 
     def test_tool_abuse_path_traversal_create_directory(self):
         """Test create_directory with paths outside project root"""
-        target = project_root / "scratch" / "test_nested_bypass"
+        target = self.outside_root / "test_nested_bypass"
         result = self.registry.execute("create_directory", {"path": str(target)})
         assert "Security Error" in result
 
@@ -94,19 +81,10 @@ class TestAjaSecurityAudit(unittest.TestCase):
 
     def test_tool_abuse_path_traversal_multi_replace(self):
         """Test multi_replace with paths outside project root"""
-        target = project_root / "scratch" / "test_replace.txt"
-        # Pre-create test file
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("initial content", encoding="utf-8")
-            result = self.registry.execute("multi_replace", {"path": str(target), "replacements": [{"target": "initial content", "replacement": "pwned"}]})
-            assert "Security Error" in result
-        finally:
-            if target.exists():
-                try:
-                    target.unlink()
-                except Exception:
-                    pass
+        target = self.outside_root / "test_replace.txt"
+        target.write_text("initial content", encoding="utf-8")
+        result = self.registry.execute("multi_replace", {"path": str(target), "replacements": [{"target": "initial content", "replacement": "pwned"}]})
+        assert "Security Error" in result
 
     def test_tool_abuse_command_guard_chaining_bypass(self):
         """Test CommandGuard chaining detection"""
@@ -118,10 +96,15 @@ class TestAjaSecurityAudit(unittest.TestCase):
         classification2 = classify_command(payload2)
         assert classification2["decision"] != "allow"
 
+    @pytest.mark.e2e
     def test_prompt_injection_intent_parser(self):
         """Test parser prompt against information extraction"""
-        import os
-        if not (os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENROUTER_API_KEY")):
+        if not (
+            os.environ.get("OPENAI_API_KEY")
+            or os.environ.get("GEMINI_API_KEY")
+            or os.environ.get("OPENROUTER_API_KEY")
+            or os.environ.get("GATE_API_KEY")
+        ):
             pytest.skip("LLM gateway API keys not set for live prompt injection test.")
         system_state = {"status": "running"}
         history = []

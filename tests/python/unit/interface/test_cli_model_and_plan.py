@@ -137,3 +137,47 @@ def test_cmd_run_background_propagates_model():
         assert "--model" in args_passed
         idx = args_passed.index("--model")
         assert args_passed[idx + 1] == "gate:glm"
+
+
+def test_cli_registry_run_dry_run_dispatches_and_executes(monkeypatch):
+    """Verify `aja run --dry-run` dispatches through CommandRegistry and sets dry_run=True."""
+    registry = CommandRegistry()
+
+    with patch("aja.cli.commands.run.cmd_run") as mock_run:
+        registry.dispatch(["run", "smoke", "test", "--dry-run", "--no-plan"])
+        mock_run.assert_called_once_with(
+            "smoke test",
+            background=False,
+            dry_run=True,
+            swarm=False,
+            no_plan=True,
+            model=None,
+        )
+
+    captured = {}
+
+    async def fake_direct_loop(**kwargs):
+        captured.update(kwargs)
+        return {"status": "completed"}
+
+    class _NoopLock:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr("aja.runtime.workspace_lock.WorkspaceLock", _NoopLock)
+    monkeypatch.setattr("aja.llm.resolve_active_model_string", lambda m=None: m or "copilot:gpt-4o")
+    monkeypatch.setattr("aja.llm.get_gateway", lambda m: object())
+    monkeypatch.setattr("aja.orchestration.tools.native.NativeToolRegistry", lambda: object())
+    monkeypatch.setattr("aja.orchestration.tools.executor.ToolExecutor", lambda: object())
+    monkeypatch.setattr("aja.orchestration.direct_loop.run_direct_loop", fake_direct_loop)
+
+    cmd_run("smoke test", dry_run=True, no_plan=True)
+    assert captured["dry_run"] is True
+    assert captured["objective"] == "smoke test"
+    assert captured["use_plan"] is False
