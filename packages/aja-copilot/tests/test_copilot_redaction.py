@@ -399,6 +399,27 @@ class TestRedactText:
         assert result.endswith(" suffix")
         assert REDACTED_PLACEHOLDER in result
 
+    def test_redact_colon_separated_token(self) -> None:
+        """Colon-separated and JSON-quoted credentials should be redacted without breaking status prose."""
+        text = "Token: my_super_secret_12345"
+        result = redact_text(text)
+        assert "my_super_secret_12345" not in result
+        assert REDACTED_PLACEHOLDER in result
+
+        b64_result = redact_text("Token: abc123==")
+        assert b64_result == REDACTED_PLACEHOLDER
+
+        json_result = redact_text('{"token": "my_super_secret_12345"}')
+        assert "my_super_secret_12345" not in json_result
+        assert REDACTED_PLACEHOLDER in json_result
+
+        prefixed = redact_text("token: invalid-abc123")
+        assert "invalid-abc123" not in prefixed
+        assert REDACTED_PLACEHOLDER in prefixed
+
+        for prose in ("token: expired", "password: invalid", "password: incorrect", "token: missing."):
+            assert redact_text(prose) == prose
+
 
 # ---------------------------------------------------------------------------
 # 3. TokenRedactionFilter tests

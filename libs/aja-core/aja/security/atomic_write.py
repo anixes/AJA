@@ -26,6 +26,7 @@ import random
 import time
 import uuid
 from typing import Optional, Union
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +107,6 @@ def atomic_write(
     except Exception:
         # Guarantee cleanup of uncommitted temporary file
         if tmp_path.exists():
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink()
-            except OSError:
-                pass
         raise

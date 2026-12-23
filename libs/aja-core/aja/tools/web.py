@@ -189,6 +189,62 @@ def _unwrap_ddg_redirect(href: str) -> str:
 # ---------------------------------------------------------------------------
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+_MAX_FETCH_BYTES = 2 * 1024 * 1024  # 2 MiB hard response size cap
+
+
+def _validate_public_http_url(url: str) -> None:
+    """Reject non-http(s) URLs and hosts resolving to non-global/private/loopback/metadata IPs."""
+    import ipaddress
+    import socket
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise RuntimeError(
+            f"Blocked scheme '{parsed.scheme}:' — only http/https allowed. "
+            f"URL: {url[:120]}"
+        )
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise RuntimeError(f"Blocked URL with empty host: {url[:120]}")
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
+        raise RuntimeError(f"Blocked loopback host '{host}' (SSRF protection).")
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+    def _check_ip(ip_str: str) -> None:
+        addr = ipaddress.ip_address(ip_str)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            raise RuntimeError(
+                f"Blocked non-public destination IP '{addr}' for host '{host}' (SSRF protection)."
+            )
+
+    # Literal IP check first
+    try:
+        _check_ip(host)
+        return
+    except ValueError:
+        pass
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise RuntimeError(f"Failed to resolve host '{host}': {e}") from e
+
+    if not infos:
+        raise RuntimeError(f"Host '{host}' resolved to no addresses.")
+
+    for info in infos:
+        ip_str = info[4][0]
+        _check_ip(ip_str)
 
 
 def fetch_url(url: str, max_chars: int = 8000) -> Dict[str, Any]:
@@ -199,26 +255,33 @@ def fetch_url(url: str, max_chars: int = 8000) -> Dict[str, Any]:
     scripts/styles/nav/chrome stripped, tags removed, entities decoded,
     whitespace collapsed. Non-HTML content types return a short descriptor.
 
-    Security: only http/https schemes are allowed — file://, ftp://, and
-    data: URIs are rejected to prevent local file reads via web.read scope.
+    Security: only http/https schemes targeting public (non-loopback,
+    non-private, non-link-local) IPs are allowed, redirects are re-validated,
+    and response bodies are capped at _MAX_FETCH_BYTES.
     """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise RuntimeError(
-            f"Blocked scheme '{parsed.scheme}:' — only http/https allowed. "
-            f"URL: {url[:120]}"
-        )
+    _validate_public_http_url(url)
+
     import urllib.request
     import urllib.error
 
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            _validate_public_http_url(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     max_chars = max(200, min(int(max_chars), _MAX_FETCH_CHARS))
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+        with opener.open(req, timeout=_FETCH_TIMEOUT_S) as resp:
             content_type = resp.headers.get_content_type()
             charset = resp.headers.get_content_charset() or "utf-8"
             final_url = resp.geturl()
-            raw = resp.read()
+            raw = resp.read(_MAX_FETCH_BYTES + 1)
+            if len(raw) > _MAX_FETCH_BYTES:
+                raise RuntimeError(
+                    f"Response exceeded maximum allowed size ({_MAX_FETCH_BYTES} bytes) for {url[:120]}"
+                )
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"HTTP {e.code} fetching {url}") from e
 

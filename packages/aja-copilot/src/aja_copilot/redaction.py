@@ -22,6 +22,7 @@ Components
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import re
@@ -63,11 +64,14 @@ _AUTHORIZATION_HEADER_PATTERN = re.compile(
     r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9\-._~+/=]{8,}"
 )
 
-# Session / tracking identifiers commonly embedded in URLs or query strings,
-# e.g. "tid=abc123" or "tid=abc-123_def".
+# Session / tracking identifiers and credential assignments commonly embedded
+# in URLs, headers, logs, or JSON, e.g. "tid=abc123", "Token: abc123==", or
+# '{"token": "abc123"}'. Skip common non-secret auth status words.
 _SESSION_ID_PATTERN = re.compile(
-    r"(?i)\b(tid|sid|session_id|sessionid|api_key|apikey|access_token)\s*=\s*"
-    r"[A-Za-z0-9\-._~+/]{6,}"
+    r"(?i)\b(tid|sid|session_id|sessionid|api_key|apikey|access_token|token|client_secret|secret|password)"
+    r"[\"']?\s*[=:]\s*[\"']?"
+    r"(?!(?:expired|invalid|incorrect|missing|required|revoked|denied|failed|unknown|empty|absent|none|null)(?![A-Za-z0-9_~+/=-]))"
+    r"[A-Za-z0-9\-._~+/=]{6,}"
 )
 
 # JSON Web Tokens: three base64url segments separated by dots. The signature
@@ -116,13 +120,16 @@ _FAST_GATE_MARKERS: tuple[str, ...] = (
     "bearer",
     "token",
     "basic",
-    "tid=",
-    "sid=",
+    "tid",
+    "sid",
     "session_id",
     "sessionid",
     "api_key",
     "apikey",
     "access_token",
+    "secret",
+    "client_secret",
+    "password",
     "eyj",
     "xox",
     "akia",
@@ -315,11 +322,9 @@ class TokenRedactionFilter(logging.Filter):
             Always ``True`` — the record is emitted after redaction, never
             dropped.
         """
-        try:
+        # Redaction must never cause logging to fail. Swallow and emit.
+        with contextlib.suppress(Exception):  # pragma: no cover - defensive: never break logging
             self._redact_record(record)
-        except Exception:  # pragma: no cover - defensive: never break logging
-            # Redaction must never cause logging to fail. Swallow and emit.
-            pass
         return True
 
     @staticmethod
@@ -368,6 +373,52 @@ class TokenRedactionFilter(logging.Filter):
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_exception_impl(exc: BaseException, seen: set[int]) -> BaseException:
+    if not isinstance(exc, Exception) or id(exc) in seen:
+        return exc
+    seen.add(id(exc))
+
+    cause = _sanitize_exception_impl(exc.__cause__, seen) if exc.__cause__ is not None else None
+    context = _sanitize_exception_impl(exc.__context__, seen) if exc.__context__ is not None else None
+
+    try:
+        redacted_args = tuple(
+            redact_text(a) if isinstance(a, str) else a for a in exc.args
+        )
+        args_changed = redacted_args != exc.args
+        if not args_changed and cause is exc.__cause__ and context is exc.__context__:
+            return exc
+        sanitized = type(exc)(*redacted_args)
+    except Exception:
+        fallback_msg = redact_text(f"{type(exc).__name__}: {exc}")
+        sanitized = Exception(fallback_msg)
+
+    # Preserve exception chaining metadata (recursively redacted).
+    sanitized.__cause__ = cause
+    sanitized.__context__ = context
+    sanitized.__suppress_context__ = exc.__suppress_context__
+
+    # Preserve the traceback so the sanitized exception can be re-raised or
+    # logged with the original stack information.
+    sanitized.__traceback__ = exc.__traceback__
+
+    # Copy arbitrary instance attributes (common on library exceptions such
+    # as requests.HTTPError.response) where they can be shallow-copied.
+    for key, value in vars(exc).items():
+        if key in ("args",):
+            continue
+        try:
+            if isinstance(value, str):
+                setattr(sanitized, key, redact_text(value))
+            else:
+                setattr(sanitized, key, value)
+        except Exception:
+            # Attribute may be read-only on the new instance; skip it.
+            continue
+
+    return sanitized
+
+
 def sanitize_exception(exc: Exception) -> Exception:
     """Return an exception of the same type with its message redacted.
 
@@ -396,53 +447,7 @@ def sanitize_exception(exc: Exception) -> Exception:
     >>> "ghp_" not in str(safe)
     True
     """
-    if not isinstance(exc, Exception):
-        # Non-exception (e.g., BaseException like KeyboardInterrupt): return
-        # as-is; redaction of such control-flow objects is not meaningful.
-        return exc
-
-    try:
-        # Redact each string arg; leave non-string args untouched.
-        redacted_args = tuple(
-            redact_text(a) if isinstance(a, str) else a for a in exc.args
-        )
-
-        # Fast path: nothing changed, return the original exception.
-        if redacted_args == exc.args:
-            return exc
-
-        sanitized = type(exc)(*redacted_args)
-    except Exception:
-        # Some exception types have exotic __init__ signatures and cannot be
-        # reconstructed from args. Fall back to a generic exception carrying
-        # the redacted string form, preserving type name information.
-        fallback_msg = redact_text(f"{type(exc).__name__}: {exc}")
-        sanitized = Exception(fallback_msg)
-
-    # Preserve exception chaining metadata.
-    sanitized.__cause__ = exc.__cause__
-    sanitized.__context__ = exc.__context__
-    sanitized.__suppress_context__ = exc.__suppress_context__
-
-    # Preserve the traceback so the sanitized exception can be re-raised or
-    # logged with the original stack information.
-    sanitized.__traceback__ = exc.__traceback__
-
-    # Copy arbitrary instance attributes (common on library exceptions such
-    # as requests.HTTPError.response) where they can be shallow-copied.
-    for key, value in vars(exc).items():
-        if key in ("args",):
-            continue
-        try:
-            if isinstance(value, str):
-                setattr(sanitized, key, redact_text(value))
-            else:
-                setattr(sanitized, key, value)
-        except Exception:
-            # Attribute may be read-only on the new instance; skip it.
-            continue
-
-    return sanitized
+    return _sanitize_exception_impl(exc, set())  # type: ignore[return-value]
 
 
 # ---------------------------------------------------------------------------

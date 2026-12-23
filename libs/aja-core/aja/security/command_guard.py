@@ -99,13 +99,27 @@ INTERPRETER_ROOTS = {
 }
 INLINE_SCRIPT_FLAGS = {
     "-c", "--command", "-command", "/c", "-encodedcommand", "--encodedcommand",
+    "-enc", "-ec", "-e",
 }
+
+
+def _is_ps_disallowed_flag(flag: str) -> bool:
+    low = flag.lower()
+    if low in {"-file", "-f", "-fi", "-fil", "-encodedcommand", "-enc", "-ec", "-e", "-en", "-encod", "-encode", "-encoded", "-encodedc", "-encodedco", "-encodedcom", "-encodedcomm", "-encodedcomma", "-encodedcomman"}:
+        return True
+    if len(low) >= 2 and low.startswith("-"):
+        return "-encodedcommand".startswith(low) or "-file".startswith(low)
+    return False
 
 
 def _has_inline_script_flag(root: str, args: List[str]) -> bool:
     if root not in INTERPRETER_ROOTS:
         return False
-    return any(a.lower() in INLINE_SCRIPT_FLAGS for a in args)
+    return any(
+        a.lower() in INLINE_SCRIPT_FLAGS
+        or (root in ("powershell", "pwsh") and _is_ps_disallowed_flag(a))
+        for a in args
+    )
 
 
 _PS_READONLY_CMDLET_RE = re.compile(
@@ -114,8 +128,10 @@ _PS_READONLY_CMDLET_RE = re.compile(
     re.IGNORECASE,
 )
 _PS_DESTRUCTIVE_CMDLET_RE = re.compile(
-    r"\b(remove-item|del|rmdir|rd|format|start-process|stop-process"
-    r"|invoke-expression|invoke-webrequest|invoke-restmethod|set-item"
+    r"\b(remove-item|del|erase|rm|rmdir|rd|format|start-process|stop-process|spps"
+    r"|invoke-expression|iex|invoke-command|icm|saps|ri|rp|ni|sc|ac|clc|sep"
+    r"|invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget"
+    r"|set-item|set-alias|new-alias|set-content|add-content|out-file|export-csv"
     r"|new-item|clear-content|taskkill|shutdown|restart-computer"
     r"|remove-itemproperty|set-executionpolicy)\b",
     re.IGNORECASE,
@@ -126,10 +142,10 @@ def _inner_payload_allows_fast_path(root: str, command: str) -> bool:
     """Decides whether an interpreter's inline-script payload may keep the
     known-safe fast path.
 
-    Statement separators (`;`, `&&`, `||`, newlines, backticks) inside the
-    payload are the laundering vector — they disqualify immediately. A single
+    Statement separators (`;`, `&&`, `||`, `&`, newlines, backticks, `$(`) inside
+    the payload are the laundering vector — they disqualify immediately. A single
     read-only pipeline (e.g. `Get-Process | Select-Object -First 5`) stays
-    eligible; destructive cmdlets anywhere in the payload disqualify.
+    eligible for PowerShell; destructive cmdlets/aliases anywhere disqualify.
     """
     inner = _extract_inline_script(command)
     if inner is None:
@@ -137,19 +153,21 @@ def _inner_payload_allows_fast_path(root: str, command: str) -> bool:
     stripped = inner.strip()
     if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in ("\"", "'"):
         stripped = stripped[1:-1]
-    if any(op in stripped for op in (";", "&&", "||", "\n", "\r", "`")):
+    if any(op in stripped for op in (";", "&&", "||", "&", "\n", "\r", "`", "$(")):
         return False
     if root in ("powershell", "pwsh"):
-        return bool(_PS_READONLY_CMDLET_RE.search(stripped)) and not bool(
+        return bool(_PS_READONLY_CMDLET_RE.match(stripped.lstrip())) and not bool(
             _PS_DESTRUCTIVE_CMDLET_RE.search(stripped)
         )
-    if root in ("python", "python3"):
-        # Arbitrary code execution — never fast-path.
+    if root == "cmd":
+        if "|" in stripped or "<" in stripped or ">" in stripped:
+            return False
+        return bool(re.match(r"^\s*(?:dir|type|echo|where)(?:\s|$)", stripped, re.IGNORECASE))
+    # Arbitrary code execution — never fast-path for python/python3.
+    # For other shells, pipes/redirection disqualify as well.
+    if "|" in stripped or "<" in stripped or ">" in stripped:
         return False
-    # cmd /c, bash -c with a single operator-free command: fall through to
-    # the generic checks (workspace boundaries etc.). The payload is also
-    # expanded into its own classified segments by classify_command.
-    return True
+    return root not in ("python", "python3")
 
 
 def is_known_safe(command: str, root: str, args: List[str]) -> bool:
@@ -175,14 +193,20 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
 
     lower = command.lower()
     if root in {"python", "python3"}:
-        return "--version" in args or lower.startswith(f"{root} -m pip install")
+        return args == ["--version"] or args == ["-V"] or lower.startswith(f"{root} -m pip install")
     if root == "npm":
         return any(arg in {"install", "i", "list"} for arg in args)
     if root == "gh":
         return lower.startswith("gh repo view") or lower.startswith("gh issue list")
     if root == "git":
-        # Strict allowlist: only common safe subcommands; -c config injection is denied.
-        if any(a == "-c" for a in args):
+        # Strict allowlist: only common safe subcommands; -c / --config-env injection is denied.
+        if any(
+            a == "-c"
+            or a.startswith("-c")
+            or a == "--config-env"
+            or a.startswith("--config-env=")
+            for a in args
+        ):
             return False
         subcommand = next((a for a in args if not a.startswith("-")), "")
         return subcommand.lower() in {
@@ -191,17 +215,36 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
             "clone", "init",
         }
     if root in {"powershell", "pwsh"}:
-        # Read-only inspection cmdlets only. Process spawning and network
-        # execution cmdlets (start-process, invoke-webrequest, ...) are excluded.
-        return bool(
-            re.search(
-                r"\b(get-childitem|get-content|get-process|where-object|select-object|get-wmiobject|get-ciminstance|systeminfo|tasklist|netstat|ping|ipconfig)\b",
-                command,
-                re.IGNORECASE,
-            )
+        # Read-only inspection cmdlets only. Reject -File / -EncodedCommand (and
+        # PowerShell prefix abbreviations like -fi / -ec / -en) and require the
+        # payload itself to begin with a read-only cmdlet with no destructive
+        # cmdlet/alias or subexpression anywhere in it.
+        if any(_is_ps_disallowed_flag(a) for a in args):
+            return False
+        inner = _extract_inline_script(command)
+        if inner is not None:
+            payload = inner.strip()
+        elif args:
+            payload = " ".join(a for a in args if not a.startswith("-")).strip()
+        else:
+            payload = command.strip()
+        if len(payload) >= 2 and payload[0] == payload[-1] and payload[0] in ("\"", "'"):
+            payload = payload[1:-1].strip()
+        if any(op in payload for op in (";", "&&", "||", "&", "\n", "\r", "`", "$(")):
+            return False
+        return bool(_PS_READONLY_CMDLET_RE.match(payload)) and not bool(
+            _PS_DESTRUCTIVE_CMDLET_RE.search(payload)
         )
     if root == "cmd":
-        return bool(re.search(r"\b(dir|type|echo|where)\b", command, re.IGNORECASE))
+        inner = _extract_inline_script(command)
+        if inner is None:
+            return False
+        payload = inner.strip()
+        if len(payload) >= 2 and payload[0] == payload[-1] and payload[0] in ("\"", "'"):
+            payload = payload[1:-1].strip()
+        if any(op in payload for op in (";", "&&", "||", "&", "|", "<", ">", "\n", "\r", "`")):
+            return False
+        return bool(re.match(r"^(?:dir|type|echo|where)(?:\s|$)", payload, re.IGNORECASE))
     if root == "rm":
         # Every non-flag operand must target a known-safe directory pattern,
         # matched against exact alphanumeric tokens (so "temporal-data" does
@@ -293,12 +336,14 @@ def _classify_single(command: str) -> Dict[str, Any]:
     raw_root = (analysis.get("Root Binary") or "").lower()
     try:
         from pathlib import Path as _Path
-        root = _Path(raw_root).name.lower().replace(".exe", "") if raw_root else ""
+        root = _Path(raw_root).name.lower().replace(".exe", "").replace("^", "") if raw_root else ""
     except Exception:
-        root = raw_root
+        root = raw_root.replace("^", "")
 
     args = analysis.get("Argument Tokens", [])
-    known_safe = is_known_safe(command, root, args)
+    # Caret-obfuscated executable tokens (e.g. `c^md /c dir`) must never take the known-safe fast path.
+    has_caret_obfuscation = "^" in raw_root
+    known_safe = False if has_caret_obfuscation else is_known_safe(command, root, args)
 
     deny_reasons: List[str] = []
     ask_reasons: List[str] = []
@@ -364,15 +409,32 @@ def _classify_single(command: str) -> Dict[str, Any]:
                 if (os.name == "nt" or root.lower() in ("cmd", "cmd.exe")) and re.match(r"^/[a-zA-Z]$", token):
                     continue
 
-                if re.match(r"^[a-zA-Z]:[\\/]", token) or (token.startswith("/") and not token.startswith("/dev/")):
-                    is_safe = any(
-                        _is_within_prefix(token, prefix)
-                        for prefix in safe_system_prefixes
-                        if prefix
+                candidates = [token]
+                if token.startswith("-") and "=" in token:
+                    candidates.append(token.split("=", 1)[1])
+
+                oob_found = False
+                for cand in candidates:
+                    if not cand:
+                        continue
+                    is_unc = cand.startswith("\\\\") or cand.startswith("//")
+                    is_abs = (
+                        is_unc
+                        or re.match(r"^[a-zA-Z]:[\\/]", cand)
+                        or (cand.startswith("/") and not cand.startswith("/dev/"))
                     )
-                    if not is_safe:
-                        ask_reasons.append("Absolute paths outside the workspace root are flagged when out-of-bounds paths are disabled.")
-                        break
+                    if is_abs:
+                        is_safe = (not is_unc) and any(
+                            _is_within_prefix(cand, prefix)
+                            for prefix in safe_system_prefixes
+                            if prefix
+                        )
+                        if not is_safe:
+                            ask_reasons.append("Absolute paths outside the workspace root are flagged when out-of-bounds paths are disabled.")
+                            oob_found = True
+                            break
+                if oob_found:
+                    break
     except Exception as e:
         # Fail closed: if the workspace boundary cannot be verified, deny.
         logger.warning("Workspace boundary check failed; failing closed: %s", e)
@@ -437,7 +499,8 @@ def _inline_script_info(segment: str) -> Optional[tuple]:
         return None
     if not tokens:
         return None
-    root = tokens[0].replace(".exe", "").lower()
+    import posixpath
+    root = posixpath.basename(tokens[0].replace("\\", "/")).replace(".exe", "").replace("^", "").lower()
     if root not in INTERPRETER_ROOTS:
         return None
     for i, tok in enumerate(tokens[1:], start=1):

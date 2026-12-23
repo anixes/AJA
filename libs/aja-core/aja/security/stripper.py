@@ -11,7 +11,7 @@ class CommandStripper:
     allow / ask / deny decisions.
     """
 
-    SAFE_WRAPPERS = {"sudo", "nice", "timeout", "time", "nohup", "stdbuf", "watch"}
+    SAFE_WRAPPERS = {"sudo", "nice", "timeout", "time", "nohup", "stdbuf", "watch", "env"}
     BLOCKED_ENV_VARS = {
         "PATH",
         "LD_PRELOAD",
@@ -39,7 +39,7 @@ class CommandStripper:
     def strip(self):
         import os
         unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', ' ', self.original)
-        self.operators = [match for match in self.OPERATOR_PATTERN.findall(unquoted)]
+        self.operators = list(self.OPERATOR_PATTERN.findall(unquoted))
         self.command_count = self._estimate_command_count()
         self._detect_dangerous_patterns()
 
@@ -64,13 +64,63 @@ class CommandStripper:
                 self.env_vars[key] = val
             i += 1
 
-        while i < len(parts) and parts[i].lower() in self.SAFE_WRAPPERS:
-            wrapper = parts[i].lower()
+        def _wrapper_name(token: str) -> str:
+            import posixpath
+            normalized = token.replace("\\", "/").replace("^", "")
+            return posixpath.basename(normalized).lower()
+
+        while i < len(parts) and _wrapper_name(parts[i]) in self.SAFE_WRAPPERS:
+            wrapper = _wrapper_name(parts[i])
             self.wrappers.append(wrapper)
             i += 1
             if wrapper in {"timeout", "nice", "stdbuf", "watch"}:
                 while i < len(parts) and (parts[i].startswith("-") or self._looks_like_wrapper_value(parts[i])):
                     i += 1
+            elif wrapper == "env":
+                while i < len(parts):
+                    tok = parts[i]
+                    if tok in {"-S", "--split-string"} and i + 1 < len(parts):
+                        raw_split = parts[i + 1].strip("\"'")
+                        try:
+                            split_toks = shlex.split(raw_split, posix=True)
+                        except ValueError:
+                            split_toks = [t.strip("\"'") for t in raw_split.split() if t.strip("\"'")]
+                        parts = parts[:i] + split_toks + parts[i + 2 :]
+                        continue
+                    if tok.startswith("--split-string="):
+                        raw_split = tok.split("=", 1)[1].strip("\"'")
+                        try:
+                            split_toks = shlex.split(raw_split, posix=True)
+                        except ValueError:
+                            split_toks = [t.strip("\"'") for t in raw_split.split() if t.strip("\"'")]
+                        parts = parts[:i] + split_toks + parts[i + 1 :]
+                        continue
+                    if tok.startswith("-S") and len(tok) > 2:
+                        raw_split = tok[2:].strip("\"'")
+                        try:
+                            split_toks = shlex.split(raw_split, posix=True)
+                        except ValueError:
+                            split_toks = [t.strip("\"'") for t in raw_split.split() if t.strip("\"'")]
+                        parts = parts[:i] + split_toks + parts[i + 1 :]
+                        continue
+                    if tok in {"-u", "--unset", "-C", "--chdir"}:
+                        i += 2
+                        continue
+                    if tok.startswith("--unset=") or tok.startswith("--chdir="):
+                        i += 1
+                        continue
+                    if tok.startswith("-"):
+                        i += 1
+                        continue
+                    if self._looks_like_env_var(tok):
+                        key, val = tok.split("=", 1)
+                        if key in self.BLOCKED_ENV_VARS:
+                            self.blocked_env_vars[key] = val
+                        else:
+                            self.env_vars[key] = val
+                        i += 1
+                        continue
+                    break
 
         if i < len(parts):
             self.root_command = parts[i]

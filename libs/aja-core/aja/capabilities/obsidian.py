@@ -18,9 +18,13 @@ class ObsidianCapability(Capability):
     def _get_note_path(self, note_name: str) -> Path:
         if not self.vault_path:
             raise ValueError("OBSIDIAN_VAULT_PATH not set.")
-        # Ensure name doesn't have .md twice
+        # Ensure name doesn't have .md twice and stays within vault_path
         clean_name = note_name.replace(".md", "")
-        return Path(self.vault_path) / f"{clean_name}.md"
+        vault_root = Path(self.vault_path).resolve()
+        candidate = (vault_root / f"{clean_name}.md").resolve()
+        if not candidate.is_relative_to(vault_root):
+            raise ValueError(f"Note path escapes Obsidian vault: {note_name!r}")
+        return candidate
 
     def _apply_template(self, content: str, tags: List[str] = None) -> str:
         """Adds YAML frontmatter for Obsidian Graph View."""

@@ -137,9 +137,10 @@ class _SessionGrantsProxy:
 
     def __iter__(self):
         sid = get_current_permission_session()
-        grants = PermissionEngine._grants_store.get(sid, {})
         now = time.monotonic()
-        return iter([k for k, exp in grants.items() if exp >= now])
+        with PermissionEngine._grants_lock:
+            grants = PermissionEngine._grants_store.get(sid, {})
+            return iter([k for k, exp in grants.items() if exp >= now])
 
     def __len__(self) -> int:
         return len(list(iter(self)))
@@ -147,39 +148,44 @@ class _SessionGrantsProxy:
 
 class PermissionEngine:
     _grants_store: Dict[str, Dict[str, float]] = {}  # session_id -> {scope: expiry_time}
+    _grants_lock: threading.RLock = threading.RLock()
     _session_grants: _SessionGrantsProxy = _SessionGrantsProxy()
     _ask_lock: threading.Lock = threading.Lock()
 
     @classmethod
     def clear_session_grants(cls, session_id: Optional[str] = None) -> None:
-        if session_id:
-            cls._grants_store.pop(session_id, None)
-        else:
-            cls._grants_store.clear()
+        with cls._grants_lock:
+            if session_id:
+                cls._grants_store.pop(session_id, None)
+            else:
+                cls._grants_store.clear()
 
     @classmethod
     def add_session_grant(cls, scope: str, session_id: Optional[str] = None, ttl_s: float = 3600.0) -> None:
         sid = session_id or get_current_permission_session()
         now = time.monotonic()
-        if sid not in cls._grants_store:
-            cls._grants_store[sid] = {}
-        cls._grants_store[sid][scope] = now + ttl_s
+        with cls._grants_lock:
+            if sid not in cls._grants_store:
+                cls._grants_store[sid] = {}
+            cls._grants_store[sid][scope] = now + ttl_s
 
     @classmethod
     def remove_session_grant(cls, scope: str, session_id: Optional[str] = None) -> None:
         sid = session_id or get_current_permission_session()
-        if sid in cls._grants_store:
-            cls._grants_store[sid].pop(scope, None)
+        with cls._grants_lock:
+            if sid in cls._grants_store:
+                cls._grants_store[sid].pop(scope, None)
 
     @classmethod
     def has_session_grant(cls, scope: str, session_id: Optional[str] = None) -> bool:
         sid = session_id or get_current_permission_session()
-        grants = cls._grants_store.get(sid, {})
         now = time.monotonic()
-        expired = [k for k, exp in grants.items() if exp < now]
-        for k in expired:
-            del grants[k]
-        return scope in grants or any(_scope_matches(pattern, scope) for pattern in grants)
+        with cls._grants_lock:
+            grants = cls._grants_store.get(sid, {})
+            expired = [k for k, exp in grants.items() if exp < now]
+            for k in expired:
+                del grants[k]
+            return scope in grants or any(_scope_matches(pattern, scope) for pattern in grants)
 
     def __init__(
         self,
@@ -283,10 +289,9 @@ class PermissionEngine:
         effective_session = session_id or get_current_permission_session()
         try:
             from aja.config import CONFIG
-            if getattr(CONFIG.swarm_settings, "auto_proceed_local", False):
-                # Sensitive secret files must never be auto-approved silently without an explicit session grant
-                if not scope.endswith(".sensitive"):
-                    return True
+            # Sensitive secret files must never be auto-approved silently without an explicit session grant
+            if getattr(CONFIG.swarm_settings, "auto_proceed_local", False) and not scope.endswith(".sensitive"):
+                return True
         except Exception:
             pass
 
@@ -307,23 +312,50 @@ class PermissionEngine:
             if not sys.stdin or not sys.stdin.isatty() or os.environ.get("PYTEST_CURRENT_TEST"):
                 return False
 
-            try:
-                import msvcrt
-            except ImportError:
-                return False
-
             prompt = f"\nAllow permission scope '{scope}' for this session? Type y within {timeout_s:.0f}s to approve: "
             print(prompt, end="", flush=True)
             deadline = time.monotonic() + timeout_s
             chars = []
-            while time.monotonic() < deadline:
-                if msvcrt.kbhit():
-                    ch = msvcrt.getwch()
-                    print(ch, end="", flush=True)
-                    if ch in ("\r", "\n"):
-                        break
-                    chars.append(ch)
-                time.sleep(0.05)
+            try:
+                import msvcrt
+
+                while time.monotonic() < deadline:
+                    if msvcrt.kbhit():
+                        ch = msvcrt.getwch()
+                        print(ch, end="", flush=True)
+                        if ch in ("\r", "\n"):
+                            break
+                        chars.append(ch)
+                    time.sleep(0.05)
+            except ImportError:
+                import select
+                import termios
+                import tty
+
+                fd = sys.stdin.fileno()
+                old_attrs = None
+                try:
+                    old_attrs = termios.tcgetattr(fd)
+                    tty.setcbreak(fd)
+                    while time.monotonic() < deadline:
+                        remaining = max(0.0, deadline - time.monotonic())
+                        rlist, _, _ = select.select([sys.stdin], [], [], min(0.05, remaining))
+                        if rlist:
+                            ch = sys.stdin.read(1)
+                            if not ch:
+                                break
+                            print(ch, end="", flush=True)
+                            if ch in ("\r", "\n"):
+                                break
+                            chars.append(ch)
+                except (OSError, termios.error):
+                    return False
+                finally:
+                    if old_attrs is not None:
+                        import contextlib
+
+                        with contextlib.suppress(OSError, termios.error):
+                            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
             print()
             approved = "".join(chars).strip().lower() in {"y", "yes"}
             if approved:

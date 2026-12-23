@@ -114,11 +114,48 @@ class TestAuthCircuitBreakerTripping:
 
     def test_non_auth_errors_do_not_trip(self, circuit_breaker):
         """Verify that non-auth errors (500, ValueError) do not affect circuit state."""
-        # Simulate recording only auth failures via record_failure
-        # The adapter logic determines what counts as auth failure
-        # Here we just verify that if we don't call record_failure, state stays closed
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-token")
+        adapter.circuit_breaker = circuit_breaker
+
+        err_500 = RuntimeError("Internal Server Error")
+        err_500.status_code = 500
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(side_effect=err_500)
+
+        with patch.object(adapter, "_get_client", return_value=mock_client):
+            with patch("aja_copilot.tos_gate.check_tos_acknowledgment"):
+                asyncio.run(adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "hi"}], retries=1))
+
         assert circuit_breaker.state == CircuitState.CLOSED
+        assert circuit_breaker.get_status()["consecutive_failures"] == 0
         assert circuit_breaker.allow_request() is True
+
+    def test_real_openai_compat_401_trips_breaker(self, circuit_breaker):
+        """Verify HTTP 401 from AsyncOpenAI client is NOT swallowed and trips the circuit breaker."""
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="expired-token")
+        adapter.circuit_breaker = circuit_breaker
+
+        err_401 = RuntimeError("Unauthorized")
+        err_401.status_code = 401
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(side_effect=err_401)
+
+        with patch.object(adapter, "_get_client", return_value=mock_client):
+            with patch("aja_copilot.tos_gate.check_tos_acknowledgment"):
+                for _ in range(3):
+                    with pytest.raises(RuntimeError):
+                        asyncio.run(adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "hi"}], retries=1))
+
+        assert circuit_breaker.state == CircuitState.OPEN
+        assert circuit_breaker.allow_request() is False
 
     def test_more_than_threshold_failures_stays_open(self, circuit_breaker):
         """Verify that additional failures while OPEN keep it OPEN."""
@@ -567,9 +604,10 @@ class TestCopilotAdapterCircuitBreakerIntegration:
         exc_500 = RuntimeError("Server Error")
         setattr(exc_500, "status_code", 500)
 
-        with patch.object(
-            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
-        ) as mock_parent_chat:
+        with (
+            patch.object(adapter, "_refresh_auth_locked", new_callable=AsyncMock, return_value=False),
+            patch.object(type(adapter).__mro__[1], 'chat', new_callable=AsyncMock) as mock_parent_chat,
+        ):
             # Sequence: 401, 500, 401, 500, 401 -> should trip after 3rd 401
             side_effects = [exc_401, exc_500, exc_401, exc_500, exc_401]
             mock_parent_chat.side_effect = side_effects
@@ -597,9 +635,10 @@ class TestCopilotAdapterCircuitBreakerIntegration:
 
         mock_response = LLMResponse(content="OK", tool_calls=[], model="gpt-4o")
 
-        with patch.object(
-            type(adapter).__mro__[1], 'chat', new_callable=AsyncMock
-        ) as mock_parent_chat:
+        with (
+            patch.object(adapter, "_refresh_auth_locked", new_callable=AsyncMock, return_value=False),
+            patch.object(type(adapter).__mro__[1], 'chat', new_callable=AsyncMock) as mock_parent_chat,
+        ):
             # Two failures, then success, then two more failures - should NOT trip
             mock_parent_chat.side_effect = [
                 exc_401,
@@ -683,3 +722,116 @@ class TestCopilotAdapterCircuitBreakerIntegration:
             resp = await adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "canary"}])
             assert resp.content == "Canary OK"
             assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_half_open_canary_released_on_non_auth_error(self):
+        """Transient 5xx/non-auth failure during HALF_OPEN canary must not wedge the breaker."""
+        from aja_copilot.adapter import CopilotAdapter
+        from aja.orchestration.providers.base import LLMResponse
+
+        adapter = CopilotAdapter(api_key="test-key")
+        adapter.circuit_breaker._failure_threshold = 1
+        adapter.circuit_breaker._recovery_timeout = 0.02
+        adapter.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+        assert adapter.circuit_breaker.state == CircuitState.HALF_OPEN
+
+        exc_500 = RuntimeError("Internal server error")
+        setattr(exc_500, "status_code", 500)
+        ok_resp = LLMResponse(content="recovered", tool_calls=[], model="gpt-4o")
+
+        with patch.object(type(adapter).__mro__[1], "chat", new_callable=AsyncMock) as mock_chat:
+            mock_chat.side_effect = [exc_500, ok_resp]
+            with pytest.raises(RuntimeError, match="Internal server error"):
+                await adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "canary1"}])
+
+            # Probe slot must be released so the next canary can run instead of
+            # raising CircuitBreakerOpenError forever.
+            resp = await adapter.chat(model="gpt-4o", messages=[{"role": "user", "content": "canary2"}])
+            assert resp.content == "recovered"
+            assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+    @pytest.mark.anyio
+    async def test_stream_accepts_tools_normalizes_model_and_avoids_double_gate(self):
+        """CopilotAdapter.stream() must not TypeError on tools/extra_body and must
+        not double-gate HALF_OPEN canaries when falling back to non-streamed chat."""
+        from types import SimpleNamespace
+        from aja_copilot.adapter import CopilotAdapter
+        from aja.orchestration.providers.base import LLMResponse
+
+        adapter = CopilotAdapter(api_key="test-key")
+        adapter.circuit_breaker._failure_threshold = 1
+        adapter.circuit_breaker._recovery_timeout = 0.02
+        adapter.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+
+        # Case 1: streaming with model prefix succeeds
+        async def _fake_stream():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="hi "))]
+            )
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="there"))]
+            )
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=AsyncMock(return_value=_fake_stream()))
+            )
+        )
+        with patch.object(adapter, "_get_client", return_value=fake_client):
+            chunks = [
+                c
+                async for c in adapter.stream(
+                    model="copilot:gpt-4o",
+                    messages=[{"role": "user", "content": "hello"}],
+                )
+            ]
+        assert "".join(chunks) == "hi there"
+        assert fake_client.chat.completions.create.await_args.kwargs["model"] == "gpt-4o"
+        assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+        # Case 2: HALF_OPEN stream error falls back to _chat_ungated without double-gating
+        adapter.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+        failing_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=AsyncMock(side_effect=RuntimeError("stream unsupported")))
+            )
+        )
+        with (
+            patch.object(adapter, "_get_client", return_value=failing_client),
+            patch.object(
+                type(adapter).__mro__[1],
+                "chat",
+                new_callable=AsyncMock,
+                return_value=LLMResponse(content="fallback ok", tool_calls=[], model="gpt-4o"),
+            ),
+        ):
+            chunks = [
+                c
+                async for c in adapter.stream(
+                    model="copilot:gpt-4o",
+                    messages=[{"role": "user", "content": "fallback"}],
+                )
+            ]
+        assert chunks == ["fallback ok"]
+        assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+        # Case 3: passing tools / extra_body does not raise TypeError
+        with patch.object(
+            type(adapter).__mro__[1],
+            "chat",
+            new_callable=AsyncMock,
+            return_value=LLMResponse(content="tools ok", tool_calls=[], model="gpt-4o"),
+        ):
+            chunks = [
+                c
+                async for c in adapter.stream(
+                    model="copilot:gpt-4o",
+                    messages=[{"role": "user", "content": "use tool"}],
+                    tools=[{"type": "function", "function": {"name": "ping", "parameters": {}}}],
+                    extra_body={"seed": 42},
+                )
+            ]
+        assert chunks == ["tools ok"]

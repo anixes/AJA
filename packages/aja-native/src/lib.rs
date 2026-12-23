@@ -356,11 +356,12 @@ impl PyTrajectoryManager {
                 total_tokens += bpe.encode_with_special_tokens(&text).len();
             }
 
-            let should_compress = total_tokens > limit;
+            let mut should_compress = false;
             let mut compress_start = 0;
             let mut compress_end = 0;
 
-            if should_compress && messages.len() > (head + tail) {
+            if total_tokens > limit && messages.len() > (head + tail) {
+                should_compress = true;
                 compress_start = head;
                 compress_end = messages.len() - tail;
             }

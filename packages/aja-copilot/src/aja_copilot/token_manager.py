@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ class TokenManager:
 
         self._refresh_func = refresh_func
         self._in_memory_cache: Optional[TokenData] = None
+        self._generation: int = 0
         self._lock: Optional[asyncio.Lock] = None
         self._lock_event_loop_id: Optional[int] = None
 
@@ -199,10 +201,8 @@ class TokenManager:
                 except Exception:
                     # Clean up temp file if something went wrong during write/replace
                     if os.path.exists(tmp_path):
-                        try:
+                        with contextlib.suppress(OSError):
                             os.unlink(tmp_path)
-                        except OSError:
-                            pass
                     raise
 
             except PermissionError as e:
@@ -265,17 +265,24 @@ class TokenManager:
                 )
 
             logger.debug("Refreshing token via Tier 2 (single-flight).")
+            gen_before = self._generation
             try:
                 new_token = await self._refresh_func()
             except Exception as e:
                 logger.error(f"Token refresh failed: {e}")
                 raise
 
+            # If invalidate() ran while _refresh_func() was in flight, do not
+            # resurrect the pre-invalidation token into memory or onto disk.
+            if self._generation != gen_before:
+                logger.info("Token refresh discarded due to concurrent invalidation.")
+                return new_token
+
             # Update in-memory cache
             self._in_memory_cache = new_token
 
-            # --- Tier 3: Atomic disk cache publication ---
-            self._save_to_disk(new_token)
+            # --- Tier 3: Atomic disk cache publication (off the event loop) ---
+            await asyncio.to_thread(self._save_to_disk, new_token)
 
             logger.debug("New token obtained and cached.")
             return new_token
@@ -287,6 +294,7 @@ class TokenManager:
         Subsequent calls to get_token() will trigger a refresh.
         """
         logger.info("Invalidating token cache.")
+        self._generation += 1
         self._in_memory_cache = None
 
         # Remove disk cache file

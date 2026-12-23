@@ -1,7 +1,9 @@
 import asyncio
+import hmac
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -9,7 +11,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -117,7 +119,7 @@ async def lifespan(app: FastAPI):
     background_disabled = bool(os.getenv("AJA_BRIDGE_BACKGROUND_DISABLED"))
     polling_task = None
     if TELEGRAM_BOT_TOKEN and not background_disabled:
-        print(f"[*] AJA Voice Gateway: Initializing Telegram Poller...")
+        print("[*] AJA Voice Gateway: Initializing Telegram Poller...")
         polling_task = asyncio.create_task(telegram_polling_loop())
 
     # Launch Maintenance Service in a background thread. Opt out with
@@ -125,7 +127,7 @@ async def lifespan(app: FastAPI):
     # already owns periodic pruning).
     maintenance_stop = threading.Event()
     if not background_disabled:
-        print(f"[*] AJA Core: Initializing Maintenance Service...")
+        print("[*] AJA Core: Initializing Maintenance Service...")
         maintenance_thread = threading.Thread(
             target=run_maintenance,
             kwargs={"stop_event": maintenance_stop},
@@ -138,12 +140,10 @@ async def lifespan(app: FastAPI):
     # Shutdown
     maintenance_stop.set()
     if polling_task:
-        print(f"[*] AJA Voice Gateway: Stopping Telegram Poller...")
+        print("[*] AJA Voice Gateway: Stopping Telegram Poller...")
         polling_task.cancel()
-        try:
+        with suppress(asyncio.CancelledError):
             await polling_task
-        except asyncio.CancelledError:
-            pass
 
 
 app = FastAPI(lifespan=lifespan)
@@ -241,7 +241,12 @@ ASK_PATTERNS = {
 
 
 def verify_token(authorization: str = Header(None)):
-    if not authorization or authorization.replace("Bearer ", "") != API_TOKEN:
+    if not API_TOKEN or not authorization:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    token = authorization[7:].strip()
+    if not token or not hmac.compare_digest(token, API_TOKEN):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
@@ -349,7 +354,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 msg = await asyncio.wait_for(q.get(), timeout=2.0)
                 await websocket.send_json(msg)
             except asyncio.TimeoutError:
-                state = get_system_state()
+                state = await asyncio.to_thread(get_system_state)
                 await websocket.send_json({"type": "state_update", "data": state})
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket, q)
@@ -518,7 +523,16 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
             if session_data:
                 # Update whitelist if this was an anonymous handover
                 global TELEGRAM_ALLOWED_USER_ID
-                TELEGRAM_ALLOWED_USER_ID = str(user_id)
+                import aja.config as _aja_cfg
+                existing_raw = (os.getenv("TELEGRAM_ALLOWED_USER_ID") or _aja_cfg.TELEGRAM_ALLOWED_USER_ID or "").strip()
+                existing_ids = [u.strip() for u in existing_raw.split(",") if u.strip()]
+                uid_str = str(user_id)
+                if uid_str not in existing_ids and "*" not in existing_ids:
+                    existing_ids.append(uid_str)
+                updated_allow = ",".join(existing_ids)
+                TELEGRAM_ALLOWED_USER_ID = updated_allow
+                os.environ["TELEGRAM_ALLOWED_USER_ID"] = updated_allow
+                _aja_cfg.TELEGRAM_ALLOWED_USER_ID = updated_allow
                 append_telegram_history(
                     {
                         "user_id": user_id,
@@ -735,9 +749,18 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
 
 
 def run_runtime_action(action: str):
+    if action not in ("approve", "deny"):
+        raise HTTPException(status_code=400, detail=f"Unknown runtime action: {action}")
+    npx = resolve_npx_executable()
+    script_path = PROJECT_ROOT / "src" / "runtime_actions.ts"
+    if not script_path.exists():
+        raise HTTPException(
+            status_code=501,
+            detail=f"Legacy runtime action script missing: {script_path}",
+        )
     try:
         result = subprocess.run(
-            ["npx", "tsx", "src/runtime_actions.ts", action],
+            [npx, "tsx", str(script_path), action],
             capture_output=True,
             text=True,
             check=False,
@@ -795,13 +818,13 @@ def load_runtime_state():
     formatted_events = [
         {
             "id": e.get("event_id"),
-            "type": e.get("event_type"),
-            "tool": e.get("tool"),
+            "type": e.get("event_type") or e.get("kind"),
+            "tool": e.get("tool") or e.get("target"),
             "message": e.get("message"),
             "command": e.get("command"),
             "rootBinary": e.get("root_binary"),
-            "level": e.get("level"),
-            "createdAt": e.get("created_at"),
+            "level": e.get("level") or e.get("status"),
+            "createdAt": e.get("created_at") or e.get("timestamp"),
         }
         for e in events
     ]
@@ -1374,12 +1397,32 @@ async def snooze_task(task_id: str, request: Request):
 async def post_telegram_command(request: Request):
     """Local test endpoint for the Telegram command router."""
     body = await request.json()
-    user_id = int(body.get("user_id") or TELEGRAM_ALLOWED_USER_ID or 0)
+    raw_user_id = body.get("user_id")
+    if raw_user_id in (None, ""):
+        allowlist_raw = get_allowlist("telegram") or ""
+        raw_user_id = "0"
+        for part in allowlist_raw.split(","):
+            candidate = part.strip()
+            if not candidate or candidate == "*":
+                continue
+            try:
+                int(candidate)
+            except ValueError:
+                continue
+            raw_user_id = candidate
+            break
+    if isinstance(raw_user_id, bool) or not isinstance(raw_user_id, (int, str)):
+        raise HTTPException(status_code=400, detail="Invalid user_id.")
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid user_id.") from exc
     chat_id = body.get("chat_id") or user_id
     text = str(body.get("text", "")).strip()
     if not text:
         raise HTTPException(status_code=400, detail="Missing text.")
-    if not is_user_authorized("telegram", user_id):
+    is_handover = text.lower().startswith("/handover ")
+    if not is_handover and not is_user_authorized("telegram", user_id):
         append_telegram_history(
             {
                 "user_id": user_id,
@@ -1465,7 +1508,10 @@ def get_git_history():
         for line in output.split("\n"):
             if not line:
                 continue
-            h, an, ar, s = line.split("|")
+            parts = line.split("|", 3)
+            if len(parts) < 4:
+                continue
+            h, an, ar, s = parts
             commits.append({"hash": h, "author": an, "time": ar, "subject": s})
         return {"commits": commits}
     except Exception:
@@ -1514,38 +1560,38 @@ async def runtime_stream(request: Request):
 
 @app.post("/runtime/approve", dependencies=[Depends(verify_token)])
 async def approve_pending():
-    state = load_runtime_state()
+    state = await asyncio.to_thread(load_runtime_state)
     pending = state.get("pendingApproval")
     if not pending:
         raise HTTPException(status_code=404, detail="There is no pending approval.")
+    result = await approve_runtime_approval(pending.get("id"))
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["message"])
     if pending.get("requesterSource") == "Telegram":
-        result = await approve_runtime_approval(pending.get("id"))
-        if not result["ok"]:
-            raise HTTPException(status_code=400, detail=result["message"])
         chat_id = (pending.get("telegram") or {}).get("chatId")
         if chat_id:
             await send_telegram_message(
                 chat_id, f"Dashboard approved {pending.get('id')}.\n{result['message']}"
             )
-        return result
-    return await asyncio.to_thread(run_runtime_action, "approve")
+    return result
 
 
 @app.post("/runtime/deny", dependencies=[Depends(verify_token)])
 async def deny_pending():
-    state = load_runtime_state()
+    state = await asyncio.to_thread(load_runtime_state)
     pending = state.get("pendingApproval")
     if not pending:
         raise HTTPException(status_code=404, detail="There is no pending approval.")
+    result = await asyncio.to_thread(reject_runtime_approval, pending.get("id"))
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["message"])
     if pending.get("requesterSource") == "Telegram":
-        result = reject_runtime_approval(pending.get("id"))
         chat_id = (pending.get("telegram") or {}).get("chatId")
         if chat_id:
             await send_telegram_message(
                 chat_id, f"Dashboard rejected {pending.get('id')}."
             )
-        return result
-    return await asyncio.to_thread(run_runtime_action, "deny")
+    return result
 
 
 @app.get("/runtime/approvals/audit/{approval_id}", dependencies=[Depends(verify_token)])
@@ -1583,9 +1629,11 @@ async def swarm_run(request: Request):
     )
 
     # Write a delegation brief so BatonBoard can display DoD immediately
-    brief_slug = objective[:40].replace(" ", "-").replace("/", "-").lower()
+    brief_slug = re.sub(r"[^a-z0-9-]+", "-", objective[:40].lower()).strip("-") or "mission"
     brief_ts = int(time.time())
-    brief_file = BATON_DIR / f"brief-{brief_ts}-{brief_slug}.json"
+    brief_file = (BATON_DIR / f"brief-{brief_ts}-{brief_slug}.json").resolve()
+    if not brief_file.is_relative_to(BATON_DIR.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid objective path.")
     brief_data = {
         "file": brief_file.name,
         "task": objective,
@@ -1623,9 +1671,12 @@ async def swarm_run(request: Request):
                 worker_id,
             ],
             cwd=str(PROJECT_ROOT),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=(os.name != "nt"),
         )
+        threading.Thread(target=proc.wait, daemon=True).start()
         return {
             "ok": True,
             "message": f"Mission delegated to {worker_id}: {objective}",
@@ -1701,6 +1752,13 @@ _trigger_counters: dict[str, list[float]] = {}
 def check_trigger_rate_limit(source: str, now: float | None = None) -> bool:
     """Sliding-window rate limiter: max 10 triggers/minute per source."""
     now = time.time() if now is None else now
+    if len(_trigger_counters) > 1000:
+        stale_keys = [
+            k for k, v in _trigger_counters.items()
+            if not v or (now - v[-1] >= TRIGGER_WINDOW_S)
+        ]
+        for k in stale_keys:
+            _trigger_counters.pop(k, None)
     window = _trigger_counters.setdefault(source, [])
     window[:] = [ts for ts in window if now - ts < TRIGGER_WINDOW_S]
     if len(window) >= TRIGGER_RATE_LIMIT:
@@ -1838,7 +1896,7 @@ class EmbeddingsRequest(BaseModel):
 _embedding_lock = threading.Lock()
 
 
-@app.get("/v1/models")
+@app.get("/v1/models", dependencies=[Depends(verify_token)])
 async def list_models():
     """Returns OpenAI-compatible model listing for embeddings & reasoning."""
     return {
@@ -1866,7 +1924,7 @@ async def list_models():
     }
 
 
-@app.post("/v1/embeddings")
+@app.post("/v1/embeddings", dependencies=[Depends(verify_token)])
 async def create_embeddings(req: EmbeddingsRequest):
     """
     OpenAI-compatible embedding endpoint.
@@ -1874,7 +1932,7 @@ async def create_embeddings(req: EmbeddingsRequest):
     Enables Obsidian Smart Connections, Copilot for Obsidian, and external clients
     to use AJA's local models directly.
     """
-    from aja.embeddings.service import get_embedding_service, get_model_dimension
+    from aja.embeddings.service import get_embedding_service
 
     raw_input = req.input
     if isinstance(raw_input, str):
@@ -1886,11 +1944,13 @@ async def create_embeddings(req: EmbeddingsRequest):
         return {"object": "list", "data": [], "model": req.model, "usage": {"prompt_tokens": 0, "total_tokens": 0}}
 
     model_key = req.model or "bge-m3"
-    
-    # Thread-safe lazy forward pass
-    with _embedding_lock:
-        service = get_embedding_service(model_name=model_key)
-        vectors = service.embed_many(texts)
+
+    def _compute():
+        with _embedding_lock:
+            service = get_embedding_service(model_name=model_key)
+            return service.embed_many(texts)
+
+    vectors = await asyncio.to_thread(_compute)
 
     # Estimate tokens
     approx_tokens = sum(max(1, len(t) // 4) for t in texts)

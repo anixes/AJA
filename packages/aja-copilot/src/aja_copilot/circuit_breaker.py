@@ -71,6 +71,7 @@ class AuthCircuitBreaker:
         self._state = CircuitState.CLOSED
         self._consecutive_failures = 0
         self._opened_at: Optional[float] = None
+        self._half_open_probe_in_flight = False
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
 
@@ -88,13 +89,13 @@ class AuthCircuitBreaker:
         Returns:
             The current effective CircuitState.
         """
-        if self._state == CircuitState.OPEN:
-            if self._opened_at is not None:
-                elapsed = time.monotonic() - self._opened_at
-                if elapsed >= self._recovery_timeout:
-                    # Transition to HALF_OPEN
-                    self._state = CircuitState.HALF_OPEN
-                    self._consecutive_failures = 0
+        if self._state == CircuitState.OPEN and self._opened_at is not None:
+            elapsed = time.monotonic() - self._opened_at
+            if elapsed >= self._recovery_timeout:
+                # Transition to HALF_OPEN
+                self._state = CircuitState.HALF_OPEN
+                self._consecutive_failures = 0
+                self._half_open_probe_in_flight = False
         return self._state
 
     def record_success(self) -> None:
@@ -111,6 +112,7 @@ class AuthCircuitBreaker:
                 self._state = CircuitState.CLOSED
                 self._consecutive_failures = 0
                 self._opened_at = None
+                self._half_open_probe_in_flight = False
             elif current_state == CircuitState.CLOSED:
                 # Reset failure count on success
                 self._consecutive_failures = 0
@@ -131,6 +133,7 @@ class AuthCircuitBreaker:
                 self._state = CircuitState.OPEN
                 self._opened_at = time.monotonic()
                 self._consecutive_failures = self._failure_threshold
+                self._half_open_probe_in_flight = False
             elif current_state == CircuitState.CLOSED:
                 self._consecutive_failures += 1
                 if self._consecutive_failures >= self._failure_threshold:
@@ -138,6 +141,29 @@ class AuthCircuitBreaker:
                     self._state = CircuitState.OPEN
                     self._opened_at = time.monotonic()
             # If already OPEN, do nothing (failures don't extend timeout)
+
+    def release_half_open_probe(self) -> None:
+        """Release an in-flight HALF_OPEN canary slot after a non-auth outcome.
+
+        Without this, a transient 5xx, timeout, cancellation, or early stream
+        close during the single HALF_OPEN canary probe leaves
+        ``_half_open_probe_in_flight`` stuck True and permanently wedges the
+        breaker.
+        """
+        with self._lock:
+            if self._state == CircuitState.HALF_OPEN:
+                self._half_open_probe_in_flight = False
+
+    def _allow_request_locked(self) -> bool:
+        current_state = self._get_current_state_locked()
+        if current_state == CircuitState.CLOSED:
+            return True
+        if current_state == CircuitState.HALF_OPEN:
+            if not self._half_open_probe_in_flight:
+                self._half_open_probe_in_flight = True
+                return True
+            return False
+        return False
 
     def allow_request(self) -> bool:
         """
@@ -147,15 +173,7 @@ class AuthCircuitBreaker:
             True if the request is allowed, False otherwise.
         """
         with self._lock:
-            current_state = self._get_current_state_locked()
-            if current_state == CircuitState.CLOSED:
-                return True
-            elif current_state == CircuitState.HALF_OPEN:
-                # Allow one canary probe
-                return True
-            else:
-                # OPEN state, block requests
-                return False
+            return self._allow_request_locked()
 
     def is_circuit_open(self) -> bool:
         """Return True if the circuit breaker is currently OPEN."""
@@ -170,8 +188,7 @@ class AuthCircuitBreaker:
         """
         async with self._async_lock:
             with self._lock:
-                current_state = self._get_current_state_locked()
-                return current_state in (CircuitState.CLOSED, CircuitState.HALF_OPEN)
+                return self._allow_request_locked()
 
     async def record_success_async(self) -> None:
         """Async version of record_success."""
@@ -193,6 +210,7 @@ class AuthCircuitBreaker:
             self._state = CircuitState.CLOSED
             self._consecutive_failures = 0
             self._opened_at = None
+            self._half_open_probe_in_flight = False
 
     def get_status(self) -> dict:
         """

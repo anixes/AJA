@@ -309,21 +309,25 @@ def parse_command_to_ir(
     # Strip .exe suffix if present
     base_exe = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
 
-    # 3. BatBadBut Defense: block direct .bat / .cmd execution
-    if exe_name.endswith((".bat", ".cmd")):
+    # 3. Resolve absolute executable path
+    resolved = shutil.which(exe_token)
+    canonical_path = os.path.realpath(os.path.normcase(resolved)) if resolved else None
+
+    # 4. BatBadBut Defense: block direct .bat / .cmd execution (raw or PATHEXT-resolved)
+    if (
+        exe_name.endswith((".bat", ".cmd"))
+        or (resolved is not None and resolved.lower().endswith((".bat", ".cmd")))
+        or (canonical_path is not None and canonical_path.lower().endswith((".bat", ".cmd")))
+    ):
         return CommandIR(
             raw_command=raw_cmd,
             argv=argv,
             executable=exe_token,
-            resolved_path=None,
+            resolved_path=canonical_path,
             verb_class=VerbClass.EXECUTES_CODE,
             is_safe_to_probe=False,
             rejection_reason="Direct execution of Windows batch scripts (.bat/.cmd) blocked (BatBadBut defense)",
         )
-
-    # 4. Resolve absolute executable path
-    resolved = shutil.which(exe_token)
-    canonical_path = os.path.realpath(os.path.normcase(resolved)) if resolved else None
 
     # 5. Flag-level inspection for binaries with dual personalities
     # 5a. 'find' binary inspection

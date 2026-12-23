@@ -32,6 +32,7 @@ class CopilotAdapter(OpenAICompatAdapter):
 
     provider_name: str = "copilot"
     BASE_URL = "https://api.githubcopilot.com"
+    _raise_on_auth_error: bool = True
 
     def __init__(
         self,
@@ -113,8 +114,9 @@ class CopilotAdapter(OpenAICompatAdapter):
 
             invalidate_copilot_cache()
             raw_token, _ = resolve_copilot_token()
-            if raw_token:
-                self.api_key = get_copilot_api_token(raw_token) or raw_token
+            if not raw_token:
+                return False
+            self.api_key = get_copilot_api_token(raw_token) or raw_token
             self._client = None
             return True
         except Exception as exc:
@@ -148,17 +150,7 @@ class CopilotAdapter(OpenAICompatAdapter):
             return True
 
         # Multimodal payloads with image parts require responses API
-        if messages and any(
-            isinstance(m.get("content"), list)
-            and any(
-                isinstance(p, dict) and p.get("type") == "image_url"
-                for p in m["content"]
-            )
-            for m in messages
-        ):
-            return True
-
-        return False
+        return bool(messages and any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"]) for m in messages))
 
     async def _get_http_session(self) -> aiohttp.ClientSession:
         if self._session_getter is not None:
@@ -174,6 +166,21 @@ class CopilotAdapter(OpenAICompatAdapter):
         async with self._refresh_lock:
             return self._refresh_copilot_auth()
 
+    async def _gate_request(self) -> None:
+        try:
+            from aja_copilot.tos_gate import check_tos_acknowledgment
+            check_tos_acknowledgment()
+        except ImportError:
+            pass
+
+        if self.circuit_breaker:
+            allowed = await self.circuit_breaker.allow_request_async()
+            if not allowed:
+                from aja_copilot.circuit_breaker import CircuitBreakerOpenError
+                raise CircuitBreakerOpenError(
+                    "GitHub Copilot circuit breaker is OPEN due to repeated authentication failures (HTTP 401/403)."
+                )
+
     async def chat(
         self,
         model: str,
@@ -184,32 +191,65 @@ class CopilotAdapter(OpenAICompatAdapter):
         extra_body: Optional[Dict[str, Any]] = None,
         retries: int = 2,
     ) -> LLMResponse:
-        try:
-            from aja_copilot.tos_gate import check_tos_acknowledgment
-            check_tos_acknowledgment()
-        except ImportError:
-            pass
+        await self._gate_request()
+        return await self._chat_ungated(
+            model=model,
+            messages=messages,
+            system=system,
+            tools=tools,
+            temperature=temperature,
+            extra_body=extra_body,
+            retries=retries,
+        )
 
-        if self.is_circuit_open():
-            from aja_copilot.circuit_breaker import CircuitBreakerOpenError
-            raise CircuitBreakerOpenError(
-                "GitHub Copilot circuit breaker is OPEN due to repeated authentication failures (HTTP 401/403)."
-            )
-
+    async def _chat_ungated(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+        retries: int = 2,
+    ) -> LLMResponse:
         canonical_model = self._normalize_copilot_model(model)
+        cb_settled = False
 
         try:
             if not self._should_use_responses_api(canonical_model, messages):
-                # Standard OpenAI-compatible path
-                resp = await super().chat(
-                    model=canonical_model,
-                    messages=messages,
-                    system=system,
-                    tools=tools,
-                    temperature=temperature,
-                    extra_body=extra_body,
-                    retries=retries,
-                )
+                # Standard OpenAI-compatible path (refresh once on 401/403)
+                try:
+                    resp = await super().chat(
+                        model=canonical_model,
+                        messages=messages,
+                        system=system,
+                        tools=tools,
+                        temperature=temperature,
+                        extra_body=extra_body,
+                        retries=retries,
+                    )
+                except Exception as first_exc:
+                    first_status = getattr(first_exc, "status_code", None) or getattr(
+                        getattr(first_exc, "response", None), "status_code", None
+                    )
+                    old_key = self.api_key
+                    if (
+                        first_status in (401, 403)
+                        and retries > 1
+                        and await self._refresh_auth_locked()
+                        and self.api_key != old_key
+                    ):
+                        resp = await super().chat(
+                            model=canonical_model,
+                            messages=messages,
+                            system=system,
+                            tools=tools,
+                            temperature=temperature,
+                            extra_body=extra_body,
+                            retries=1,
+                        )
+                    else:
+                        raise
             else:
                 # Copilot Responses preview API path
                 resp = await self._chat_responses_api(
@@ -223,13 +263,107 @@ class CopilotAdapter(OpenAICompatAdapter):
                 )
             if self.circuit_breaker:
                 self.circuit_breaker.record_success()
+                cb_settled = True
             return resp
         except Exception as exc:
-            status = getattr(exc, "status_code", None)
-            if status in (401, 403) or "401" in str(exc) or "403" in str(exc):
-                if self.circuit_breaker:
-                    self.circuit_breaker.record_failure()
+            status = getattr(exc, "status_code", None) or getattr(
+                getattr(exc, "response", None), "status_code", None
+            )
+            if (status in (401, 403) or "401" in str(exc) or "403" in str(exc)) and self.circuit_breaker:
+                self.circuit_breaker.record_failure()
+                cb_settled = True
             raise
+        finally:
+            if not cb_settled and self.circuit_breaker and hasattr(self.circuit_breaker, "release_half_open_probe"):
+                self.circuit_breaker.release_half_open_probe()
+
+    async def stream(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[str]:
+        await self._gate_request()
+        canonical_model = self._normalize_copilot_model(model)
+        cb_settled = False
+        try:
+            # OpenAICompatAdapter.stream accepts (model, messages, system, temperature)
+            # and falls back to self.chat() on error; call _chat_ungated directly on
+            # failure / responses-api models so a HALF_OPEN canary is not double-gated.
+            if self._should_use_responses_api(canonical_model, messages) or tools or extra_body:
+                full_res = await self._chat_ungated(
+                    model=canonical_model,
+                    messages=messages,
+                    system=system,
+                    tools=tools,
+                    temperature=temperature,
+                    extra_body=extra_body,
+                )
+                cb_settled = True
+                if full_res and full_res.content:
+                    yield full_res.content
+                return
+
+            merged_messages = [
+                {"role": "system", "content": system},
+                *[
+                    {
+                        "role": m.get("role", "user"),
+                        "content": m.get("content", m.get("text", "")),
+                    }
+                    for m in (messages or [])
+                ],
+            ]
+            kwargs: Dict[str, Any] = {
+                "model": canonical_model,
+                "messages": merged_messages,
+                "stream": True,
+            }
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+
+            try:
+                response_stream = await self._get_client().chat.completions.create(**kwargs)
+                async for chunk in response_stream:
+                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                        yield chunk.choices[0].delta.content
+                if self.circuit_breaker:
+                    self.circuit_breaker.record_success()
+                    cb_settled = True
+                return
+            except Exception as stream_exc:
+                status = getattr(stream_exc, "status_code", None) or getattr(
+                    getattr(stream_exc, "response", None), "status_code", None
+                )
+                if status in (401, 403) or "401" in str(stream_exc) or "403" in str(stream_exc):
+                    raise
+                logger.debug(
+                    "[CopilotAdapter] stream error, falling back to non-streamed chat: %s",
+                    redact_secrets(str(stream_exc)),
+                )
+                full_res = await self._chat_ungated(
+                    model=canonical_model,
+                    messages=messages,
+                    system=system,
+                    temperature=temperature,
+                )
+                cb_settled = True
+                if full_res and full_res.content:
+                    yield full_res.content
+        except Exception as exc:
+            status = getattr(exc, "status_code", None) or getattr(
+                getattr(exc, "response", None), "status_code", None
+            )
+            if (status in (401, 403) or "401" in str(exc) or "403" in str(exc)) and self.circuit_breaker:
+                self.circuit_breaker.record_failure()
+                cb_settled = True
+            raise
+        finally:
+            if not cb_settled and self.circuit_breaker and hasattr(self.circuit_breaker, "release_half_open_probe"):
+                self.circuit_breaker.release_half_open_probe()
 
     async def _chat_responses_api(
         self,
@@ -274,6 +408,22 @@ class CopilotAdapter(OpenAICompatAdapter):
         }
         if system:
             payload["instructions"] = system
+        if tools:
+            resp_tools = []
+            for t in tools:
+                fn = t.get("function", t) if isinstance(t, dict) else {}
+                if fn.get("name"):
+                    resp_tools.append(
+                        {
+                            "type": "function",
+                            "name": fn["name"],
+                            "description": fn.get("description", ""),
+                            "parameters": fn.get("parameters")
+                            or {"type": "object", "properties": {}},
+                        }
+                    )
+            if resp_tools:
+                payload["tools"] = resp_tools
         if temperature is not None:
             payload["temperature"] = float(temperature)
         if extra_body:
@@ -305,7 +455,7 @@ class CopilotAdapter(OpenAICompatAdapter):
                             resp.status, redact_secrets(detail),
                         )
                         err = RuntimeError(f"Copilot Responses API error HTTP {resp.status}: {redact_secrets(detail)}")
-                        setattr(err, "status_code", resp.status)
+                        err.status_code = resp.status
                         raise err
 
                     data = await resp.json()
