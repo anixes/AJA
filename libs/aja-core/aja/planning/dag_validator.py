@@ -372,13 +372,12 @@ class DAGValidator:
                         result.add_error(
                             f"Compound node '{node.id}' references unknown child '{cid}'"
                         )
-            elif node.is_primitive:
+            elif node.is_primitive and node.children:
                 # Rule 2 - primitive must not have children
-                if node.children:
-                    result.add_error(
-                        f"Primitive node '{node.id}' must not declare children "
-                        f"(found: {node.children}). Split it into a compound node instead."
-                    )
+                result.add_error(
+                    f"Primitive node '{node.id}' must not declare children "
+                    f"(found: {node.children}). Split it into a compound node instead."
+                )
 
         # Rule 4 - no dependency on a compound node
         compound_ids = {n.id for n in graph.nodes if n.is_compound}

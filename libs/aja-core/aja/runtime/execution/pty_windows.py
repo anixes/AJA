@@ -42,6 +42,7 @@ class WindowsPTYTransport(ExecutionTransport):
         self._read_task = None
         self._poll_task = None
         self._cancelled = False
+        self._process_exited = False
         # Guards pty.read() vs pty.close() overlap: pywinpty is not
         # thread-safe for a blocked native read concurrent with close.
         self._io_lock = threading.Lock()
@@ -82,19 +83,35 @@ class WindowsPTYTransport(ExecutionTransport):
         self.stdin = PTYWriter(self.pty)
 
     async def _read_loop(self) -> None:
+        empty_after_exit = 0
+        drain_deadline: Optional[float] = None
         try:
+            loop = asyncio.get_running_loop()
             while not self._cancelled and not self._closed:
                 try:
                     # Non-blocking native read (blocking=True would park the
                     # threadpool worker forever after child exit, since ConPTY
                     # keeps the output handle open until close()).
                     data = await asyncio.to_thread(self._safe_pty_read)
-                    if not data:
-                        if not getattr(self, 'pty', None) or not self.pty.isalive() or self._cancelled or self._closed:
-                            break
-                        await asyncio.sleep(0.05)
+                    if data:
+                        empty_after_exit = 0
+                        self.stdout.feed_data(data.encode("utf-8"))
                         continue
-                    self.stdout.feed_data(data.encode('utf-8'))
+                    pty = getattr(self, "pty", None)
+                    if not pty or self._cancelled or self._closed:
+                        break
+                    if self._process_exited or not pty.isalive():
+                        # ConPTY can flush trailing output slightly after
+                        # isalive() turns False; drain briefly before EOF.
+                        now = loop.time()
+                        if drain_deadline is None:
+                            drain_deadline = now + 2.0
+                        empty_after_exit += 1
+                        if empty_after_exit >= 5 or now >= drain_deadline:
+                            break
+                        await asyncio.sleep(0.03)
+                        continue
+                    await asyncio.sleep(0.05)
                 except Exception as exc:
                     # Expected on process exit / handle closure
                     logger.debug("ConPTY read loop terminated: %s", exc)
@@ -117,7 +134,7 @@ class WindowsPTYTransport(ExecutionTransport):
     async def _poll_loop(self) -> None:
         while getattr(self, 'pty', None) and self.pty.isalive() and not self._cancelled and not self._closed:
             await asyncio.sleep(0.1)
-        
+
         if not self._cancelled and not self._closed and getattr(self, 'pty', None):
             try:
                 exit_code = self.pty.get_exitstatus()
@@ -125,9 +142,16 @@ class WindowsPTYTransport(ExecutionTransport):
             except Exception:
                 # Best effort: fallback returncode when exitstatus query fails
                 self.returncode = 1
+            # Signal natural exit and let _read_loop drain trailing ConPTY output
+            # before cancelling the native handle.
+            self._process_exited = True
+            read_task = self._read_task
+            if read_task is not None and not read_task.done():
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(read_task, timeout=2.5)
         else:
             self.returncode = -1
-            
+
         self._exited.set()
         self._teardown()
 
