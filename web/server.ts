@@ -150,9 +150,23 @@ wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
     targetWsUrl,
     Object.keys(wsHeaders).length > 0 ? { headers: wsHeaders } : undefined,
   );
+  const MAX_PENDING_WS_MESSAGES = 64;
+  const MAX_PENDING_WS_BYTES = 1024 * 1024;
   const pendingMessages: Array<{ data: WebSocket.RawData; isBinary: boolean }> = [];
+  let pendingBytes = 0;
+
+  const rawDataByteLength = (data: WebSocket.RawData): number => {
+    if (Array.isArray(data)) {
+      return data.reduce((sum, buf) => sum + buf.byteLength, 0);
+    }
+    if (data instanceof ArrayBuffer) {
+      return data.byteLength;
+    }
+    return data.byteLength;
+  };
 
   upstreamWs.on('open', () => {
+    pendingBytes = 0;
     for (const msg of pendingMessages.splice(0)) {
       upstreamWs.send(msg.data, { binary: msg.isBinary });
     }
@@ -162,7 +176,23 @@ wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
     if (upstreamWs.readyState === WebSocket.OPEN) {
       upstreamWs.send(data, { binary: isBinary });
     } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
+      const msgBytes = rawDataByteLength(data);
+      if (pendingBytes + msgBytes > MAX_PENDING_WS_BYTES) {
+        pendingMessages.length = 0;
+        pendingBytes = 0;
+        clientWs.close(1009, 'Pending message buffer exceeded');
+        upstreamWs.close();
+        return;
+      }
+      if (pendingMessages.length >= MAX_PENDING_WS_MESSAGES) {
+        pendingMessages.length = 0;
+        pendingBytes = 0;
+        clientWs.close(1013, 'Upstream connecting; too many queued messages');
+        upstreamWs.close();
+        return;
+      }
       pendingMessages.push({ data, isBinary });
+      pendingBytes += msgBytes;
     }
   });
 

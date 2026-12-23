@@ -50,10 +50,14 @@ def _escape_mdv2(text: str) -> str:
 async def send_telegram_message(
     chat_id: int | str,
     text: str,
-    parse_mode: str = "MarkdownV2",
+    parse_mode: Optional[str] = "MarkdownV2",
     bot_token: Optional[str] = None,
 ):
-    """Robust message delivery to Telegram with auto-escaping for MarkdownV2."""
+    """Robust message delivery to Telegram with auto-escaping for MarkdownV2.
+
+    Pass ``parse_mode=None`` or ``""`` to send plain text without MarkdownV2
+    formatting or escaping.
+    """
     token = bot_token or os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN", "")
     if not token:
         return {"ok": False, "description": "TELEGRAM_BOT_TOKEN is not configured."}
@@ -67,9 +71,10 @@ async def send_telegram_message(
         data = {
             "chat_id": str(chat_id),
             "text": compact_text(formatted_text, 3900),
-            "parse_mode": parse_mode,
             "disable_web_page_preview": "true",
         }
+        if parse_mode:
+            data["parse_mode"] = parse_mode
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode("utf-8"),

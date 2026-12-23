@@ -1537,7 +1537,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path, mode="write")
+            p = self._resolve_path(path, mode="read")
             if not p.exists():
                 return f"Error: Path '{path}' does not exist."
             if not p.is_dir():

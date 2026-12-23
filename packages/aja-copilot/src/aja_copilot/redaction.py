@@ -68,8 +68,8 @@ _AUTHORIZATION_HEADER_PATTERN = re.compile(
 # in URLs, headers, logs, or JSON, e.g. "tid=abc123", "Token: abc123==", or
 # '{"token": "abc123"}'. Skip common non-secret auth status words.
 _SESSION_ID_PATTERN = re.compile(
-    r"(?i)\b(tid|sid|session_id|sessionid|api_key|apikey|access_token|token|client_secret|secret|password)"
-    r"[\"']?\s*[=:]\s*[\"']?"
+    r"(?i)(\b(?:tid|sid|session_id|sessionid|api_key|apikey|access_token|token|client_secret|secret|password)"
+    r"[\"']?\s*[=:]\s*[\"']?)"
     r"(?!(?:expired|invalid|incorrect|missing|required|revoked|denied|failed|unknown|empty|absent|none|null)(?![A-Za-z0-9_~+/=-]))"
     r"[A-Za-z0-9\-._~+/=]{6,}"
 )
@@ -285,7 +285,10 @@ def redact_text(text: str) -> str:
 
     result = text
     for pattern in SECRET_PATTERNS:
-        result = pattern.sub(REDACTED_PLACEHOLDER, result)
+        if pattern is _SESSION_ID_PATTERN:
+            result = pattern.sub(rf"\1{REDACTED_PLACEHOLDER}", result)
+        else:
+            result = pattern.sub(REDACTED_PLACEHOLDER, result)
     return result
 
 

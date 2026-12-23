@@ -517,3 +517,31 @@ async def test_telegram_poller_redacts_execution_error(monkeypatch):
     assert len(sent_messages) == 1
     assert secret_tok not in sent_messages[0]
     assert "***REDACTED***" in sent_messages[0]
+    assert "*Internal Error*" not in sent_messages[0]
+
+
+async def test_send_telegram_message_plain_mode_omits_parse_mode(monkeypatch):
+    import json as _json
+    from aja.api.services import telegram_gateway as tg_gw
+
+    captured = {}
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def fake_urlopen(req, timeout=10):
+        captured["body"] = _json.loads(req.data.decode("utf-8"))
+        return FakeResp()
+
+    monkeypatch.setattr(tg_gw.urllib.request, "urlopen", fake_urlopen)
+    res = await tg_gw.send_telegram_message(42, "hello_world!", parse_mode=None, bot_token="tok")
+    assert res == {"ok": True}
+    assert "parse_mode" not in captured["body"]
+    assert captured["body"]["text"] == "hello_world!"

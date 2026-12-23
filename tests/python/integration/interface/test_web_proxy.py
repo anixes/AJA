@@ -147,11 +147,17 @@ def test_web_proxy_static_rest_sse_ws_and_502(proxy_env):
 
     async def exercise():
         async with aiohttp.ClientSession() as session:
-            # 1. Static asset serving
+            # 1. Static asset serving + Wave 3 hardening assertions
             async with session.get(f"{proxy_url}/") as resp:
                 assert resp.status == 200
                 html = await resp.text()
                 assert "AJA" in html
+                assert "window.location.hash" in html
+                assert "new URLSearchParams(window.location.search)" not in html
+                assert "onclick=\"prefillChatInput('${m.cmd}')\"" not in html
+                assert 'data-action="prefill-slash"' in html
+                assert "encodeURIComponent(taskId)" in html
+                assert "encodeURIComponent(selectedPlanId)" in html
 
             # 2. Proxied REST + query string + header forwarding
             async with session.get(

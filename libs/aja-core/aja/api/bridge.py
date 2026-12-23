@@ -1855,7 +1855,7 @@ async def telegram_polling_loop():
                     if not is_user_authorized("telegram", user_id):
                         print(f"[Telegram Poller] Blocked unauthorized user: {user_id}")
                         await send_telegram_message(
-                            chat_id, "🔒 *Access Denied*: User is not whitelisted."
+                            chat_id, "🔒 Access Denied: User is not whitelisted."
                         )
                         continue
                     try:
@@ -1867,7 +1867,7 @@ async def telegram_polling_loop():
                         safe_err = redact_secrets(str(exec_err))
                         print(f"[Telegram Poller] Execution error: {safe_err}")
                         await send_telegram_message(
-                            chat_id, f"❌ *Internal Error*: {safe_err}"
+                            chat_id, f"❌ Internal Error: {safe_err}"
                         )
             else:
                 error_msg = str(res.get("error", "Unknown"))

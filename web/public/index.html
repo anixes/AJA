@@ -476,14 +476,16 @@
     }
 
     function getApiToken() {
-      const params = new URLSearchParams(window.location.search);
-      const fromUrl = params.get('token');
-      if (fromUrl) {
-        localStorage.setItem('aja_api_token', fromUrl);
-        params.delete('token');
-        const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
+      const rawHash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+      const hashParams = new URLSearchParams(rawHash);
+      const fromHash = hashParams.get('token');
+      if (fromHash) {
+        localStorage.setItem('aja_api_token', fromHash);
+        hashParams.delete('token');
+        const nextHash = hashParams.toString() ? `#${hashParams.toString()}` : '';
+        const nextUrl = window.location.pathname + window.location.search + nextHash;
         window.history.replaceState({}, '', nextUrl);
-        return fromUrl;
+        return fromHash;
       }
       return localStorage.getItem('aja_api_token') || '';
     }
@@ -734,7 +736,7 @@
     }
 
     async function completeTask(taskId) {
-      await fetchJSON(`/memory/tasks/${taskId}/complete`, {
+      await fetchJSON(`/memory/tasks/${encodeURIComponent(taskId)}/complete`, {
         method: 'POST',
         body: JSON.stringify({ note: 'Completed from Executive Desk' })
       });
@@ -742,7 +744,7 @@
     }
 
     async function archiveTask(taskId) {
-      await fetchJSON(`/memory/tasks/${taskId}/archive`, { method: 'POST' });
+      await fetchJSON(`/memory/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' });
       await refreshAll();
     }
 
@@ -1065,7 +1067,7 @@
 
     async function stepHTNPlan() {
       if (!selectedPlanId) return;
-      const res = await fetchJSON(`/htn/plans/${selectedPlanId}/step`, { method: 'POST' });
+      const res = await fetchJSON(`/htn/plans/${encodeURIComponent(selectedPlanId)}/step`, { method: 'POST' });
       const banner = document.getElementById('htn-step-banner');
       banner.classList.remove('hidden');
       banner.textContent = `[HTN Step] ${res.message}`;
@@ -1075,7 +1077,7 @@
 
     async function resetHTNPlan() {
       if (!selectedPlanId) return;
-      await fetchJSON(`/htn/plans/${selectedPlanId}/reset`, { method: 'POST' });
+      await fetchJSON(`/htn/plans/${encodeURIComponent(selectedPlanId)}/reset`, { method: 'POST' });
       const banner = document.getElementById('htn-step-banner');
       banner.classList.remove('hidden');
       banner.textContent = `[HTN Replay Reset] Reset all leaf activities to PENDING.`;
@@ -1134,9 +1136,9 @@
         if (matches.length) {
           palette.classList.remove('hidden');
           palette.innerHTML = matches.map(m => `
-            <div onclick="prefillChatInput('${m.cmd}')" class="py-1 px-2 rounded hover:bg-slate-800 cursor-pointer flex items-center justify-between">
-              <span class="text-indigo-400 font-semibold">${m.cmd}</span>
-              <span class="text-slate-400">${m.desc}</span>
+            <div data-action="prefill-slash" data-cmd="${escapeHtml(m.cmd)}" class="py-1 px-2 rounded hover:bg-slate-800 cursor-pointer flex items-center justify-between">
+              <span class="text-indigo-400 font-semibold">${escapeHtml(m.cmd)}</span>
+              <span class="text-slate-400">${escapeHtml(m.desc)}</span>
             </div>
           `).join('');
           return;
@@ -1258,8 +1260,14 @@
       }
 
       // Also update sidebar Kanban summary
-      const tasksRes = await fetchJSON('/memory/tasks');
-      const allTasks = tasksRes.tasks || [];
+      let allTasks = [];
+      try {
+        const tasksRes = await fetchJSON('/memory/tasks');
+        allTasks = tasksRes.tasks || [];
+      } catch (err) {
+        console.warn('Failed to load kanban sidebar tasks:', err);
+        return;
+      }
       const sidebar = document.getElementById('chat-kanban-sidebar');
       if (sidebar) {
         const groups = [
@@ -1380,6 +1388,8 @@
         );
       } else if (action === 'quick-slash') {
         sendQuickSlash(target.getAttribute('data-cmd') || '');
+      } else if (action === 'prefill-slash') {
+        prefillChatInput(target.getAttribute('data-cmd') || '');
       } else if (action === 'open-htn-plan') {
         selectedPlanId = target.getAttribute('data-plan-id') || '';
         switchView('htn');

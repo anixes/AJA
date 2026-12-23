@@ -18,6 +18,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
@@ -33,32 +34,36 @@ _TERMINAL_OR_ACTIVE_STATUSES = {"ACTIVE", "DONE", "FAILED", "REJECTED"}
 # a single process. Cross-process callers (multi-process aja serve + workers)
 # remain guarded only by the terminal-status check — LanceDB offers no CAS.
 #
-# No guard lock around setdefault: it is atomic under the GIL and contains no
-# await point, and a module-level asyncio.Lock would bind to whichever event
-# loop first awaited it (breaking every later fresh-loop caller).
+# Short threading.Lock guards the dict read-modify-write for non-GIL safety
+# (never held across await), matching approval_service._APPROVAL_CLAIM_LOCKS.
+# A module-level asyncio.Lock is avoided because it would bind to whichever
+# event loop first awaited it.
 _mission_locks: Dict[str, tuple[asyncio.Lock, int]] = {}
+_mission_locks_guard = threading.Lock()
 
 
 @asynccontextmanager
 async def _mission_lock(mission_id: str):
-    entry = _mission_locks.get(mission_id)
-    if entry is None:
-        lock = asyncio.Lock()
-        count = 1
-    else:
-        lock, count = entry[0], entry[1] + 1
-    _mission_locks[mission_id] = (lock, count)
+    with _mission_locks_guard:
+        entry = _mission_locks.get(mission_id)
+        if entry is None:
+            lock = asyncio.Lock()
+            count = 1
+        else:
+            lock, count = entry[0], entry[1] + 1
+        _mission_locks[mission_id] = (lock, count)
     try:
         async with lock:
             yield
     finally:
-        cur = _mission_locks.get(mission_id)
-        if cur is not None:
-            cur_lock, cur_count = cur
-            if cur_count <= 1:
-                _mission_locks.pop(mission_id, None)
-            else:
-                _mission_locks[mission_id] = (cur_lock, cur_count - 1)
+        with _mission_locks_guard:
+            cur = _mission_locks.get(mission_id)
+            if cur is not None:
+                cur_lock, cur_count = cur
+                if cur_count <= 1:
+                    _mission_locks.pop(mission_id, None)
+                else:
+                    _mission_locks[mission_id] = (cur_lock, cur_count - 1)
 
 
 def _parse_expiry(value) -> Optional[datetime]:

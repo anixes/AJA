@@ -400,22 +400,22 @@ class TestRedactText:
         assert REDACTED_PLACEHOLDER in result
 
     def test_redact_colon_separated_token(self) -> None:
-        """Colon-separated and JSON-quoted credentials should be redacted without breaking status prose."""
+        """Colon-separated and JSON-quoted credentials should be redacted without breaking JSON or status prose."""
+        import json
+
         text = "Token: my_super_secret_12345"
         result = redact_text(text)
-        assert "my_super_secret_12345" not in result
-        assert REDACTED_PLACEHOLDER in result
+        assert result == f"Token: {REDACTED_PLACEHOLDER}"
 
         b64_result = redact_text("Token: abc123==")
-        assert b64_result == REDACTED_PLACEHOLDER
+        assert b64_result == f"Token: {REDACTED_PLACEHOLDER}"
 
-        json_result = redact_text('{"token": "my_super_secret_12345"}')
+        json_result = redact_text('{"token": "my_super_secret_12345", "ok": true}')
         assert "my_super_secret_12345" not in json_result
-        assert REDACTED_PLACEHOLDER in json_result
+        assert json.loads(json_result) == {"token": REDACTED_PLACEHOLDER, "ok": True}
 
         prefixed = redact_text("token: invalid-abc123")
-        assert "invalid-abc123" not in prefixed
-        assert REDACTED_PLACEHOLDER in prefixed
+        assert prefixed == f"token: {REDACTED_PLACEHOLDER}"
 
         for prose in ("token: expired", "password: invalid", "password: incorrect", "token: missing."):
             assert redact_text(prose) == prose

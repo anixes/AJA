@@ -466,3 +466,38 @@ def test_workspace_isolation_blocks_project_root_writes(tmp_path):
         aja.config.CONFIG.swarm_settings.allow_out_of_bounds_paths = orig_allow
 
 
+def test_list_directory_resolves_with_read_mode(tmp_path, monkeypatch):
+    orig_root = aja.config.PROJECT_ROOT
+    try:
+        aja.config.PROJECT_ROOT = tmp_path
+        (tmp_path / "readme.txt").write_text("hi", encoding="utf-8")
+        registry = NativeToolRegistry()
+        modes = []
+        real_resolve = registry._resolve_path
+
+        def spy_resolve(path, mode="read"):
+            modes.append(mode)
+            return real_resolve(path, mode=mode)
+
+        monkeypatch.setattr(registry, "_resolve_path", spy_resolve)
+        out = registry.list_directory(str(tmp_path))
+        assert "readme.txt" in out
+        assert modes and all(m == "read" for m in modes)
+    finally:
+        aja.config.PROJECT_ROOT = orig_root
+
+
+def test_approvals_mission_lock_uses_thread_guard():
+    import asyncio
+    from aja.gateway import approvals
+
+    assert hasattr(approvals, "_mission_locks_guard")
+
+    async def exercise():
+        async with approvals._mission_lock("m-thread-test"):
+            assert "m-thread-test" in approvals._mission_locks
+        assert "m-thread-test" not in approvals._mission_locks
+
+    asyncio.run(exercise())
+
+
