@@ -466,10 +466,36 @@
   </div>
 
   <script>
-    const HEADERS = {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer dev-token-123'
-    };
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function getApiToken() {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('token');
+      if (fromUrl) {
+        localStorage.setItem('aja_api_token', fromUrl);
+        params.delete('token');
+        const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
+        window.history.replaceState({}, '', nextUrl);
+        return fromUrl;
+      }
+      return localStorage.getItem('aja_api_token') || '';
+    }
+
+    function getHeaders() {
+      const headers = { 'Content-Type': 'application/json' };
+      const token = getApiToken();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+      return headers;
+    }
 
     let currentView = 'overview';
     let priorityFilter = 'all';
@@ -498,8 +524,21 @@
     async function fetchJSON(url, options = {}) {
       const res = await fetch(url, {
         ...options,
-        headers: { ...HEADERS, ...(options.headers || {}) }
+        headers: { ...getHeaders(), ...(options.headers || {}) }
       });
+      if (res.status === 401) {
+        throw new Error('Unauthorized — supply your AJA_API_TOKEN via ?token=<token> or localStorage.aja_api_token.');
+      }
+      if (!res.ok) {
+        let detail = res.statusText || `HTTP ${res.status}`;
+        try {
+          const errBody = await res.json();
+          if (errBody && errBody.detail) detail = errBody.detail;
+        } catch (_) {}
+        const err = new Error(`${res.status}: ${detail}`);
+        err.status = res.status;
+        throw err;
+      }
       return res.json();
     }
 
@@ -578,10 +617,10 @@
         blocks.push(`
           <div class="pb-4 mb-4 border-b border-slate-800 space-y-2">
             <div class="text-amber-400 font-medium">HTN Node Paused (OITL) · Risk ${(hitl.risk || 0.82).toFixed(2)}</div>
-            <div class="text-white font-medium">${hitl.task}</div>
-            ${hitl.command ? `<div class="mono text-slate-300 bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${hitl.command}</div>` : ''}
+            <div class="text-white font-medium">${escapeHtml(hitl.task)}</div>
+            ${hitl.command ? `<div class="mono text-slate-300 bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${escapeHtml(hitl.command)}</div>` : ''}
             <div class="flex gap-2 pt-1">
-              <button onclick="approveHITLNode('${hitl.id}', '${hitl.plan_id || ''}')" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve Node</button>
+              <button data-action="approve-hitl" data-node-id="${escapeHtml(hitl.id)}" data-plan-id="${escapeHtml(hitl.plan_id || '')}" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve Node</button>
               <button onclick="switchView('htn')" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Inspect in DAG</button>
             </div>
           </div>
@@ -591,10 +630,10 @@
       if (p) {
         blocks.push(`
           <div class="space-y-2">
-            <div class="text-amber-400 font-medium">Shell Approval Request · ${p.id}</div>
-            <div class="mono text-white bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${p.commandPreview || p.command}</div>
-            <p class="text-slate-300">${p.operatorReason || 'Requires operator confirmation.'}</p>
-            <p class="text-slate-500">Rollback: ${p.rollbackPath || 'N/A'}</p>
+            <div class="text-amber-400 font-medium">Shell Approval Request · ${escapeHtml(p.id)}</div>
+            <div class="mono text-white bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${escapeHtml(p.commandPreview || p.command)}</div>
+            <p class="text-slate-300">${escapeHtml(p.operatorReason || 'Requires operator confirmation.')}</p>
+            <p class="text-slate-500">Rollback: ${escapeHtml(p.rollbackPath || 'N/A')}</p>
             <div class="flex gap-2 pt-1">
               <button onclick="decideApproval('approve')" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve</button>
               <button onclick="decideApproval('deny')" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
@@ -642,7 +681,7 @@
       }
 
       if (!tasks.length) {
-        container.innerHTML = `<div class="py-6 text-xs text-slate-400">No active tasks matching "<span class="mono text-slate-200">${prioritySearchQuery}</span>" by title or ID.</div>`;
+        container.innerHTML = `<div class="py-6 text-xs text-slate-400">No active tasks matching "<span class="mono text-slate-200">${escapeHtml(prioritySearchQuery)}</span>" by title or ID.</div>`;
         return;
       }
 
@@ -656,24 +695,24 @@
           <div class="py-4 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-sm font-medium text-white">${t.title}</span>
+                <span class="text-sm font-medium text-white">${escapeHtml(t.title)}</span>
               </div>
               <div class="text-xs text-slate-400 flex flex-wrap items-center gap-2 mono">
-                <span class="font-semibold ${tierColor}">Score ${t.priority_score}/100 (${t.urgency_tier})</span>
+                <span class="font-semibold ${tierColor}">Score ${escapeHtml(t.priority_score)}/100 (${escapeHtml(t.urgency_tier)})</span>
                 <span aria-hidden="true">·</span>
-                <span class="text-slate-300">${t.decision_recommendation}</span>
+                <span class="text-slate-300">${escapeHtml(t.decision_recommendation)}</span>
                 <span aria-hidden="true">·</span>
-                <span>ID: ${t.task_id}</span>
+                <span>ID: ${escapeHtml(t.task_id)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Due: ${t.due_date || 'unscheduled'}</span>
+                <span>Due: ${escapeHtml(t.due_date || 'unscheduled')}</span>
                 <span aria-hidden="true">·</span>
-                <span>U:${t.urgency_pts} S:${t.stakeholder_pts} C:${t.consequence_pts} I:${t.intent_pts}</span>
+                <span>U:${escapeHtml(t.urgency_pts)} S:${escapeHtml(t.stakeholder_pts)} C:${escapeHtml(t.consequence_pts)} I:${escapeHtml(t.intent_pts)}</span>
               </div>
-              ${t.urgency_challenge ? `<div class="text-xs text-amber-400/90 pt-0.5">${t.urgency_challenge}</div>` : ''}
+              ${t.urgency_challenge ? `<div class="text-xs text-amber-400/90 pt-0.5">${escapeHtml(t.urgency_challenge)}</div>` : ''}
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button onclick="completeTask('${t.task_id}')" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-xs font-medium transition whitespace-nowrap shrink-0">Complete</button>
-              <button onclick="archiveTask('${t.task_id}')" class="px-3 py-1.5 rounded bg-[#0b0f17] hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 text-xs font-medium transition whitespace-nowrap shrink-0">Archive</button>
+              <button data-action="complete-task" data-task-id="${escapeHtml(t.task_id)}" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-xs font-medium transition whitespace-nowrap shrink-0">Complete</button>
+              <button data-action="archive-task" data-task-id="${escapeHtml(t.task_id)}" class="px-3 py-1.5 rounded bg-[#0b0f17] hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 text-xs font-medium transition whitespace-nowrap shrink-0">Archive</button>
             </div>
           </div>
         `;
@@ -717,15 +756,15 @@
       box.classList.remove('hidden');
       const top = (data.recommended || []).slice(0, 3);
       box.innerHTML = `
-        <div class="font-medium text-slate-200">Ranked Workers for "${objective}":</div>
+        <div class="font-medium text-slate-200">Ranked Workers for "${escapeHtml(objective)}":</div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           ${top.map((w, idx) => `
             <div class="p-3 rounded bg-[#0b0f17] border ${idx === 0 ? 'border-indigo-500/60' : 'border-slate-800'}">
               <div class="flex items-center justify-between">
-                <span class="font-medium text-white">${w.worker_name}</span>
-                <span class="mono text-indigo-400 font-semibold">${w.recommendation_score} pts</span>
+                <span class="font-medium text-white">${escapeHtml(w.worker_name)}</span>
+                <span class="mono text-indigo-400 font-semibold">${escapeHtml(w.recommendation_score)} pts</span>
               </div>
-              <div class="text-[11px] text-slate-400 mt-1">${(w.reasons || []).slice(0, 2).join(' · ')}</div>
+              <div class="text-[11px] text-slate-400 mt-1">${(w.reasons || []).slice(0, 2).map(escapeHtml).join(' · ')}</div>
             </div>
           `).join('')}
         </div>
@@ -746,10 +785,10 @@
       box.classList.remove('hidden');
       box.innerHTML = `
         <div class="flex items-center justify-between">
-          <span class="text-emerald-400 font-medium">${res.message} · Baton: <span class="mono">${res.brief_file}</span></span>
-          <button onclick="switchView('htn')" class="text-indigo-400 hover:text-indigo-300 underline">Open HTN DAG (${res.plan_id}) →</button>
+          <span class="text-emerald-400 font-medium">${escapeHtml(res.message)} · Baton: <span class="mono">${escapeHtml(res.brief_file)}</span></span>
+          <button onclick="switchView('htn')" class="text-indigo-400 hover:text-indigo-300 underline">Open HTN DAG (${escapeHtml(res.plan_id)}) →</button>
         </div>
-        <div class="text-slate-400">Definition of Done: ${(res.definition_of_done || []).join(' · ')}</div>
+        <div class="text-slate-400">Definition of Done: ${(res.definition_of_done || []).map(escapeHtml).join(' · ')}</div>
       `;
       await refreshAll();
     }
@@ -765,19 +804,19 @@
       list.innerHTML = batons.map(b => `
         <div class="py-4 first:pt-0 last:pb-0 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-sm font-medium text-white">${b.task || b.objective}</span>
-            <span class="text-xs mono text-indigo-400">${b.status || 'active'} · ${b.progress ?? 0}%</span>
+            <span class="text-sm font-medium text-white">${escapeHtml(b.task || b.objective)}</span>
+            <span class="text-xs mono text-indigo-400">${escapeHtml(b.status || 'active')} · ${escapeHtml(b.progress ?? 0)}%</span>
           </div>
           <div class="text-xs text-slate-400 mono">
-            <span>File: ${b.file}</span>
+            <span>File: ${escapeHtml(b.file)}</span>
             <span aria-hidden="true">·</span>
-            <span>Worker: ${b.delegated_worker || 'swarm-worker'}</span>
+            <span>Worker: ${escapeHtml(b.delegated_worker || 'swarm-worker')}</span>
             <span aria-hidden="true">·</span>
-            <span>Stage: ${b.stage || 'executing'}</span>
+            <span>Stage: ${escapeHtml(b.stage || 'executing')}</span>
           </div>
           ${b.definition_of_done ? `
             <div class="text-xs text-slate-400 pt-0.5">
-              DoD: ${b.definition_of_done.join(' · ')}
+              DoD: ${b.definition_of_done.map(escapeHtml).join(' · ')}
             </div>
           ` : ''}
         </div>
@@ -799,7 +838,15 @@
     }
 
     async function loadHTNPlans() {
-      const data = await fetchJSON('/htn/plans');
+      let data = { plans: [] };
+      try {
+        data = await fetchJSON('/htn/plans');
+      } catch (err) {
+        const select = document.getElementById('htn-plan-select');
+        if (select) select.innerHTML = `<option value="">${err.status === 404 ? 'HTN endpoint unavailable' : 'Error loading plans'}</option>`;
+        htnPlans = [];
+        return;
+      }
       htnPlans = data.plans || [];
       const select = document.getElementById('htn-plan-select');
       if (!htnPlans.length) {
@@ -810,8 +857,8 @@
         selectedPlanId = htnPlans[0].plan_id;
       }
       select.innerHTML = htnPlans.map(p => `
-        <option value="${p.plan_id}" ${p.plan_id === selectedPlanId ? 'selected' : ''}>
-          ${p.plan_id} — ${p.objective.slice(0, 48)} [${p.status}]
+        <option value="${escapeHtml(p.plan_id)}" ${p.plan_id === selectedPlanId ? 'selected' : ''}>
+          ${escapeHtml(p.plan_id)} — ${escapeHtml(String(p.objective || '').slice(0, 48))} [${escapeHtml(p.status)}]
         </option>
       `).join('');
 
@@ -871,7 +918,7 @@
       return `
         <div style="margin-left: ${indentPx}px" class="my-1.5">
           <div
-            onclick="selectHTNNode('${node.id}')"
+            data-action="select-htn-node" data-node-id="${escapeHtml(node.id)}"
             class="p-3 rounded-md border cursor-pointer transition flex flex-wrap items-center justify-between gap-2 ${
               isSelected
                 ? 'bg-indigo-950/30 border-indigo-500'
@@ -880,11 +927,11 @@
           >
             <div class="flex items-center gap-2.5 text-xs">
               <span class="mono text-slate-500">${prefixSymbol}</span>
-              <span class="font-medium text-white">${node.title}</span>
+              <span class="font-medium text-white">${escapeHtml(node.title)}</span>
             </div>
             <div class="flex items-center gap-3 text-xs mono">
-              ${node.tool ? `<span class="text-slate-400">${node.tool}</span><span aria-hidden="true">·</span>` : ''}
-              <span class="${node.risk >= 0.7 ? 'text-amber-400' : 'text-slate-400'}">risk ${node.risk.toFixed(2)}</span>
+              ${node.tool ? `<span class="text-slate-400">${escapeHtml(node.tool)}</span><span aria-hidden="true">·</span>` : ''}
+              <span class="${node.risk >= 0.7 ? 'text-amber-400' : 'text-slate-400'}">risk ${Number(node.risk || 0).toFixed(2)}</span>
               <span aria-hidden="true">·</span>
               ${statusLabelHTML(node.status)}
             </div>
@@ -902,13 +949,13 @@
         return;
       }
       metricsBar.innerHTML = `
-        <span>Status: <strong class="text-white">${plan.status}</strong></span>
+        <span>Status: <strong class="text-white">${escapeHtml(plan.status)}</strong></span>
         <span aria-hidden="true">·</span>
-        <span>Duration: ${plan.metrics.duration_ms}ms</span>
+        <span>Duration: ${escapeHtml(plan.metrics.duration_ms)}ms</span>
         <span aria-hidden="true">·</span>
-        <span>CPU: ${plan.metrics.cpu_pct}%</span>
+        <span>CPU: ${escapeHtml(plan.metrics.cpu_pct)}%</span>
         <span aria-hidden="true">·</span>
-        <span>Mem: ${plan.metrics.memory_mb}MB</span>
+        <span>Mem: ${escapeHtml(plan.metrics.memory_mb)}MB</span>
         <span aria-hidden="true">·</span>
         <span>Mode: ${plan.dry_run ? 'DRY-RUN' : 'LIVE'}</span>
       `;
@@ -926,11 +973,11 @@
 
       box.innerHTML = `
         <div class="space-y-2 pb-4 border-b border-slate-800">
-          <div class="text-sm font-semibold text-white">${node.title}</div>
+          <div class="text-sm font-semibold text-white">${escapeHtml(node.title)}</div>
           <div class="text-slate-400 mono flex flex-wrap items-center gap-2">
-            <span>ID: ${node.id}</span>
+            <span>ID: ${escapeHtml(node.id)}</span>
             <span aria-hidden="true">·</span>
-            <span>Risk: ${node.risk.toFixed(2)}</span>
+            <span>Risk: ${Number(node.risk || 0).toFixed(2)}</span>
             <span aria-hidden="true">·</span>
             ${statusLabelHTML(node.status)}
           </div>
@@ -939,7 +986,7 @@
         ${node.command ? `
           <div class="space-y-1">
             <div class="text-slate-400 font-medium">Bound Activity Command</div>
-            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-200 overflow-x-auto">$ ${node.command}</div>
+            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-200 overflow-x-auto">$ ${escapeHtml(node.command)}</div>
           </div>
         ` : ''}
 
@@ -948,15 +995,18 @@
           <div class="bg-[#0b0f17] p-3 rounded border border-slate-800 space-y-2">
             ${inputsEntries.length ? inputsEntries.map(([k, v]) => `
               <div class="flex items-center justify-between gap-2">
-                <span class="mono text-slate-400">${k}:</span>
+                <span class="mono text-slate-400">${escapeHtml(k)}:</span>
                 <input
-                  id="node-input-${k}"
+                  id="node-input-${escapeHtml(k)}"
                   type="text"
-                  value="${String(v)}"
+                  value="${escapeHtml(String(v))}"
                   class="flex-1 bg-[#111827] border border-slate-800 rounded px-2 py-1 text-white mono text-xs"
                 />
                 <button
-                  onclick="modifyNodeField('${plan.plan_id}', '${node.id}', '${k}', document.getElementById('node-input-${k}').value)"
+                  data-action="modify-node-field"
+                  data-plan-id="${escapeHtml(plan.plan_id)}"
+                  data-node-id="${escapeHtml(node.id)}"
+                  data-field="${escapeHtml(k)}"
                   class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] mono shrink-0"
                 >
                   Patch
@@ -969,7 +1019,7 @@
         ${node.output ? `
           <div class="space-y-1">
             <div class="text-slate-400 font-medium">Durable Activity Journal Output</div>
-            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-300">${node.output}</div>
+            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-300">${escapeHtml(node.output)}</div>
           </div>
         ` : ''}
 
@@ -978,10 +1028,10 @@
             <div class="text-amber-400 font-medium">Operator-in-the-Loop (OITL) Gate Active</div>
             <p class="text-slate-400">This activity exceeds the risk threshold (0.70). Review or patch inputs above before approving execution.</p>
             <div class="flex gap-2 pt-1">
-              <button onclick="approveHITLNode('${node.id}', '${plan.plan_id}')" class="flex-1 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium">
+              <button data-action="approve-hitl" data-node-id="${escapeHtml(node.id)}" data-plan-id="${escapeHtml(plan.plan_id)}" class="flex-1 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium">
                 Approve &amp; Execute Node
               </button>
-              <button onclick="rejectHITLNode('${node.id}', '${plan.plan_id}')" class="flex-1 py-2 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-medium">
+              <button data-action="reject-hitl" data-node-id="${escapeHtml(node.id)}" data-plan-id="${escapeHtml(plan.plan_id)}" class="flex-1 py-2 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-medium">
                 Reject &amp; Escalate
               </button>
             </div>
@@ -1000,12 +1050,12 @@
       })(plan.root);
 
       box.innerHTML = `
-        <div class="font-medium text-white">${plan.objective}</div>
-        <div class="text-slate-400 mono">Plan: ${plan.plan_id} · Status: <span class="text-indigo-400">${plan.status}</span></div>
+        <div class="font-medium text-white">${escapeHtml(plan.objective)}</div>
+        <div class="text-slate-400 mono">Plan: ${escapeHtml(plan.plan_id)} · Status: <span class="text-indigo-400">${escapeHtml(plan.status)}</span></div>
         <div class="space-y-1.5 pt-1">
           ${leaves.map(l => `
             <div class="flex items-center justify-between gap-2 py-1 border-b border-slate-800/60 last:border-0">
-              <span class="text-slate-300 truncate">${l.title}</span>
+              <span class="text-slate-300 truncate">${escapeHtml(l.title)}</span>
               ${statusLabelHTML(l.status)}
             </div>
           `).join('')}
@@ -1133,8 +1183,8 @@
           <div class="mt-3 pt-3 border-t border-slate-800 space-y-1.5 mono text-xs">
             ${entry.payload.checks.map(c => `
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-200">${c.passed ? '[PASS]' : '[FAIL]'} ${c.name}</span>
-                <span class="text-slate-400">${c.message}</span>
+                <span class="text-slate-200">${c.passed ? '[PASS]' : '[FAIL]'} ${escapeHtml(c.name)}</span>
+                <span class="text-slate-400">${escapeHtml(c.message)}</span>
               </div>
             `).join('')}
           </div>
@@ -1151,15 +1201,15 @@
           <div class="mt-3 pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             ${cols.map(col => `
               <div class="p-2.5 rounded bg-[#111827] border border-slate-800 space-y-2">
-                <div class="mono font-semibold text-slate-300 border-b border-slate-800 pb-1">${col.label} (${col.items.length})</div>
+                <div class="mono font-semibold text-slate-300 border-b border-slate-800 pb-1">${escapeHtml(col.label)} (${col.items.length})</div>
                 ${col.items.length ? col.items.map(t => `
                   <div class="p-2 rounded bg-[#0b0f17] border border-slate-800/80 space-y-1">
-                    <div class="text-white font-medium">${t.title}</div>
+                    <div class="text-white font-medium">${escapeHtml(t.title)}</div>
                     <div class="mono text-[11px] text-slate-400 flex items-center justify-between">
-                      <span>${t.task_id}</span>
+                      <span>${escapeHtml(t.task_id)}</span>
                       <div class="flex gap-1.5">
-                        ${col.key !== 'active' ? `<button onclick="sendQuickSlash('/doing ${t.task_id}')" class="text-indigo-400 hover:underline">Doing</button>` : ''}
-                        ${col.key !== 'completed' ? `<button onclick="sendQuickSlash('/done ${t.task_id}')" class="text-emerald-400 hover:underline">Done</button>` : ''}
+                        ${col.key !== 'active' ? `<button data-action="quick-slash" data-cmd="/doing ${escapeHtml(t.task_id)}" class="text-indigo-400 hover:underline">Doing</button>` : ''}
+                        ${col.key !== 'completed' ? `<button data-action="quick-slash" data-cmd="/done ${escapeHtml(t.task_id)}" class="text-emerald-400 hover:underline">Done</button>` : ''}
                       </div>
                     </div>
                   </div>
@@ -1172,8 +1222,8 @@
       if (entry.command_type === 'swarm' && entry.payload.plan_id) {
         return `
           <div class="mt-2 pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-            <span class="mono text-slate-400">HTN Plan: ${entry.payload.plan_id}</span>
-            <button onclick="selectedPlanId='${entry.payload.plan_id}'; switchView('htn'); loadHTNPlans();" class="text-indigo-400 hover:text-indigo-300 underline font-medium">
+            <span class="mono text-slate-400">HTN Plan: ${escapeHtml(entry.payload.plan_id)}</span>
+            <button data-action="open-htn-plan" data-plan-id="${escapeHtml(entry.payload.plan_id)}" class="text-indigo-400 hover:text-indigo-300 underline font-medium">
               Open HTN DAG Viewer →
             </button>
           </div>
@@ -1183,22 +1233,29 @@
     }
 
     async function loadChatHistory() {
-      const data = await fetchJSON('/api/chat/history');
       const container = document.getElementById('chat-messages');
+      let data = { history: [] };
+      try {
+        data = await fetchJSON('/api/chat/history');
+      } catch (err) {
+        container.innerHTML = `<div class="p-4 text-xs text-slate-400">${err.status === 404 ? 'Chat history endpoint is not available on this bridge.' : escapeHtml(err.message)}</div>`;
+      }
       const history = data.history || [];
-      container.innerHTML = history.map(entry => {
-        const isUser = entry.role === 'user';
-        return `
-          <div class="p-4 rounded-md border ${isUser ? 'bg-[#0b0f17] border-slate-800 ml-8' : 'bg-[#0f1624] border-slate-800 mr-4'} text-xs space-y-1">
-            <div class="flex items-center justify-between mono text-[11px] text-slate-400">
-              <span class="font-semibold ${isUser ? 'text-indigo-400' : 'text-white'}">${isUser ? 'Operator' : 'AJA Engine'}</span>
-              <span>${new Date(entry.created_at).toLocaleTimeString()}</span>
+      if (history.length) {
+        container.innerHTML = history.map(entry => {
+          const isUser = entry.role === 'user';
+          return `
+            <div class="p-4 rounded-md border ${isUser ? 'bg-[#0b0f17] border-slate-800 ml-8' : 'bg-[#0f1624] border-slate-800 mr-4'} text-xs space-y-1">
+              <div class="flex items-center justify-between mono text-[11px] text-slate-400">
+                <span class="font-semibold ${isUser ? 'text-indigo-400' : 'text-white'}">${isUser ? 'Operator' : 'AJA Engine'}</span>
+                <span>${escapeHtml(new Date(entry.created_at).toLocaleTimeString())}</span>
+              </div>
+              <div class="text-slate-200 whitespace-pre-line leading-relaxed pt-1">${escapeHtml(entry.content)}</div>
+              ${renderChatExtraPayload(entry)}
             </div>
-            <div class="text-slate-200 whitespace-pre-line leading-relaxed pt-1">${entry.content}</div>
-            ${renderChatExtraPayload(entry)}
-          </div>
-        `;
-      }).join('');
+          `;
+        }).join('');
+      }
 
       // Also update sidebar Kanban summary
       const tasksRes = await fetchJSON('/memory/tasks');
@@ -1212,14 +1269,14 @@
         ];
         sidebar.innerHTML = groups.map(g => `
           <div class="space-y-1.5">
-            <div class="mono text-slate-400 font-medium">${g.title} · ${g.items.length}</div>
+            <div class="mono text-slate-400 font-medium">${escapeHtml(g.title)} · ${g.items.length}</div>
             ${g.items.length ? g.items.map(t => `
               <div class="p-2.5 rounded bg-[#0b0f17] border border-slate-800 flex items-center justify-between gap-2">
                 <div class="truncate">
-                  <span class="mono text-slate-400 mr-1.5">${t.task_id}</span>
-                  <span class="text-slate-200">${t.title}</span>
+                  <span class="mono text-slate-400 mr-1.5">${escapeHtml(t.task_id)}</span>
+                  <span class="text-slate-200">${escapeHtml(t.title)}</span>
                 </div>
-                ${t.status !== 'completed' ? `<button onclick="sendQuickSlash('/done ${t.task_id}')" class="text-emerald-400 hover:underline mono shrink-0">Done</button>` : ''}
+                ${t.status !== 'completed' ? `<button data-action="quick-slash" data-cmd="/done ${escapeHtml(t.task_id)}" class="text-emerald-400 hover:underline mono shrink-0">Done</button>` : ''}
               </div>
             `).join('') : `<div class="text-slate-500 pl-1">None</div>`}
           </div>
@@ -1248,16 +1305,16 @@
       list.innerHTML = workers.map(w => `
         <div class="py-4 first:pt-0 last:pb-0 flex items-center justify-between gap-4">
           <div class="space-y-1">
-            <div class="text-sm font-medium text-white">${w.worker_name} <span class="text-xs mono text-emerald-400 ml-1">(${w.availability_status})</span></div>
+            <div class="text-sm font-medium text-white">${escapeHtml(w.worker_name)} <span class="text-xs mono text-emerald-400 ml-1">(${escapeHtml(w.availability_status)})</span></div>
             <div class="text-xs text-slate-400 mono">
-              <span>ID: ${w.worker_id}</span>
+              <span>ID: ${escapeHtml(w.worker_id)}</span>
               <span aria-hidden="true">·</span>
-              <span>Tasks: ${(w.preferred_task_types || []).join(', ')}</span>
+              <span>Tasks: ${(w.preferred_task_types || []).map(escapeHtml).join(', ')}</span>
               <span aria-hidden="true">·</span>
-              <span>Reliability: ${(w.reliability_score * 100).toFixed(0)}%</span>
+              <span>Reliability: ${(Number(w.reliability_score || 0) * 100).toFixed(0)}%</span>
             </div>
           </div>
-          <div class="text-xs mono text-slate-300 shrink-0">${w.execution_speed} · ${w.cost_profile}</div>
+          <div class="text-xs mono text-slate-300 shrink-0">${escapeHtml(w.execution_speed)} · ${escapeHtml(w.cost_profile)}</div>
         </div>
       `).join('');
     }
@@ -1273,11 +1330,11 @@
       const html = events.map(e => `
         <div class="py-3 first:pt-0 last:pb-0 text-xs space-y-1">
           <div class="flex items-center justify-between mono text-[11px]">
-            <span class="text-indigo-400 font-semibold">${e.type}</span>
-            <span class="text-slate-500">${e.tool || 'runtime'}</span>
+            <span class="text-indigo-400 font-semibold">${escapeHtml(e.type)}</span>
+            <span class="text-slate-500">${escapeHtml(e.tool || 'runtime')}</span>
           </div>
-          <div class="text-slate-200">${e.message}</div>
-          ${e.command ? `<div class="mono text-[11px] text-slate-400 truncate">$ ${e.command}</div>` : ''}
+          <div class="text-slate-200">${escapeHtml(e.message)}</div>
+          ${e.command ? `<div class="mono text-[11px] text-slate-400 truncate">$ ${escapeHtml(e.command)}</div>` : ''}
         </div>
       `).join('');
 
@@ -1298,6 +1355,37 @@
         loadEvents()
       ]);
     }
+
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+      if (!target) return;
+      const action = target.getAttribute('data-action');
+      if (action === 'approve-hitl') {
+        approveHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
+      } else if (action === 'reject-hitl') {
+        rejectHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
+      } else if (action === 'complete-task') {
+        completeTask(target.getAttribute('data-task-id') || '');
+      } else if (action === 'archive-task') {
+        archiveTask(target.getAttribute('data-task-id') || '');
+      } else if (action === 'select-htn-node') {
+        selectHTNNode(target.getAttribute('data-node-id') || '');
+      } else if (action === 'modify-node-field') {
+        const input = target.parentElement ? target.parentElement.querySelector('input[type="text"]') : null;
+        modifyNodeField(
+          target.getAttribute('data-plan-id') || '',
+          target.getAttribute('data-node-id') || '',
+          target.getAttribute('data-field') || '',
+          input ? input.value : '',
+        );
+      } else if (action === 'quick-slash') {
+        sendQuickSlash(target.getAttribute('data-cmd') || '');
+      } else if (action === 'open-htn-plan') {
+        selectedPlanId = target.getAttribute('data-plan-id') || '';
+        switchView('htn');
+        loadHTNPlans();
+      }
+    });
 
     refreshAll();
   </script>

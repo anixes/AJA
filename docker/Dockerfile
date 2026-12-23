@@ -54,7 +54,7 @@ COPY --from=builder /build/dist /app/dist
 RUN set -ex && \
     WHEEL=$(ls /app/dist/aja-*.whl | grep -v aja_native | head -1) && \
     test -n "${WHEEL}" && \
-    pip install --no-cache-dir --find-links /app/dist "${WHEEL}[all]"
+    pip install --no-cache-dir --find-links /app/dist "${WHEEL}[vps,copilot]"
 
 ENV AJA_DATA_DIR=/data/aja
 RUN mkdir -p /data/aja && chown aja:aja /data/aja

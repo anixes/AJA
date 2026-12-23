@@ -18,11 +18,13 @@ services:
     env_file: .env
     environment:
       AJA_DATA_DIR: /data/aja
+      AJA_CONFIG_PATH: /app/aja.json
+      FASTEMBED_CACHE_PATH: /data/aja/models/fastembed_cache
       PYTHONUNBUFFERED: "1"
     volumes:
       - aja-data:/data/aja
-      # Project config (workers registry, swarm settings) — optional, read-only:
-      - ../aja.json:/app/aja.json:ro
+      # Minimal Node-free VPS config (switch to ../aja.json if Node/MCP tools are added):
+      - ./aja.vps.json:/app/aja.json:ro
     # Telegram/Discord adapters poll outbound; NO inbound ports published.
     healthcheck:
       test: ["CMD", "aja", "healthcheck", "--quick"]
@@ -38,7 +40,7 @@ services:
     user: "1000:1000" # NOTE: named volume is chown'd to this UID on first use;
                       # if bind-mounting instead, run: sudo chown -R 1000:1000 <host-dir>
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=128m,mode=1777
     logging:
       driver: json-file
       options:
@@ -59,7 +61,7 @@ services:
   #     AJA_WORKER_MODEL: http://host.docker.internal:8080/v1
   #   volumes:
   #     - aja-worker-data:/data/aja
-  #   command: ["aja", "worker", "--pickup"]
+  #   command: ["python", "-m", "aja.runtime.autonomous_loop"]
 
 volumes:
   aja-data:

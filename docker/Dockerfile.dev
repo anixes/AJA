@@ -19,15 +19,15 @@ RUN pip install --no-cache-dir maturin pytest anyio psutil
 
 WORKDIR /workspace
 
-# Add bootstrap script
-RUN cat > /workspace/bootstrap.sh << 'EOF'
+# Add bootstrap script outside /workspace so volume mounts do not shadow it
+RUN cat > /usr/local/bin/aja-bootstrap.sh << 'EOF'
 #!/usr/bin/env bash
 set -e
 echo "=== AJA Dev Bootstrap ==="
-pip install -e ".[all]"
+pip install ./packages/aja-copilot -e ".[all]"
 echo "=== Bootstrap complete. Run: aja doctor ==="
 EOF
-RUN chmod +x /workspace/bootstrap.sh
+RUN chmod +x /usr/local/bin/aja-bootstrap.sh
 
 # Codebase is volume-mounted at /workspace for local dev.
 CMD ["sleep", "infinity"]

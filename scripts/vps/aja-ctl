@@ -69,7 +69,8 @@ case "$CMD" in
         cd "$INSTALL_DIR"
         sudo -u "$AJA_USER" git fetch origin
         sudo -u "$AJA_USER" git pull || true
-        sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[all]"
+        AJA_HOME="$(getent passwd "$AJA_USER" | cut -d: -f6 || echo "$INSTALL_DIR")"
+        sudo -u "$AJA_USER" env PATH="${AJA_HOME}/.cargo/bin:${INSTALL_DIR}/.cargo/bin:$PATH" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[all]"
         echo -e "${BLUE}Restarting service...${NC}"
         sudo systemctl restart "$SERVICE_NAME"
         echo -e "${GREEN}AJA updated and restarted successfully.${NC}"

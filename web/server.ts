@@ -1,6 +1,6 @@
 import cors from 'cors';
 import dotenv from 'dotenv';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import http from 'http';
 import path from 'path';
 import { Readable } from 'stream';
@@ -15,6 +15,13 @@ const __dirname = path.dirname(__filename);
 const BRIDGE_URL = (process.env.AJA_BRIDGE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 const BRIDGE_WS_URL = BRIDGE_URL.replace(/^http/i, 'ws');
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
+const ALLOWED_ORIGINS = new Set(
+  (process.env.AJA_ALLOWED_ORIGINS || `http://127.0.0.1:${PORT},http://localhost:${PORT}`)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -27,12 +34,23 @@ const HOP_BY_HOP_HEADERS = new Set([
   'upgrade',
   'host',
   'content-length',
+  'content-encoding',
 ]);
 
 const app = express();
 const server = http.createServer(app);
 
-app.use(cors());
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || ALLOWED_ORIGINS.has(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
+  }),
+);
 app.use(express.raw({ type: '*/*', limit: '25mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -46,13 +64,33 @@ app.use(async (req: Request, res: Response) => {
   }
 
   const hasBody = !['GET', 'HEAD'].includes(req.method.toUpperCase()) && Buffer.isBuffer(req.body) && req.body.length > 0;
+  const controller = new AbortController();
+  let upstreamStream: Readable | null = null;
+  const abortUpstream = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+      if (upstreamStream && !upstreamStream.destroyed) {
+        upstreamStream.destroy();
+      }
+    }
+  };
+  res.on('close', abortUpstream);
 
   try {
     const upstream = await fetch(targetUrl, {
       method: req.method,
       headers,
       body: hasBody ? new Uint8Array(req.body) : undefined,
+      signal: controller.signal,
     });
+
+    if (controller.signal.aborted || res.writableEnded) {
+      res.off('close', abortUpstream);
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return;
+    }
 
     res.status(upstream.status);
     upstream.headers.forEach((value, key) => {
@@ -62,11 +100,30 @@ app.use(async (req: Request, res: Response) => {
     });
 
     if (upstream.body) {
-      Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream).pipe(res);
+      const stream = Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream);
+      upstreamStream = stream;
+      stream.on('error', () => {
+        res.off('close', abortUpstream);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      });
+      stream.on('end', () => {
+        res.off('close', abortUpstream);
+      });
+      stream.pipe(res);
     } else {
+      res.off('close', abortUpstream);
       res.end();
     }
   } catch (err) {
+    res.off('close', abortUpstream);
+    if (controller.signal.aborted || res.headersSent || res.writableEnded) {
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return;
+    }
     const detail = err instanceof Error ? err.message : String(err);
     res.status(502).json({
       error: 'AJA Python bridge unavailable',
@@ -76,10 +133,23 @@ app.use(async (req: Request, res: Response) => {
   }
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({
+  server,
+  verifyClient: ({ origin }) => !origin || ALLOWED_ORIGINS.has(origin),
+});
 wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
   const targetWsUrl = `${BRIDGE_WS_URL}${req.url || '/'}`;
-  const upstreamWs = new WebSocket(targetWsUrl);
+  const wsHeaders: Record<string, string> = {};
+  for (const h of ['authorization', 'cookie']) {
+    const val = req.headers[h];
+    if (val !== undefined) {
+      wsHeaders[h] = Array.isArray(val) ? val.join(', ') : val;
+    }
+  }
+  const upstreamWs = new WebSocket(
+    targetWsUrl,
+    Object.keys(wsHeaders).length > 0 ? { headers: wsHeaders } : undefined,
+  );
   const pendingMessages: Array<{ data: WebSocket.RawData; isBinary: boolean }> = [];
 
   upstreamWs.on('open', () => {
@@ -117,6 +187,6 @@ wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
   upstreamWs.on('error', closeBoth);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`AJA Web Proxy listening on http://0.0.0.0:${PORT} -> ${BRIDGE_URL}`);
+server.listen(PORT, HOST, () => {
+  console.log(`AJA Web Proxy listening on http://${HOST}:${PORT} -> ${BRIDGE_URL}`);
 });

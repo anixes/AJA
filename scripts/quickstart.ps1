@@ -92,9 +92,9 @@ if ($ReuseVenv) {
     }
 }
 if (-not $SkipInstall) {
-    Write-Step "Installing AJA (editable, telegram extras) -- this can take a few minutes..."
+    Write-Step "Installing AJA (editable) -- this can take a few minutes..."
     & $VenvPython -m pip install --upgrade pip | Out-Null
-    & $VenvPython -m pip install -e ".[telegram]"
+    & $VenvPython -m pip install -e .
     if ($LASTEXITCODE -ne 0) { Die "pip install failed. Check output above." }
     Write-Ok "AJA installed"
 }
@@ -124,7 +124,7 @@ TELEGRAM_BOT_TOKEN=
 
 # REQUIRED - your numeric Telegram user id(s) from @userinfobot.
 # Fail-safe: without an allowlist, every remote user is DENIED.
-TELEGRAM_ALLOWED_USER_IDS=
+TELEGRAM_ALLOWED_USER_ID=
 
 # OPTIONAL - GitHub Copilot token as LLM provider (gh CLI token works).
 # COPILOT_GITHUB_TOKEN=
@@ -153,7 +153,7 @@ $PromptCreds = $true
 if (-not $CreateEnv) {
     $lines = Get-Content $EnvFile
     $hasToken = @($lines | Where-Object { $_ -match '^TELEGRAM_BOT_TOKEN=.+' }).Count -gt 0
-    $hasIds   = @($lines | Where-Object { $_ -match '^TELEGRAM_ALLOWED_USER_IDS=.+' }).Count -gt 0
+    $hasIds   = @($lines | Where-Object { $_ -match '^TELEGRAM_ALLOWED_USER_ID=.+' }).Count -gt 0
     if ($hasToken -and $hasIds) {
         $PromptCreds = $false
         Write-Ok "Telegram credentials already configured in .env"
@@ -177,14 +177,14 @@ if ($PromptCreds) {
     $userIds = ''
     while ([string]::IsNullOrWhiteSpace($userIds)) {
         Write-Host "    Get YOUR numeric user id by messaging @userinfobot on Telegram."
-        $userIds = Read-Host "[?] Paste TELEGRAM_ALLOWED_USER_IDS (comma-separated ids)"
+        $userIds = Read-Host "[?] Paste TELEGRAM_ALLOWED_USER_ID (comma-separated ids)"
         if ([string]::IsNullOrWhiteSpace($userIds)) {
             Write-Warn "At least one id is REQUIRED -- the gateway denies everyone otherwise."
         }
     }
-    $content = @(Get-Content $EnvFile | Where-Object { $_ -notmatch '^(TELEGRAM_BOT_TOKEN|TELEGRAM_ALLOWED_USER_IDS)=' })
+    $content = @(Get-Content $EnvFile | Where-Object { $_ -notmatch '^(TELEGRAM_BOT_TOKEN|TELEGRAM_ALLOWED_USER_ID)=' })
     $content += "TELEGRAM_BOT_TOKEN=$botToken"
-    $content += "TELEGRAM_ALLOWED_USER_IDS=$userIds"
+    $content += "TELEGRAM_ALLOWED_USER_ID=$userIds"
     Set-Content -Path $EnvFile -Value $content -Encoding ASCII
     Write-Ok "Credentials written to .env"
 }

@@ -81,9 +81,9 @@ if [ "$SKIP_VENV" = "1" ]; then
   esac
 fi
 if [ "${SKIP_INSTALL:-0}" != "1" ]; then
-  step "Installing AJA (editable, telegram extras) — this can take a few minutes..."
+  step "Installing AJA (editable) — this can take a few minutes..."
   pip install --upgrade pip >/dev/null
-  pip install -e ".[telegram]"
+  pip install -e .
   ok "AJA installed"
 fi
 
@@ -115,7 +115,7 @@ TELEGRAM_BOT_TOKEN=
 
 # REQUIRED — your numeric Telegram user id(s) from @userinfobot.
 # Fail-safe: without an allowlist, every remote user is DENIED.
-TELEGRAM_ALLOWED_USER_IDS=
+TELEGRAM_ALLOWED_USER_ID=
 
 # OPTIONAL — GitHub Copilot token as LLM provider (gh CLI token works).
 # COPILOT_GITHUB_TOKEN=
@@ -142,7 +142,7 @@ fi
 PROMPT_CREDS=1
 if [ "$CREATE_ENV" = "0" ]; then
   CURRENT_TOKEN="$(grep -E '^TELEGRAM_BOT_TOKEN=.+' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
-  CURRENT_IDS="$(grep -E '^TELEGRAM_ALLOWED_USER_IDS=.+' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
+  CURRENT_IDS="$(grep -E '^TELEGRAM_ALLOWED_USER_ID=.+' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
   if [ -n "$CURRENT_TOKEN" ] && [ -n "$CURRENT_IDS" ]; then
     PROMPT_CREDS=0
     ok "Telegram credentials already configured in .env"
@@ -166,7 +166,7 @@ if [ "$PROMPT_CREDS" = "1" ]; then
   USER_IDS=""
   while [ -z "$USER_IDS" ]; do
     echo "    Get YOUR numeric user id by messaging @userinfobot on Telegram."
-    read -r -p "[?] Paste TELEGRAM_ALLOWED_USER_IDS (comma-separated ids): " USER_IDS
+    read -r -p "[?] Paste TELEGRAM_ALLOWED_USER_ID (comma-separated ids): " USER_IDS
     [ -z "$USER_IDS" ] && warn "At least one id is REQUIRED — the gateway denies everyone otherwise."
   done
   if grep -q '^TELEGRAM_BOT_TOKEN=' "$ENV_FILE"; then
@@ -174,10 +174,10 @@ if [ "$PROMPT_CREDS" = "1" ]; then
   else
     echo "TELEGRAM_BOT_TOKEN=$BOT_TOKEN" >> "$ENV_FILE"
   fi
-  if grep -q '^TELEGRAM_ALLOWED_USER_IDS=' "$ENV_FILE"; then
-    sed -i.bak "s|^TELEGRAM_ALLOWED_USER_IDS=.*|TELEGRAM_ALLOWED_USER_IDS=$USER_IDS|" "$ENV_FILE"
+  if grep -q '^TELEGRAM_ALLOWED_USER_ID=' "$ENV_FILE"; then
+    sed -i.bak "s|^TELEGRAM_ALLOWED_USER_ID=.*|TELEGRAM_ALLOWED_USER_ID=$USER_IDS|" "$ENV_FILE"
   else
-    echo "TELEGRAM_ALLOWED_USER_IDS=$USER_IDS" >> "$ENV_FILE"
+    echo "TELEGRAM_ALLOWED_USER_ID=$USER_IDS" >> "$ENV_FILE"
   fi
   rm -f "$ENV_FILE.bak"
   ok "Credentials written to .env"

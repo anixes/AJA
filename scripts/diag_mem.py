@@ -3,7 +3,7 @@ import sys
 import psutil
 import lancedb
 import pyarrow as pa
-import aja_native
+from aja import aja_native
 
 def diag():
     print(f"Python: {sys.version}")
@@ -29,14 +29,17 @@ def diag():
     
     # Check aja_native
     print(f"\n--- aja_native ---")
-    print(f"Version: {aja_native.version()}")
+    print(f"Exports: {[n for n in dir(aja_native) if not n.startswith('_')]}")
     print(f"File: {aja_native.__file__}")
     
     # Check LanceDB
     print(f"\n--- LanceDB ---")
     try:
-        db = lancedb.connect("./.aja/memory.lancedb")
-        print(f"Connected to LanceDB. Tables: {db.table_names()}")
+        from aja.config import DATA_DIR
+        from aja.memory.manager import list_tables_defensive
+
+        db = lancedb.connect(str(DATA_DIR / "lancedb"))
+        print(f"Connected to LanceDB. Tables: {list_tables_defensive(db)}")
     except Exception as e:
         print(f"LanceDB Error: {e}")
 

@@ -40,7 +40,7 @@ git clone <your-fork-url> aja && cd aja
 
 # Configure secrets
 cp docker/.env.vps.example docker/.env
-$EDITOR docker/.env   # fill TELEGRAM_BOT_TOKEN + ALLOWED_USER_IDS etc.
+$EDITOR docker/.env   # fill TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USER_ID, AJA_ACTIVE_MODEL, provider keys/TOS
 # Generate baton secret:
 python3 -c "import secrets; print(secrets.token_hex(32))"
 
@@ -52,7 +52,13 @@ Verify:
 
 ```bash
 docker logs -f aja            # expect startup checks → adapters connected
+docker compose -f docker/docker-compose.vps.yml exec aja aja healthcheck --quick
 ```
+
+> **Note:** `docker/.env.vps.example` defaults to `AJA_ACTIVE_MODEL=copilot:gpt-4o` with
+> `AJA_COPILOT_TOS_ACKNOWLEDGED=1` (mounted alongside the Node-free `docker/aja.vps.json`).
+> If you switch providers (e.g. `google:gemini-2.5-flash` or `openai:gpt-4o`), update
+> `AJA_ACTIVE_MODEL` and provide the corresponding API key in `docker/.env`.
 
 Then send `/status` to your bot from an allowed Telegram account.
 
@@ -64,11 +70,13 @@ From Telegram:
 find the current stable Python version and cite the source
 ```
 
-Enable the morning briefing (host shell):
+Enable and inspect the daily briefing (host shell):
 
 ```bash
 docker compose -f docker/docker-compose.vps.yml exec aja \
   aja briefing enable --at "0 7 * * *"
+docker compose -f docker/docker-compose.vps.yml exec aja \
+  aja briefing status
 ```
 
 ## 5. Updates
@@ -105,10 +113,15 @@ Restore: stop, wipe mountpoint, extract tar as root, start.
 
 ## 7. Troubleshooting
 
+* **Healthcheck / startup diagnostics** — run a quick probe inside the container:
+  ```bash
+  docker compose -f docker/docker-compose.vps.yml exec aja aja healthcheck --quick
+  docker compose -f docker/docker-compose.vps.yml exec aja aja doctor
+  ```
 * **Stale worker heartbeat** — a home GPU worker went offline mid-mission.
   Check it locally (`aja doctor`); missions resume from journal replay when the
   heartbeat refreshes or you clear the stale row.
-* **Telegram denies messages** — remote user not in `TELEGRAM_ALLOWED_USER_IDS`.
+* **Telegram denies messages** — remote user not in `TELEGRAM_ALLOWED_USER_ID`.
   This is fail-safe by design: token without allowlist ⇒ deny everyone. Add your
   numeric id (from @userinfobot), then `docker compose ... restart`.
 * **OOM during build** — small hosts die in the Rust stage. Ensure the 4 GB

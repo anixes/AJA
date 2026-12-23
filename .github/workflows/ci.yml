@@ -81,7 +81,7 @@ jobs:
         run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai aiohttp platformdirs ruff
 
       - name: Ruff critical lint gate
-        run: ruff check --select F821,F823,F402,F404,F631,F632,F633,B023,F841,F811,B904,B905,SIM115,SIM114,B007,E713,SIM110,SIM116,SIM118 libs/aja-core packages/aja-copilot/src
+        run: ruff check --select F,B,C4,E7,SIM --ignore F401,B008,SIM108 libs/aja-core packages/aja-copilot/src
 
       - name: Run intent routing regression
         env:

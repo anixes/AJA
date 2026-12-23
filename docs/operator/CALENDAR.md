@@ -34,14 +34,13 @@ set GOOGLE_CALENDAR_CLIENT_SECRET=GOCSPX-...
 
 ## 3. Connect
 
-```bash
-aja calendar connect
-```
+> **Note:** The `aja calendar` CLI subcommand is not yet registered in `aja.cli.registry`.
+> Use the OAuth helpers in `aja.calendar.auth` directly (e.g., `connect_calendar()` /
+> `disconnect_calendar()`) until the CLI command wrapper is added.
 
-A browser window opens for consent; after approval the refresh token is
-stored automatically. Verify with `aja calendar status` (reports connected /
-not connected). To revoke, run `aja calendar disconnect` and also remove
-AJA under your Google Account **Security > Third-party access**.
+After consent, the refresh token is stored securely (keyring with restricted `.env` fallback).
+To revoke, remove AJA under your Google Account **Security > Third-party access** and clear
+the stored refresh token.
 
 Optional config in `aja.json`:
 

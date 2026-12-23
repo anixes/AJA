@@ -11,11 +11,12 @@ services:
       - ../.env
     environment:
       - AJA_DATA_DIR=/data/aja
+      - AJA_CONFIG_PATH=/app/aja.json
       - PYTHONUNBUFFERED=1
     volumes:
       # Persistent LanceDB, event store, and baton data
       - aja-prod-data:/data/aja
-      # Mount project configuration
+      # Mount project configuration (create ../aja.json or point to ./aja.vps.json)
       - ../aja.json:/app/aja.json:ro
       # (Optional) Mount target project repositories to be managed by AJA
       # - /var/www/my-project:/workspace/my-project

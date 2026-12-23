@@ -86,8 +86,9 @@ jobs:
         shell: bash
         run: |
           WHEEL=$(ls dist/aja-*.whl | grep -v aja_native | head -n 1)
-          pip install "${WHEEL}[all]"
+          pip install ./packages/aja-copilot "${WHEEL}[all]"
           pip install pytest anyio psutil
+          python -c "import shutil, pathlib, aja.aja_native as n; src = pathlib.Path(n.__file__); dst = pathlib.Path('libs/aja-core/aja') / src.name; shutil.copy2(src, dst); print('Synced native ext:', dst)"
 
       - name: Diagnostic Verification (doctor checks)
         run: aja doctor --ci || true

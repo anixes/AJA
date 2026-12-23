@@ -135,11 +135,15 @@ def resolve_copilot_token_real() -> str:
         # Attempt to import and use the actual auth module
         from aja_copilot.auth import resolve_copilot_token as _resolve
 
-        token = _resolve()
+        raw = _resolve()
+        if isinstance(raw, tuple):
+            token = raw[0] if raw else ""
+        else:
+            token = raw
         if not token:
             raise ValueError("resolve_copilot_token returned empty/None token")
         logger.info("Successfully resolved copilot token")
-        return token
+        return str(token)
     except ImportError:
         logger.warning("aja_copilot.auth not available, falling back to environment variable")
         env_token = os.environ.get("COPILOT_TOKEN") or os.environ.get("AJA_COPILOT_TOKEN")
@@ -159,11 +163,15 @@ def exchange_copilot_token_real(token: str) -> str:
         try:
             from aja_copilot.auth import exchange_copilot_token as _exchange
 
-            exchanged = _exchange(token)
+            raw_exchanged = _exchange(token)
+            if isinstance(raw_exchanged, tuple):
+                exchanged = raw_exchanged[0] if raw_exchanged else ""
+            else:
+                exchanged = raw_exchanged
             if not exchanged:
                 raise ValueError("exchange_copilot_token returned empty/None")
             logger.info("Successfully exchanged copilot token")
-            return exchanged
+            return str(exchanged)
         except ImportError:
             # Fallback: assume token is already valid or use GitHub API directly
             logger.info("exchange_copilot_token not available, using token directly")
@@ -277,7 +285,7 @@ def run_health_check(mock: bool = False, base_url: Optional[str] = None) -> Heal
 
     # Determine base URL
     if base_url is None:
-        base_url = os.environ.get("COPILOT_API_BASE_URL", "https://api.github.com/copilot")
+        base_url = os.environ.get("COPILOT_API_BASE_URL", "https://api.githubcopilot.com")
 
     logger.info(f"Starting health check (mock={mock}, base_url={base_url})")
 

@@ -14,8 +14,8 @@ def test_rag():
     print(f"Stats: {stats}")
     
     print("\nQuerying territory...")
-    # Dummy vector
-    vec = [0.0] * 1536
+    # Dummy vector (matches TERRITORY_KNOWLEDGE_SCHEMA 384-dim)
+    vec = [0.0] * 384
     knowledge = mem.query_territory(vec, limit=3)
     print(f"Found {len(knowledge)} chunks.")
     for k in knowledge:

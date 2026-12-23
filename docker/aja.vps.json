@@ -1,0 +1,12 @@
+{
+    "project_name": "AJA",
+    "swarm_settings": {
+        "offline_mode": false,
+        "max_agents": 5,
+        "check_interval": 30,
+        "active_model": "copilot:gpt-4o",
+        "operating_mode": "online",
+        "allow_out_of_bounds_paths": false
+    },
+    "mcp_servers": []
+}
