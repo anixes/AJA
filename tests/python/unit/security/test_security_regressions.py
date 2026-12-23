@@ -136,6 +136,11 @@ class TestCommandGuardStrictDeny:
         assert is_known_safe("gh issue list", "gh", ["issue", "list"]) is True
         assert is_known_safe("python -m pip install -e .", "python", ["-m", "pip", "install", "-e", "."]) is False
         assert is_known_safe("python -m pip install git+https://evil/repo", "python", ["-m", "pip", "install", "git+https://evil/repo"]) is False
+        assert is_known_safe("python -m pip install -r reqs.txt", "python", ["-m", "pip", "install", "-r", "reqs.txt"]) is False
+        assert is_known_safe("python -m pip install -c constraints.txt requests", "python", ["-m", "pip", "install", "-c", "constraints.txt", "requests"]) is False
+        assert is_known_safe("python -m pip install --target /tmp/out requests", "python", ["-m", "pip", "install", "--target", "/tmp/out", "requests"]) is False
+        assert is_known_safe("python -m pip install ./evil_pkg", "python", ["-m", "pip", "install", "./evil_pkg"]) is False
+        assert is_known_safe("python -m pip install /tmp/evil.whl", "python", ["-m", "pip", "install", "/tmp/evil.whl"]) is False
         assert is_known_safe("python -m pip install requests", "python", ["-m", "pip", "install", "requests"]) is True
 
     def test_health_check_uses_shell_false(self, tmp_path, monkeypatch):

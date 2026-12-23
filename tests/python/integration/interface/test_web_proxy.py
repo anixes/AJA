@@ -214,3 +214,83 @@ def test_web_proxy_static_rest_sse_ws_and_502(proxy_env):
                 assert err["error"] == "AJA Python bridge unavailable"
 
     asyncio.run(exercise())
+
+
+def test_web_proxy_ws_pending_queue_overflow_closes():
+    """Verify server.ts closes connecting WebSockets with 1013 (count cap) and 1009 (byte cap)."""
+    node = shutil.which("node")
+    if not node or not TSX_CLI.exists():
+        pytest.skip("Node.js or web/node_modules/tsx is not installed")
+
+    # Blackhole TCP listener accepts connections without replying to WS Upgrade,
+    # keeping proxy's upstreamWs in CONNECTING state deterministically.
+    stall_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    stall_sock.bind(("127.0.0.1", 0))
+    stall_sock.listen(8)
+    stall_port = int(stall_sock.getsockname()[1])
+    stop_event = threading.Event()
+    accepted = []
+
+    def _accept_loop():
+        stall_sock.settimeout(0.2)
+        while not stop_event.is_set():
+            try:
+                conn, _ = stall_sock.accept()
+                accepted.append(conn)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    accept_thread = threading.Thread(target=_accept_loop, daemon=True)
+    accept_thread.start()
+
+    proxy_port = _free_port()
+    env = os.environ.copy()
+    env["PORT"] = str(proxy_port)
+    env["AJA_BRIDGE_URL"] = f"http://127.0.0.1:{stall_port}"
+
+    proc = subprocess.Popen(
+        [node, str(TSX_CLI), "server.ts"],
+        cwd=str(WEB_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_tcp(proxy_port, timeout=15.0)
+
+        async def exercise():
+            proxy_ws = f"ws://127.0.0.1:{proxy_port}/ws/mobile"
+            async with aiohttp.ClientSession() as session:
+                # 1. Message count overflow (> 64 queued messages) -> close 1013
+                async with session.ws_connect(proxy_ws) as ws:
+                    for i in range(65):
+                        await ws.send_str(f"m{i}")
+                    msg = await ws.receive(timeout=5.0)
+                    assert msg.type == aiohttp.WSMsgType.CLOSE
+                    assert msg.data == 1013
+
+                # 2. Byte overflow (> 1 MiB queued payload) -> close 1009
+                async with session.ws_connect(proxy_ws) as ws:
+                    await ws.send_bytes(b"x" * (1024 * 1024 + 1))
+                    msg = await ws.receive(timeout=5.0)
+                    assert msg.type == aiohttp.WSMsgType.CLOSE
+                    assert msg.data == 1009
+
+        asyncio.run(exercise())
+    finally:
+        stop_event.set()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        for conn in accepted:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        stall_sock.close()
+        accept_thread.join(timeout=5)

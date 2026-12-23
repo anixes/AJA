@@ -136,6 +136,9 @@ class TestFetchUrl:
         ):
             web._validate_public_http_url("http://cgnat.example/internal")
 
+        with pytest.raises(RuntimeError, match="SSRF"):
+            web._validate_public_http_url("http://[64:ff9b::127.0.0.1]/internal")
+
     def test_fetch_url_pins_validated_ip_preventing_dns_rebinding(self):
         """Even if DNS changes after validation, fetch_url connects to the validated IP."""
         dns_calls = {"n": 0}

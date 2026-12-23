@@ -247,12 +247,9 @@ class CopilotAdapter(OpenAICompatAdapter):
                         retries=retries,
                     )
                 except Exception as first_exc:
-                    first_status = getattr(first_exc, "status_code", None) or getattr(
-                        getattr(first_exc, "response", None), "status_code", None
-                    )
                     old_key = self.api_key
                     if (
-                        first_status in (401, 403)
+                        _is_auth_error(first_exc)
                         and retries > 1
                         and await self._refresh_auth_locked()
                         and self.api_key != old_key

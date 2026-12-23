@@ -49,15 +49,25 @@ class WindowsPTYTransport(ExecutionTransport):
         # Guards the one-shot transition to "closed" so double-close is safe.
         self._close_lock = threading.Lock()
         self._closed = False
+        # Cached pywinpty read signature: 3.x uses read(blocking), 2.x uses read(length, blocking).
+        self._read_uses_blocking_only: Optional[bool] = None
 
     async def start(self) -> None:
         # pywinpty 3.x: spawn(appname, cmdline=None, cwd=None, env=None) —
-        # env must be a `\0`-separated "name=value" string (or None), NOT a dict.
+        # env must be a sorted, `\0`-separated, `\0\0`-terminated "name=value"
+        # block matching Win32 CreateProcessW (or None), NOT a dict.
         env_arg = None
         if isinstance(self.env, dict) and self.env:
-            env_arg = "\0".join(f"{k}={v}" for k, v in self.env.items())
-        elif isinstance(self.env, str):
-            env_arg = self.env
+            items = [
+                (str(k), str(v))
+                for k, v in self.env.items()
+                if k and "\0" not in str(k) and "\0" not in str(v)
+            ]
+            if items:
+                items.sort(key=lambda kv: kv[0].upper())
+                env_arg = "\0".join(f"{k}={v}" for k, v in items) + "\0\0"
+        elif isinstance(self.env, str) and self.env:
+            env_arg = self.env if self.env.endswith("\0\0") else self.env.rstrip("\0") + "\0\0"
         self.pty.spawn(
             self.cmd,
             cwd=self.cwd,
@@ -126,9 +136,20 @@ class WindowsPTYTransport(ExecutionTransport):
             if self._cancelled or self._closed or not getattr(self, 'pty', None):
                 return None
             try:
-                return self.pty.read(4096, False)
-            except Exception:
+                if self._read_uses_blocking_only is False:
+                    return self.pty.read(4096, False)
+                try:
+                    data = self.pty.read(False)
+                    self._read_uses_blocking_only = True
+                    return data
+                except TypeError:
+                    # pywinpty 2.x expects read(length, blocking)
+                    data = self.pty.read(4096, False)
+                    self._read_uses_blocking_only = False
+                    return data
+            except Exception as exc:
                 # Best effort: PTY handle closed or I/O error during teardown
+                logger.debug("ConPTY read failed: %s", exc)
                 return None
 
     async def _poll_loop(self) -> None:
@@ -158,7 +179,7 @@ class WindowsPTYTransport(ExecutionTransport):
     def _cleanup_native(self) -> None:
         """Force-close the native ConPTY handle BEFORE touching the read loop.
 
-        A reader thread parked inside the blocking ``pty.read(4096, True)``
+        A reader thread parked inside a blocking ``pty.read(...)``
         call cannot be interrupted by task cancellation; only closing the
         underlying ConPTY handle makes that native read error out promptly.
         Cancelling tasks first (the old ordering) therefore left readers

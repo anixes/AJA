@@ -498,3 +498,87 @@ async def test_tg_poller_retries_failed_event_without_skipping_watermark(monkeyp
     assert adapter.telemetry_queue.put_calls >= 3
     # Watermark must never have skipped past evt-fail-1 before retry succeeded
     assert not any("00:00:20" in expr for expr in where_exprs)
+
+
+@pytest.mark.anyio
+async def test_tg_poller_fetches_newest_tail_past_500_rows(monkeypatch):
+    """Tables with >500 rows must use count_rows()+offset() to read the newest tail."""
+    from aja.gateway.tg_client import TelegramAdapter as adapter_class
+
+    all_rows = [
+        {
+            "event_id": f"evt-{i}",
+            "kind": "AGENT_LOOP_TICK",
+            "status": "SUCCESS",
+            "message": f"msg-{i}",
+            "timestamp": f"2026-01-01T{i // 3600:02d}:{(i % 3600) // 60:02d}:{i % 60:02d}Z",
+        }
+        for i in range(600)
+    ]
+    new_row = {
+        "event_id": "evt-new-offset",
+        "kind": "AGENT_LOOP_TICK",
+        "status": "SUCCESS",
+        "message": "newest with offset",
+        # 2026-01-01T06:00:00+05:30 == 00:30:00Z (strictly newer than evt-599 at 00:09:59Z)
+        "timestamp": "2026-01-01T06:00:00+05:30",
+    }
+
+    offsets = []
+
+    class _TailQuery:
+        def __init__(self, data):
+            self._data = data
+            self._start = 0
+            self._limit = None
+
+        def offset(self, n):
+            offsets.append(n)
+            self._start = n
+            return self
+
+        def limit(self, n):
+            self._limit = n
+            return self
+
+        def to_list(self):
+            sliced = self._data[self._start:]
+            return sliced[: self._limit] if self._limit is not None else sliced
+
+    class _TailTable:
+        def __init__(self):
+            self.rows = list(all_rows)
+            self.calls = 0
+
+        def count_rows(self):
+            return len(self.rows)
+
+        def search(self):
+            self.calls += 1
+            if self.calls == 2 and new_row not in self.rows:
+                self.rows.append(new_row)
+            return _TailQuery(self.rows)
+
+    import aja.memory.secretary as secretary
+
+    table = _TailTable()
+    monkeypatch.setattr(
+        secretary,
+        "get_aja_memory",
+        lambda: SimpleNamespace(db=SimpleNamespace(open_table=lambda _n: table)),
+    )
+
+    adapter = adapter_class({"token": "test-token"})
+    adapter.is_running = True
+    adapter.telemetry_queue = asyncio.Queue()
+
+    task = asyncio.create_task(adapter._poll_lancedb_events())
+    try:
+        ev = await asyncio.wait_for(adapter.telemetry_queue.get(), timeout=5.0)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert ev["event_id"] == "evt-new-offset"
+    assert offsets and offsets[0] == 100

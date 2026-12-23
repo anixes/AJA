@@ -825,20 +825,36 @@ class TelegramAdapter(BasePlatformAdapter):
             memory = get_aja_memory()
             table = memory.db.open_table("aja_runtime_events")
             fetch_cap = max(limit, 500) if limit else 500
-            if since_ts:
-                esc = since_ts.replace("'", "''")
+            rows = None
+            # Prefer count_rows() + offset() tail fetch so we always read the
+            # newest rows (LanceDB search().limit() without offset reads the
+            # oldest rows from the head of the table) and compare UTC timestamps
+            # in Python instead of lexicographical SQL strings.
+            if callable(getattr(table, "count_rows", None)):
                 try:
-                    rows = table.search().where(f"timestamp >= '{esc}'").limit(fetch_cap).to_list()
+                    total = int(table.count_rows())
+                    start = max(0, total - fetch_cap)
+                    query = table.search()
+                    if start > 0 and callable(getattr(query, "offset", None)):
+                        query = query.offset(start)
+                    rows = query.limit(fetch_cap).to_list()
                 except Exception:
+                    rows = None
+            if rows is None:
+                if since_ts:
+                    esc = since_ts.replace("'", "''")
+                    try:
+                        rows = table.search().where(f"timestamp >= '{esc}'").limit(fetch_cap).to_list()
+                    except Exception:
+                        try:
+                            rows = table.search().limit(fetch_cap).to_list()
+                        except Exception:
+                            rows = table.to_arrow().to_pylist()
+                else:
                     try:
                         rows = table.search().limit(fetch_cap).to_list()
                     except Exception:
                         rows = table.to_arrow().to_pylist()
-            else:
-                try:
-                    rows = table.search().limit(fetch_cap).to_list()
-                except Exception:
-                    rows = table.to_arrow().to_pylist()
             rows.sort(key=lambda r: _ts_sort_key(r.get("timestamp")))
             return rows[-limit:] if limit else rows
 

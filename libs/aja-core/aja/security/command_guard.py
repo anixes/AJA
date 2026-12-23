@@ -201,15 +201,23 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
                 a in {
                     "-e", "--editable", "--index-url", "-i",
                     "--extra-index-url", "--find-links", "-f", "--trusted-host",
+                    "-r", "--requirement", "-c", "--constraint",
+                    "-t", "--target", "--prefix", "--no-index",
+                    "-C", "--config-settings",
                 }
                 or a.startswith((
                     "--index-url=", "--extra-index-url=", "--find-links=",
                     "--trusted-host=", "-e=", "--editable=",
+                    "--requirement=", "-r=", "--constraint=", "-c=",
+                    "--target=", "-t=", "--prefix=", "--config-settings=", "-C=",
                 ))
                 for a in args[3:]
             )
             and not any(
-                "://" in a or a.startswith(("git+", "file:"))
+                "://" in a
+                or a.startswith(("git+", "hg+", "svn+", "bzr+", "file:", "/", "\\", "~", "."))
+                or bool(re.match(r"^[a-zA-Z]:", a))
+                or ".." in re.split(r"[/\\]+", a)
                 for a in args[3:]
             )
         )

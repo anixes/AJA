@@ -215,6 +215,7 @@ def _validate_public_http_url(url: str) -> List[str]:
 
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     cgnat_network = ipaddress.ip_network("100.64.0.0/10")
+    nat64_network = ipaddress.ip_network("64:ff9b::/96")
 
     def _check_ip(ip_str: str) -> str:
         addr = ipaddress.ip_address(ip_str)
@@ -228,6 +229,7 @@ def _validate_public_http_url(url: str) -> List[str]:
             or addr.is_reserved
             or addr.is_unspecified
             or addr in cgnat_network
+            or addr in nat64_network
         ):
             raise RuntimeError(
                 f"Blocked non-public destination IP '{addr}' for host '{host}' (SSRF protection)."

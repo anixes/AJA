@@ -113,6 +113,60 @@ def test_pty_execution_cross_platform():
     asyncio.run(scenario())
 
 
+def test_windows_pty_transport_pywinpty3_api_compat(monkeypatch):
+    """Ensure WindowsPTYTransport passes a sorted, \\0\\0-terminated env block and calls read(False)."""
+    from aja.runtime.execution import pty_windows
+
+    captured = {}
+
+    class _FakePTY3:
+        def __init__(self, cols, rows):
+            self.pid = 12345
+            self._reads = 0
+
+        def spawn(self, cmd, cwd=None, env=None):
+            captured["cmd"] = cmd
+            captured["cwd"] = cwd
+            captured["env"] = env
+            return True
+
+        def read(self, blocking=False):
+            # Matches pywinpty 3.x: accepts 0 or 1 positional arg only.
+            captured["read_blocking"] = blocking
+            self._reads += 1
+            return "pty_v3_ok\r\n" if self._reads == 1 else ""
+
+        def isalive(self):
+            return False
+
+        def get_exitstatus(self):
+            return 0
+
+        def cancel_io(self):
+            captured["cancelled"] = True
+
+    class _FakeWinPtyModule:
+        PTY = _FakePTY3
+
+    monkeypatch.setattr(pty_windows, "pywinpty", _FakeWinPtyModule)
+
+    async def scenario():
+        t = pty_windows.WindowsPTYTransport(
+            command="echo hi",
+            cwd=os.getcwd(),
+            env={"Z_VAR": "last", "a_var": "first", "BAD\0KEY": "skip"},
+        )
+        await t.start()
+        code = await t.wait()
+        out = await t.stdout.read()
+        assert code == 0
+        assert b"pty_v3_ok" in out
+        assert captured["read_blocking"] is False
+        assert captured["env"] == "a_var=first\0Z_VAR=last\0\0"
+
+    asyncio.run(scenario())
+
+
 # Serialize process-spawning/PTY tests onto one xdist worker: concurrent ConPTY
 # handle pools exhaust on Windows and wedge workers (thread-method timeouts
 # cannot abort them). All heavy subprocess tests share the 'process_heavy' group.
