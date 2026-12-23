@@ -60,8 +60,7 @@ async def send_telegram_message(
 
     formatted_text = text
     if parse_mode == "MarkdownV2":
-        if "\\" not in text or not any(c in text for c in "_*[]()"):
-            formatted_text = _escape_mdv2(text)
+        formatted_text = _escape_mdv2(text)
 
     def _send():
         url = f"https://api.telegram.org/bot{token}/sendMessage"

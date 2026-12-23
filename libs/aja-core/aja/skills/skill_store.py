@@ -146,6 +146,10 @@ class SkillStore:
         table.add(skill_row)
         return sk_id
 
+    @staticmethod
+    def _sql_escape(value: str) -> str:
+        return str(value).replace("'", "''")
+
     def update_skill(self, skill_id: str, updates: Dict[str, Any]):
         table = self.db.open_table("aja_skills")
         # Prepare updates for the database schema
@@ -158,11 +162,11 @@ class SkillStore:
             )
 
         db_updates["updated_at"] = utc_now()
-        table.update(where=f"skill_id = '{skill_id}'", values=db_updates)
+        table.update(where=f"skill_id = '{self._sql_escape(skill_id)}'", values=db_updates)
 
     def delete_skill(self, skill_id: str):
         table = self.db.open_table("aja_skills")
-        table.delete(f"skill_id = '{skill_id}'")
+        table.delete(f"skill_id = '{self._sql_escape(skill_id)}'")
 
     def search_skills(self, query_text: str, limit: int = 10) -> List[Dict[str, Any]]:
         """Semantic search for skills using LanceDB vector indexing.
@@ -180,7 +184,7 @@ class SkillStore:
 
     def get_skill(self, skill_id: str) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("aja_skills")
-        results = table.search().where(f"skill_id = '{skill_id}'").limit(1).to_list()
+        results = table.search().where(f"skill_id = '{self._sql_escape(skill_id)}'").limit(1).to_list()
         return results[0] if results else None
 
     def list_skills(self, limit: int = 50) -> List[Dict[str, Any]]:

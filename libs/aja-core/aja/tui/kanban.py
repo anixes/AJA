@@ -100,9 +100,11 @@ class KanbanBoard:
                     bg = "on #1c2128" if is_card_selected else ""
                     sel_indicator = "▶ " if is_card_selected else "  "
 
+                    from rich.markup import escape as _markup_escape
+
                     card_text = (
-                        f"{sel_indicator}[bold white]{task['objective']}[/]\n"
-                        f"   [dim]ID: {task['task_id']}[/dim]"
+                        f"{sel_indicator}[bold white]{_markup_escape(str(task['objective']))}[/]\n"
+                        f"   [dim]ID: {_markup_escape(str(task['task_id']))}[/dim]"
                     )
                     card_renderables.append(
                         Panel(
@@ -153,9 +155,11 @@ class KanbanBoard:
         main_table.add_column()
         main_table.add_row(grid)
         if self.modal_message:
+            from rich.markup import escape as _markup_escape
+
             main_table.add_row(
                 Panel(
-                    f"[bold yellow]{self.modal_message}[/bold yellow]",
+                    f"[bold yellow]{_markup_escape(str(self.modal_message))}[/bold yellow]",
                     title="Notification",
                     border_style="yellow",
                     box=ROUNDED,

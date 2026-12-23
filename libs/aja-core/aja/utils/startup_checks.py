@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,21 @@ def _parse_provider(model_str: str) -> Optional[str]:
     return model_str.split(":", 1)[0].strip().lower() or None
 
 
+def _config_active_model(config: Any) -> Optional[str]:
+    """Extract swarm_settings.active_model from an injected config (dict or pydantic)."""
+    if config is None:
+        return None
+    if hasattr(config, "swarm_settings"):
+        val = getattr(config.swarm_settings, "active_model", None)
+        if val:
+            return str(val).strip()
+    if isinstance(config, dict):
+        val = (config.get("swarm_settings") or {}).get("active_model")
+        if val:
+            return str(val).strip()
+    return None
+
+
 def _config_models(config: Any) -> Dict[str, Any]:
     """Extract {role: model_str} from an injected config (dict or pydantic)."""
     if config is None:
@@ -76,17 +92,17 @@ def _config_models(config: Any) -> Dict[str, Any]:
 def _resolve_model(role: str, env_name: str, config: Any = None) -> str:
     """
     Resolve the effective model string for a role.
-    Priority: env var -> injected/config swarm_settings.models.<role> ->
-    planner's value (critic only) -> built-in default.
+    Priority: role env var -> critic fallback to AJA_PLANNER_MODEL ->
+    AJA_ACTIVE_MODEL/AJA_MODEL -> config swarm_settings.active_model ->
+    config swarm_settings.models.<role> -> critic fallback to planner -> default.
     Mirrors aja/config.py semantics without importing heavy modules when a
     config object is supplied.
     """
     val = os.getenv(env_name)
     if val:
         return val
-    models = _config_models(config)
-    if models.get(role):
-        return str(models[role])
+    if role == "critic" and os.getenv("AJA_PLANNER_MODEL"):
+        return os.getenv("AJA_PLANNER_MODEL") or ""
     if config is None:
         # Mirror aja/config.py's already-resolved module constants exactly.
         try:
@@ -105,9 +121,17 @@ def _resolve_model(role: str, env_name: str, config: Any = None) -> str:
         except Exception:
             # best-effort: config import failure should never crash bootstrap
             pass
-    if role == "critic":
-        # Critic defaults to the planner model (mirrors aja/config.py:136-141).
-        return os.getenv("AJA_PLANNER_MODEL") or str(models.get("planner") or "")
+    active_env = os.getenv("AJA_ACTIVE_MODEL") or os.getenv("AJA_MODEL")
+    if active_env:
+        return active_env
+    active_cfg = _config_active_model(config)
+    if active_cfg:
+        return active_cfg
+    models = _config_models(config)
+    if models.get(role):
+        return str(models[role])
+    if role == "critic" and models.get("planner"):
+        return str(models["planner"])
     return ""
 
 
@@ -130,10 +154,8 @@ def check_model_api_keys(config: Any = None) -> List[CheckResult]:
         # wants operating_mode="hybrid" instead.
         if provider in ("llama_cpp", "ollama"):
             mode = "online"
-            try:
+            with contextlib.suppress(Exception):
                 mode = getattr(config.swarm_settings, "operating_mode", mode) if config else mode
-            except Exception:
-                pass
             if not config:
                 try:
                     from aja.config import CONFIG as _cfg

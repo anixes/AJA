@@ -10,11 +10,11 @@ async def plan_gate(goal_request: str) -> str:
     """
     from rich.prompt import Prompt
     from aja.interface.modern import console
-    from aja.orchestration.gateway import LLMGateway
+    from aja.llm import get_gateway_for_model
     from aja.config import AJA_PLANNER_MODEL
-    
-    gateway = LLMGateway()
-    model = AJA_PLANNER_MODEL or "google:gemini-2.0-flash"
+
+    target_model = AJA_PLANNER_MODEL or "google:gemini-2.0-flash"
+    gateway, model = get_gateway_for_model(target_model)
     
     # 1. Judgement
     judgement_prompt = f"""You are AJA, an expert AI assistant.
@@ -37,7 +37,11 @@ Respond ONLY with a JSON object: {{"needs_plan": true/false}}
             system="You are a JSON-only evaluation bot."
         )
         
-        resp_text = response if isinstance(response, str) else response.get("content", "")
+        resp_text = (
+            response
+            if isinstance(response, str)
+            else (response.get("content", "") if isinstance(response, dict) else "")
+        )
         start_idx = resp_text.find('{')
         end_idx = resp_text.rfind('}')
         if start_idx != -1 and end_idx != -1:
@@ -72,7 +76,11 @@ Include:
             prompt=[{"role": "user", "content": plan_prompt}],
             system="You are an expert software architect providing concise execution plans."
         )
-        plan = plan_resp if isinstance(plan_resp, str) else plan_resp.get("content", "Error generating plan.")
+        plan = (
+            plan_resp
+            if isinstance(plan_resp, str)
+            else (plan_resp.get("content", "Error generating plan.") if isinstance(plan_resp, dict) else "Error generating plan.")
+        )
     except Exception as e:
         plan = f"Failed to generate plan: {e}"
         

@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +79,11 @@ class LessonLedger:
     """
 
     def __init__(self, storage_path: Optional[Path | str] = None):
+        import threading
+
         self.storage_path = Path(storage_path) if storage_path else None
         self._lessons: Dict[str, Lesson] = {}
+        self._save_lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -98,16 +102,29 @@ class LessonLedger:
             logger.debug("[LessonLedger] Could not load ledger from %s: %s", self.storage_path, e)
 
     def _save(self) -> None:
-        """Persist lessons atomically to disk."""
+        """Persist lessons atomically to disk with unique temp file."""
         if not self.storage_path:
             return
+        import contextlib
+        import tempfile
+
         try:
-            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = self.storage_path.with_suffix(".tmp")
-            data = [lesson.to_dict() for lesson in self._lessons.values()]
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            temp_path.replace(self.storage_path)
+            with self._save_lock:
+                self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+                data = [lesson.to_dict() for lesson in self._lessons.values()]
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=".lessons.", suffix=".tmp", dir=str(self.storage_path.parent)
+                )
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2, ensure_ascii=False)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_name, self.storage_path)
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_name)
+                    raise
         except Exception as e:
             logger.debug("[LessonLedger] Could not save ledger to %s: %s", self.storage_path, e)
 
@@ -205,7 +222,7 @@ class LessonLedger:
 
         # Sort descending by score, then hit_count
         scored.sort(key=lambda x: (x[0], x[1].hit_count), reverse=True)
-        return [l for _, l in scored[:max_results]]
+        return [lesson for _, lesson in scored[:max_results]]
 
     def format_lessons_for_prompt(self, lessons: List[Lesson]) -> str:
         """Format retrieved lessons into a secure, directive Markdown prompt section with injection boundaries."""
@@ -222,11 +239,11 @@ class LessonLedger:
             "### Lessons Learned & Operational Constraints (From Past Runs):",
             "To prevent known failure patterns, you MUST follow these constraints:",
         ]
-        for l in lessons:
+        for lesson in lessons:
             # Sanitize closing tags to prevent delimiter escape
-            rule = l.mitigation_rule.replace("</system_reminder>", "[escaped]")
-            context = l.lesson_learned.replace("</system_reminder>", "[escaped]")
-            tag_str = f"[{', '.join(l.domain_tags)}] " if l.domain_tags else ""
+            rule = lesson.mitigation_rule.replace("</system_reminder>", "[escaped]")
+            context = lesson.lesson_learned.replace("</system_reminder>", "[escaped]")
+            tag_str = f"[{', '.join(lesson.domain_tags)}] " if lesson.domain_tags else ""
             lines.append(f"- **{tag_str}Rule:** {rule} (Context: {context})")
 
         lines.append("</system_reminder>")
@@ -240,10 +257,8 @@ class LessonLedger:
         """Reset the ledger."""
         self._lessons.clear()
         if self.storage_path and self.storage_path.exists():
-            try:
+            with contextlib.suppress(Exception):
                 self.storage_path.unlink()
-            except Exception:
-                pass
 
 
 _GLOBAL_LEDGER: Optional[LessonLedger] = None

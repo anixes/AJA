@@ -6,6 +6,7 @@ import logging
 
 from aja.runtime.lancedb_logger import lancedb_logger
 from aja.runtime.lance_stores import LanceRuntimeStore
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +25,8 @@ async def _stoppable_sleep(seconds: float, stop_event) -> None:
     if stop_event is None:
         await asyncio.sleep(seconds)
         return
-    try:
+    with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
-    except asyncio.TimeoutError:
-        pass
 
 
 async def main_loop(stop_event=None):
@@ -131,10 +130,8 @@ async def main_loop(stop_event=None):
         # exceptions, and natural stop-event exits all reach this block.
         if heartbeat_task is not None:
             heartbeat_task.cancel()
-            try:
+            with contextlib.suppress(BaseException):
                 await asyncio.gather(heartbeat_task, return_exceptions=True)
-            except BaseException:
-                pass
         if intent_engine_started and intent_engine is not None:
             try:
                 intent_engine.stop()

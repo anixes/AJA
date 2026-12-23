@@ -43,7 +43,7 @@ def verify_plan(plan: PlanGraph, state: Optional[Dict[str, Any]] = None) -> Dict
             "missing_preconditions": [],
             "conflicts": [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
         }
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
             f.write(f"PLAN JSON: {plan.to_json()}\n")
             f.write(f"RESULT: REJECTED (DAG Validation Errors: {validation_result.errors})\n")
@@ -83,7 +83,7 @@ Do not output any other text or markdown.
         if raw_text.endswith("```"):
             raw_text = raw_text[:-3]
             
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"RAW: {raw_text}\n")
             
         data = json.loads(raw_text)
@@ -97,17 +97,17 @@ Do not output any other text or markdown.
         if not res["valid"]:
             msg = f"[Verifier] Plan REJECTED. Conflicts: {res['conflicts']}. Missing: {res['missing_preconditions']}"
             print(msg, flush=True)
-            with open(log_path, "a") as f:
+            with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"RESULT: REJECTED\n{msg}\n")
             return res
             
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write("RESULT: VALID\n")
         return res
         
     except Exception as e:
         print(f"[Verifier] LLM Verification failed: {e}", flush=True)
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"ERROR: {e}\n")
         # Fallback to True to avoid infinite loops if the LLM is down, but log it.
         return {
@@ -133,7 +133,7 @@ async def verify_plan_async(plan: PlanGraph, state: Optional[Dict[str, Any]] = N
             "missing_preconditions": [],
             "conflicts": [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
         }
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
             f.write(f"PLAN JSON: {plan.to_json()}\n")
             f.write(f"RESULT: REJECTED (DAG Validation Errors: {validation_result.errors})\n")
@@ -173,7 +173,7 @@ Do not output any other text or markdown.
         if raw_text.endswith("```"):
             raw_text = raw_text[:-3]
 
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"RAW: {raw_text}\n")
 
         data = json.loads(raw_text)
@@ -187,17 +187,17 @@ Do not output any other text or markdown.
         if not res["valid"]:
             msg = f"[Verifier] Plan REJECTED. Conflicts: {res['conflicts']}. Missing: {res['missing_preconditions']}"
             print(msg, flush=True)
-            with open(log_path, "a") as f:
+            with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"RESULT: REJECTED\n{msg}\n")
             return res
 
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write("RESULT: VALID\n")
         return res
 
     except Exception as e:
         print(f"[Verifier] LLM Verification failed: {e}", flush=True)
-        with open(log_path, "a") as f:
+        with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"ERROR: {e}\n")
         # Fallback to True to avoid infinite loops if the LLM is down, but log it.
         return {

@@ -12,6 +12,7 @@ All rows are persisted to task_failures Arrow table.
 Logs: FAILURE_ATTRIBUTED
 """
 
+import contextlib
 import re
 import logging
 import pyarrow as pa
@@ -26,7 +27,7 @@ class _LazyManagerProxy:
 
 
 _manager = _LazyManagerProxy()
-_failure_table_ready = False
+_failure_table_db_key = None
 
 _FAILURE_SCHEMA = pa.schema([
     ("failure_id", pa.string()),
@@ -40,15 +41,17 @@ _FAILURE_SCHEMA = pa.schema([
 
 
 def _ensure_failure_table():
-    global _failure_table_ready
-    if _failure_table_ready:
+    global _failure_table_db_key
+    db = _manager.db
+    db_key = (id(db), str(getattr(db, "uri", "")))
+    if _failure_table_db_key == db_key:
         return
-    existing = _manager.db.list_tables()
+    existing = db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "task_failures" not in existing:
-        _manager.db.create_table("task_failures", schema=_FAILURE_SCHEMA)
-    _failure_table_ready = True
+        db.create_table("task_failures", schema=_FAILURE_SCHEMA)
+    _failure_table_db_key = db_key
 
 # ── Classifiers (pure regex, zero LLM) ──────────────────────────────────────
 _TOOL_P    = re.compile(r"(subprocess|command not found|filenotfound|no such file|importerror|oserror|permissionerror|timeouterror|connectionerror)", re.I)
@@ -59,10 +62,14 @@ _CONTEXT_P  = re.compile(r"(missing.*context|stale.*context|missing parameter|no
 
 def classify_root_cause(error: str, result: str = "") -> str:
     combined = f"{error} {result}"
-    if _CONTEXT_P.search(combined):   return "CONTEXT_ERROR"
-    if _REASONING_P.search(combined): return "REASONING_ERROR"
-    if _DECISION_P.search(combined):  return "DECISION_ERROR"
-    if _TOOL_P.search(combined):      return "TOOL_ERROR"
+    if _CONTEXT_P.search(combined):
+        return "CONTEXT_ERROR"
+    if _REASONING_P.search(combined):
+        return "REASONING_ERROR"
+    if _DECISION_P.search(combined):
+        return "DECISION_ERROR"
+    if _TOOL_P.search(combined):
+        return "TOOL_ERROR"
     return "TOOL_ERROR"
 
 
@@ -88,10 +95,9 @@ def record_failure(task_id, objective: str, error: str, result: str = "", tracke
     print(f"[FailureAnalysis] FAILURE_ATTRIBUTED: {root_cause} (task={task_id})")
 
     if tracker:
-        try:
+        # best-effort: telemetry event logging is optional
+        with contextlib.suppress(Exception):
             tracker.log_event("FAILURE_ATTRIBUTED", {"task_id": task_id, "root_cause": root_cause, "error": (error or "")[:200]})
-        except Exception:
-            pass  # best-effort: telemetry event logging is optional
     return root_cause
 
 

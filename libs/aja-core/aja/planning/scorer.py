@@ -112,7 +112,7 @@ def score_plan(plan: PlanGraph, verifier_score: float, is_from_method: bool = Fa
     from aja.memory.failure_memory import failure_memory
     penalty = failure_memory.similarity_to_failed_plans(plan)
     if penalty > 0.8: # high similarity to failed plan
-        print(f"[Scorer] Similar failed plan detected. Applying penalty of 1.0.")
+        print("[Scorer] Similar failed plan detected. Applying penalty of 1.0.")
         score -= 1.0
     elif penalty > 0:
         score -= penalty

@@ -18,6 +18,7 @@ from filelock import FileLock, Timeout as FileLockTimeout
 
 from aja.config import DATA_DIR
 from aja.utils.redact import redact_secrets
+import contextlib
 
 _STOP_WORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "if", "is", "are", "was", "were",
@@ -99,6 +100,10 @@ class MemoryNote:
         try:
             created_at = datetime.fromisoformat(created_at_str)
             updated_at = datetime.fromisoformat(updated_at_str)
+            if created_at.tzinfo is not None:
+                created_at = created_at.astimezone().replace(tzinfo=None)
+            if updated_at.tzinfo is not None:
+                updated_at = updated_at.astimezone().replace(tzinfo=None)
         except (ValueError, TypeError):
             created_at = datetime.now()
             updated_at = datetime.now()
@@ -260,15 +265,19 @@ class ObsidianVaultStore:
             if p.exists():
                 return p
 
-        # 4. Target creation path for new notes
+        # 4. Target creation path for new notes (containment-checked)
+        vault_root = self._vault_path.resolve()
         if target_folder:
-            target_dir = (self._vault_path / target_folder).resolve()
+            target_dir = (vault_root / target_folder).resolve()
         elif category and any(category.startswith(prefix) for prefix in ("Inbox", "Knowledge", "Agents", "Projects")):
-            target_dir = (self._vault_path / category).resolve()
+            target_dir = (vault_root / category).resolve()
         else:
-            base_dir = (self._vault_path / self._namespace) if self._namespace else self._vault_path
-            target_dir = base_dir / (category if category else "facts")
-            
+            base_dir = (vault_root / self._namespace) if self._namespace else vault_root
+            target_dir = (base_dir / (category if category else "facts")).resolve()
+
+        if not target_dir.is_relative_to(vault_root):
+            raise ValueError(f"Path escapes Obsidian vault root: {target_dir}")
+
         target_dir.mkdir(parents=True, exist_ok=True)
         return target_dir / f"{safe_id}.md"
     
@@ -295,6 +304,23 @@ class ObsidianVaultStore:
         lock.acquire()
         return lock
     
+    @staticmethod
+    def _atomic_write_text(file_path: Path, content: str) -> None:
+        import tempfile
+
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".note.", suffix=".tmp", dir=str(file_path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.replace(tmp_name, file_path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
     def _release_lock(self, lock: FileLock) -> None:
         """
         Release a previously acquired file lock.
@@ -302,10 +328,9 @@ class ObsidianVaultStore:
         Args:
             lock: The FileLock instance to release.
         """
-        try:
+        # Lock may already be released
+        with contextlib.suppress(Exception):
             lock.release()
-        except Exception:
-            pass  # Lock may already be released
     
     def record_memory(
         self,
@@ -387,8 +412,8 @@ class ObsidianVaultStore:
             frontmatter = note.to_yaml_frontmatter()
             full_content = f"---\n{frontmatter}---\n\n{note.content}\n"
             
-            # Write to file
-            file_path.write_text(full_content, encoding="utf-8")
+            # Write atomically via temp file + replace
+            self._atomic_write_text(file_path, full_content)
             
             # Keep index cache in sync
             self._id_to_path_cache[note_id] = file_path
@@ -442,10 +467,8 @@ class ObsidianVaultStore:
             target_path.write_text(full_content, encoding="utf-8")
             
             if target_path != existing_path:
-                try:
+                with contextlib.suppress(Exception):
                     existing_path.unlink()
-                except Exception:
-                    pass
 
             # Update cache with new location
             self._id_to_path_cache[note_id] = target_path
@@ -522,7 +545,7 @@ class ObsidianVaultStore:
             frontmatter = existing_note.to_yaml_frontmatter()
             full_content = f"---\n{frontmatter}---\n\n{existing_note.content}\n"
             
-            file_path.write_text(full_content, encoding="utf-8")
+            self._atomic_write_text(file_path, full_content)
             
         finally:
             if lock is not None:
@@ -655,13 +678,18 @@ class ObsidianVaultStore:
         self._id_to_path_cache.pop(re.sub(r'[^\w\-]', '_', note_id), None)
         self._id_to_path_cache.pop(file_path.stem, None)
 
-        # Remove lock file after releasing handle
-        lock_path = file_path.with_suffix(file_path.suffix + ".lock")
-        try:
-            if lock_path.exists():
-                lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        # Remove hashed lock file under .locks/ and any legacy sidecar .md.lock
+        path_digest = hashlib.sha256(
+            os.path.normcase(str(file_path.resolve())).encode("utf-8")
+        ).hexdigest()[:24]
+        lock_path = self._vault_path / ".locks" / f"{path_digest}.lock"
+        legacy_lock_path = file_path.with_suffix(file_path.suffix + ".lock")
+        for candidate_lock in (lock_path, legacy_lock_path):
+            try:
+                if candidate_lock.exists():
+                    candidate_lock.unlink(missing_ok=True)
+            except OSError:
+                pass
         
         return True
     
@@ -691,7 +719,7 @@ class ObsidianVaultStore:
         
         query_clean = query.strip() if query else ""
         query_lower = query_clean.lower()
-        tag_set = set(t.lower() for t in tags) if tags else set()
+        tag_set = {t.lower() for t in tags} if tags else set()
         
         raw_tokens = re.findall(r'[\w\-]+', query_lower)
         sig_tokens = [t for t in raw_tokens if len(t) >= 2 and t not in _STOP_WORDS][:10]
@@ -740,7 +768,7 @@ class ObsidianVaultStore:
                 
                 # Check tag filter if explicitly supplied
                 if tag_set:
-                    note_tags_lower = set(t.lower() for t in note.tags)
+                    note_tags_lower = {t.lower() for t in note.tags}
                     if not tag_set.intersection(note_tags_lower):
                         continue
                 
@@ -789,7 +817,7 @@ class ObsidianVaultStore:
                 # Normalize lexical monotonically to (0, 1) without early clipping
                 # so strong title/tag/id matches never tie with casual body hits.
                 norm_lex = (lexical_score / (lexical_score + 40.0)) if lexical_score > 0 else 0.0
-                tag_match = 1.0 if (tag_set and tag_set.intersection(set(t.lower() for t in note.tags))) else 0.0
+                tag_match = 1.0 if (tag_set and tag_set.intersection({t.lower() for t in note.tags})) else 0.0
 
                 # Triad Hybrid Formula: 0.7 * Vector + 0.2 * Lexical + 0.1 * Tag
                 hybrid_score = (0.7 * v_sim * 100.0) + (0.2 * norm_lex * 100.0) + (0.1 * tag_match * 100.0)
@@ -890,10 +918,8 @@ class ObsidianVaultStore:
         
         # Calculate total size
         for md_file in md_files:
-            try:
+            with contextlib.suppress(OSError):
                 health_report["total_size_bytes"] += md_file.stat().st_size
-            except OSError:
-                pass
         
         # Check for stale lock files (ignore hidden internal .locks directory)
         lock_files = [

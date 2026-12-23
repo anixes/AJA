@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 import os
@@ -164,10 +164,8 @@ async def continuous_chat_action(
                     await action_sender(chat_id=chat_id, action=action)
             except Exception as e:
                 logger.debug("ChatAction pulse failed (cosmetic): %s", e)
-            try:
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
 
     task = asyncio.create_task(_pulse())
     try:
@@ -175,10 +173,8 @@ async def continuous_chat_action(
     finally:
         stop_event.set()
         task.cancel()
-        try:
+        with suppress(asyncio.CancelledError, Exception):
             await task
-        except (asyncio.CancelledError, Exception):
-            pass
 
 
 def split_for_telegram(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> List[str]:
@@ -313,7 +309,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     asyncio.create_task(register_command_menu(self._bot))
                 except Exception as e:
                     logger.debug("Menu registration scheduling failed: %s", e)
-                print("AJA Telegram Gateway started successfully.")
+                logger.info("AJA Telegram Gateway started successfully.")
                 break
             except Exception as e:
                 wait = min(2**attempt, 30)
@@ -324,22 +320,23 @@ class TelegramAdapter(BasePlatformAdapter):
                     f"Telegram connect attempt {attempt + 1} failed: {e}. Retrying in {wait}s..."
                 )
                 await asyncio.sleep(wait)
+        if not self.is_running:
+            raise RuntimeError(
+                f"Telegram adapter failed to start after {_max_connect} attempts: "
+                f"{self.metrics.get('last_error', 'unknown error')}"
+            )
 
     async def stop(self):
         self.is_running = False
         if self._poll_task:
             self._poll_task.cancel()
-            try:
+            with suppress(asyncio.CancelledError):
                 await self._poll_task
-            except asyncio.CancelledError:
-                pass
             self._poll_task = None
         if self._dispatcher_task:
             self._dispatcher_task.cancel()
-            try:
+            with suppress(asyncio.CancelledError):
                 await self._dispatcher_task
-            except asyncio.CancelledError:
-                pass
             self._dispatcher_task = None
         for _chat_id, task in list(self._tail_tasks.items()):
             task.cancel()
@@ -723,19 +720,29 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Dynamic History Update: Inject significant events into conversational session history
                 if hasattr(self, "gateway") and self.gateway:
                     try:
-                        session = await asyncio.to_thread(
-                            self.gateway.gateway_state.get_session, chat_id
-                        )
                         if ev['kind'] in ["PLAN_CREATED", "MISSION_RESULT", "MISSION_DONE", "MISSION_FAILED", "NODE_FAILED", "NODE_REJECTED", "NODE_APPROVED"]:
                             system_note = f"[System Note: {ev['message']}]"
-                            session["history"].append({
+                            entry = {
                                 "role": "system",
                                 "text": system_note,
-                                "time": time.time()
-                            })
-                            await asyncio.to_thread(
-                                self.gateway.gateway_state.update_session, chat_id, session
-                            )
+                                "time": time.time(),
+                            }
+                            if hasattr(self.gateway.gateway_state, "append_history"):
+                                await asyncio.to_thread(
+                                    self.gateway.gateway_state.append_history,
+                                    chat_id,
+                                    entry,
+                                    50,
+                                )
+                            else:
+                                session = await asyncio.to_thread(
+                                    self.gateway.gateway_state.get_session, chat_id
+                                )
+                                session["history"].append(entry)
+                                session["history"] = session["history"][-50:]
+                                await asyncio.to_thread(
+                                    self.gateway.gateway_state.update_session, chat_id, session
+                                )
                     except Exception as he:
                         logger.error(f"Failed to update session history from event: {he}")
 
@@ -775,32 +782,46 @@ class TelegramAdapter(BasePlatformAdapter):
         Polls the LanceDB aja_runtime_events table for new events in a non-blocking background loop.
         Deduplicates via a local set of recently processed event IDs.
         """
+        from collections import OrderedDict
+
         logger.info("Starting background LanceDB event polling task.")
-        seen_event_ids = set()
-        
-        # Pre-populate seen event IDs with existing ones so we don't dump historical events on startup
-        try:
+        seen_event_ids: OrderedDict[str, None] = OrderedDict()
+        last_seen_ts = ""
+
+        def _fetch_events(since_ts: str = "", limit: int = 200):
             from aja.memory.secretary import get_aja_memory
             memory = get_aja_memory()
             table = memory.db.open_table("aja_runtime_events")
-            # Get recent 200 event IDs to pre-populate seen_event_ids
-            existing_events = await asyncio.to_thread(table.search().limit(200).to_list)
+            if since_ts:
+                esc = since_ts.replace("'", "''")
+                try:
+                    rows = table.search().where(f"timestamp >= '{esc}'").to_list()
+                except Exception:
+                    rows = table.to_arrow().to_pylist()
+            else:
+                rows = table.to_arrow().to_pylist()
+            rows.sort(key=lambda r: str(r.get("timestamp") or ""))
+            return rows[-limit:] if limit else rows
+
+        # Pre-populate seen event IDs with existing ones so we don't dump historical events on startup
+        try:
+            existing_events = await asyncio.to_thread(_fetch_events, "", 500)
             for ev in existing_events:
                 eid = ev.get("event_id")
                 if eid:
-                    seen_event_ids.add(eid)
+                    seen_event_ids[eid] = None
+                ts = str(ev.get("timestamp") or "")
+                if ts > last_seen_ts:
+                    last_seen_ts = ts
             logger.info(f"Pre-populated {len(seen_event_ids)} existing event IDs.")
         except Exception as e:
             logger.error(f"Failed to pre-populate seen event IDs: {e}")
 
         while self.is_running:
             try:
-                from aja.memory.secretary import get_aja_memory
-                memory = get_aja_memory()
-                table = memory.db.open_table("aja_runtime_events")
-
-                # Fetch recent events off the event loop (blocking disk I/O).
-                events = await asyncio.to_thread(table.search().limit(100).to_list)
+                # Fetch recent events off the event loop (blocking disk I/O),
+                # ordered by timestamp so events past row 100 are never hidden.
+                events = await asyncio.to_thread(_fetch_events, last_seen_ts, 200)
                 
                 for ev in events:
                     eid = ev.get("event_id")
@@ -848,10 +869,13 @@ class TelegramAdapter(BasePlatformAdapter):
                         logger.error(f"Failed to process event {eid}: {e}")
                         continue
 
-                    seen_event_ids.add(eid)
-                    # Keep seen_event_ids bounded in size
-                    if len(seen_event_ids) > 5000:
-                        seen_event_ids = set(list(seen_event_ids)[-4000:])
+                    seen_event_ids[eid] = None
+                    ev_ts = str(ev.get("timestamp") or "")
+                    if ev_ts > last_seen_ts:
+                        last_seen_ts = ev_ts
+                    # Evict oldest insertion-ordered entries to keep bounded
+                    while len(seen_event_ids) > 5000:
+                        seen_event_ids.popitem(last=False)
                     
             except asyncio.CancelledError:
                 break
@@ -901,15 +925,12 @@ class TelegramAdapter(BasePlatformAdapter):
         # ── Per-command exec approvals (execok_<token> / execno_<token>) ──
         if data.startswith(("execok_", "execno_")):
             self.metrics["callback_handled"] += 1
-            allowed_user_id = os.getenv("TELEGRAM_ALLOWED_USER_ID") or getattr(
-                __import__("aja.config", fromlist=["TELEGRAM_ALLOWED_USER_ID"]),
-                "TELEGRAM_ALLOWED_USER_ID",
-                "",
-            )
+            from aja.gateway.auth import get_allowlist, is_user_authorized
+            raw_allowlist = get_allowlist("telegram")
             if (
-                not allowed_user_id
-                or str(allowed_user_id).strip() in ("", "*")
-                or callback_user_id != str(allowed_user_id).strip()
+                not raw_allowlist
+                or raw_allowlist == "*"
+                or not is_user_authorized("telegram", callback_user_id)
             ):
                 logger.critical(
                     "Security Alert: unauthorized exec-approval callback by %s",
@@ -997,13 +1018,14 @@ class TelegramAdapter(BasePlatformAdapter):
             return
         action, mission_id = data.split("_", 1)
         self.metrics["callback_handled"] += 1
-        # Use the same config-fallback resolution as message authorization.
-        allowed_user_id = os.getenv("TELEGRAM_ALLOWED_USER_ID") or getattr(
-            __import__("aja.config", fromlist=["TELEGRAM_ALLOWED_USER_ID"]),
-            "TELEGRAM_ALLOWED_USER_ID",
-            "",
-        )
-        if not allowed_user_id or str(allowed_user_id).strip() in ("", "*") or callback_user_id != str(allowed_user_id).strip():
+        # Use unified allowlist resolution (supports comma-separated IDs; keeps wildcard '*' rejected).
+        from aja.gateway.auth import get_allowlist, is_user_authorized
+        raw_allowlist = get_allowlist("telegram")
+        if (
+            not raw_allowlist
+            or raw_allowlist == "*"
+            or not is_user_authorized("telegram", callback_user_id)
+        ):
             logger.critical(f"Security Alert: Unauthorized Telegram callback attempt by user {callback_user_id}")
             await query.edit_message_text(text="🚫 Unauthorized callback action.")
             return
@@ -1110,15 +1132,19 @@ class TelegramAdapter(BasePlatformAdapter):
                     **chunk_kwargs,
                 )
                 self.metrics["messages_sent"] += 1
-                if index == len(chunks) - 1 and reply_to is not None and success_emoji:
-                    # ✅ is not always in Telegram's allowed reaction set;
-                    # retry once with 👍, then give up silently.
-                    if not await _safe_set_reaction(
+                # ✅ is not always in Telegram's allowed reaction set;
+                # retry once with 👍, then give up silently.
+                if (
+                    index == len(chunks) - 1
+                    and reply_to is not None
+                    and success_emoji
+                    and not await _safe_set_reaction(
                         self._bot, chat_id, reply_to, success_emoji
-                    ):
-                        await _safe_set_reaction(
-                            self._bot, chat_id, reply_to, DONE_REACTION_FALLBACK_EMOJI
-                        )
+                    )
+                ):
+                    await _safe_set_reaction(
+                        self._bot, chat_id, reply_to, DONE_REACTION_FALLBACK_EMOJI
+                    )
             except Exception as e:
                 logger.error(f"Failed to send Telegram message: {e}")
                 self.metrics["send_failures"] += 1

@@ -75,9 +75,8 @@ def _eval_declarative(item: Dict[str, Any], events: List[Dict[str, Any]]) -> Opt
         matching = [e for e in events if e.get("event_type") == etype]
         if not matching:
             return f"event_present: no '{etype}' event found"
-        if where == "last":
-            if events[-1].get("event_type") != etype:
-                return f"event_present: last event is not '{etype}'"
+        if where == "last" and events[-1].get("event_type") != etype:
+            return f"event_present: last event is not '{etype}'"
         return None
 
     if kind == "tool_succeeded":

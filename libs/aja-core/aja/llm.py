@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional, Union
 import aja.config
 from aja.orchestration.gateway import LLMGateway
 from aja.api.interfaces import BaseModelProvider
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -216,8 +217,10 @@ class ModelRouter(LLMGateway):
         )
 
     async def embed(self, texts: Union[str, List[str]]) -> List[List[float]]:
-        gw, _ = get_gateway_for_model(self.active_model)
-        return await gw.embed(texts)
+        gw, resolved_name = get_gateway_for_model(self.active_model)
+        if isinstance(texts, str):
+            return [await gw.embed(resolved_name, texts)]
+        return [await gw.embed(resolved_name, t) for t in texts]
 
     async def aclose(self) -> None:
         pass
@@ -307,23 +310,22 @@ def resolve_provider_model(
             model_name = cloud_model_fallback
 
     # 3. Hybrid Mode (Capability Auto-Routing)
-    elif mode_clean == "hybrid":
-        if capability == "vision":
-            from aja.models.model_spec import infer_capabilities, ModelCapability
-            caps = infer_capabilities(model_name, provider=provider)
-            if ModelCapability.VISION not in caps:
-                try:
-                    from aja.models.local_manager import LocalModelManager
-                    vis_model = LocalModelManager.get_active_vision_model()
-                    if vis_model:
-                        logger.info("[LLM] HYBRID MODE: Auto-routing vision request to '%s'", vis_model)
-                        if ":" in vis_model:
-                            provider, model_name = vis_model.split(":", 1)
-                            provider = provider.lower().strip()
-                        else:
-                            provider, model_name = "llama_cpp", vis_model
-                except Exception as e:
-                    logger.debug("LocalModelManager vision auto-route skipped: %s", e)
+    elif mode_clean == "hybrid" and capability == "vision":
+        from aja.models.model_spec import infer_capabilities, ModelCapability
+        caps = infer_capabilities(model_name, provider=provider)
+        if ModelCapability.VISION not in caps:
+            try:
+                from aja.models.local_manager import LocalModelManager
+                vis_model = LocalModelManager.get_active_vision_model()
+                if vis_model:
+                    logger.info("[LLM] HYBRID MODE: Auto-routing vision request to '%s'", vis_model)
+                    if ":" in vis_model:
+                        provider, model_name = vis_model.split(":", 1)
+                        provider = provider.lower().strip()
+                    else:
+                        provider, model_name = "llama_cpp", vis_model
+            except Exception as e:
+                logger.debug("LocalModelManager vision auto-route skipped: %s", e)
 
     return provider, model_name
 
@@ -430,10 +432,8 @@ def run_async_synchronously(coro):
             coro.close()
         finally:
             if worker_loop is not None:
-                try:
+                with contextlib.suppress(Exception):
                     worker_loop.close()
-                except Exception:
-                    pass
 
     t = threading.Thread(target=thread_target, daemon=True)
     t.start()

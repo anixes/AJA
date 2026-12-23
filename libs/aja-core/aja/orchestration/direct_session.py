@@ -30,6 +30,7 @@ from aja.config import PROJECT_ROOT, DATA_DIR
 from aja.config import AJA_WORKER_MODEL
 from aja.orchestration.swarm import SwarmEngine
 from aja.memory.secretary import AJAMemory
+import contextlib
 
 
 # ---------------------------------------------------------------------------
@@ -301,10 +302,8 @@ class DirectSession:
             console.print(f"[bold red]✘ Session error: {e}[/bold red]")
         finally:
             if recall_msg is not None:
-                try:
+                with contextlib.suppress(ValueError):
                     self.session_history.remove(recall_msg)
-                except ValueError:
-                    pass
 
         # Mirror last assistant turn(s) added by execute_direct
         for msg in reversed(self.session_history):

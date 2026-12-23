@@ -78,7 +78,7 @@ class IntentEngine:
         intents = []
 
         # 1. Recent Failures
-        for goal in goal_engine.goals:
+        for goal in self.goal_engine.goals:
             if goal.status == "FAILED":
                 intents.append(
                     Intent(
@@ -128,9 +128,7 @@ class IntentEngine:
         return sorted(valid, key=lambda i: self.score_intent(i), reverse=True)
 
     def safe(self, intent: Intent) -> bool:
-        if intent.risk > 0.5 or intent.confidence < 0.6:
-            return False
-        return True
+        return not (intent.risk > 0.5 or intent.confidence < 0.6)
 
     def execute(self, intent: Intent):
         print(f"[IntentEngine] Executing autonomous intent: {intent.objective}")
@@ -205,10 +203,9 @@ class IntentEngine:
                 self.autonomy_enabled = False
 
         # Repeated actions
-        if len(self.recent_actions) >= 5:
-            if len(set(self.recent_actions[-5:])) == 1:
-                logger.warning("[IntentEngine] Repeated actions detected. Stopping loop.")
-                self.autonomy_enabled = False
+        if len(self.recent_actions) >= 5 and len(set(self.recent_actions[-5:])) == 1:
+            logger.warning("[IntentEngine] Repeated actions detected. Stopping loop.")
+            self.autonomy_enabled = False
 
     async def loop(self):
         while self._running:
@@ -276,7 +273,7 @@ class IntentEngine:
     def load_cooldowns(self):
         if self.COOLDOWN_FILE.exists():
             try:
-                with self.COOLDOWN_FILE.open("r") as f:
+                with self.COOLDOWN_FILE.open("r", encoding="utf-8") as f:
                     data = json.load(f)
                     self.intent_last_run = data.get("last_run", {})
                     self.intent_failures = data.get("failures", {})
@@ -286,7 +283,7 @@ class IntentEngine:
     def save_cooldowns(self):
         try:
             self.COOLDOWN_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with self.COOLDOWN_FILE.open("w") as f:
+            with self.COOLDOWN_FILE.open("w", encoding="utf-8") as f:
                 json.dump(
                     {
                         "last_run": self.intent_last_run,

@@ -292,7 +292,7 @@ def format_recall_context(semantic: list[dict], temporal: list[dict]) -> str:
 
     truncated = False
     while sections:
-        total = sum(len(header) + 2 + sum(len(l) + 1 for l in lines)
+        total = sum(len(header) + 2 + sum(len(line) + 1 for line in lines)
                     for header, lines in sections)
         if total <= _MAX_CONTEXT_CHARS:
             break

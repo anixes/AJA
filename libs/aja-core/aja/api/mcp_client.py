@@ -1,6 +1,10 @@
+import logging
+import shutil
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -37,10 +41,22 @@ class MCPClientManager:
 
         for server in servers or []:
             if getattr(server, "enabled", True):
+                transport = getattr(server, "transport", "stdio")
+                if transport == "stdio":
+                    command = getattr(server, "command", None)
+                    if command and shutil.which(command) is None:
+                        server_id = getattr(server, "server_id", "<unknown>")
+                        self.server_configs[server_id] = server
+                        logger.warning(
+                            "Skipping MCP server '%s': stdio binary '%s' not found on PATH.",
+                            server_id,
+                            command,
+                        )
+                        continue
                 await self.connect_config(server)
 
     async def connect_config(self, server: Any) -> None:
-        server_id = getattr(server, "server_id")
+        server_id = server.server_id
         transport = getattr(server, "transport", "stdio")
         self.server_configs[server_id] = server
         if transport == "stdio":
@@ -60,11 +76,16 @@ class MCPClientManager:
             return
         if not command:
             raise ValueError(f"MCP server '{server_id}' is missing a stdio command.")
+        resolved_cmd = shutil.which(command)
+        if resolved_cmd is None:
+            raise FileNotFoundError(
+                f"MCP server '{server_id}' requires stdio binary '{command}', which was not found on PATH."
+            )
 
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        server_params = StdioServerParameters(command=command, args=args, env=None)
+        server_params = StdioServerParameters(command=resolved_cmd, args=args, env=None)
         stack = AsyncExitStack()
         try:
             read, write = await stack.enter_async_context(stdio_client(server_params))

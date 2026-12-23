@@ -74,6 +74,7 @@ from aja.interface.tokens import (
     GLYPH_SUCCESS,
     GLYPH_WARN,
 )
+import contextlib
 
 # Project imports
 try:
@@ -357,7 +358,11 @@ class SwarmMissionCard(Container):
                     pill = "[yellow]⊘ Skipped[/]"
                 else:
                     pill = f"[bold cyan]{GLYPH_SPINNER_DEFAULT} Running[/]"
-                chips.append(f"  [{wid}] Task #{tid}: {pill} [dim]{info.get('details', '')}[/dim]")
+                from rich.markup import escape as _markup_escape
+
+                chips.append(
+                    f"  [{_markup_escape(str(wid))}] Task #{_markup_escape(str(tid))}: {pill} [dim]{_markup_escape(str(info.get('details', '')))}[/dim]"
+                )
 
             wrk_container.remove_children()
             wrk_container.mount(Static("\n".join(chips)))
@@ -381,12 +386,14 @@ class SwarmMissionCard(Container):
         summary = verdict.get("summary", "")
         unmet = verdict.get("unmet_criteria", [])
 
+        from rich.markup import escape as _markup_escape
+
         style = "green" if st == "COMPLETE" else ("red" if st == "FAILED" else "yellow")
-        unmet_str = "\n".join(f"  {GLYPH_WARN} {c}" for c in unmet) if unmet else f"  {GLYPH_SUCCESS} All criteria satisfied."
+        unmet_str = "\n".join(f"  {GLYPH_WARN} {_markup_escape(str(c))}" for c in unmet) if unmet else f"  {GLYPH_SUCCESS} All criteria satisfied."
 
         critic_text = (
-            f"[bold {style}]{GLYPH_BULLET} Critic Verdict: [{st}][/] (Confidence: {conf:.0%})\n"
-            f"[italic]{summary}[/italic]\n"
+            f"[bold {style}]{GLYPH_BULLET} Critic Verdict: \\[{_markup_escape(str(st))}][/] (Confidence: {conf:.0%})\n"
+            f"[italic]{_markup_escape(str(summary))}[/italic]\n"
             f"[dim]Unmet Criteria:[/dim]\n{unmet_str}"
         )
         try:
@@ -437,14 +444,18 @@ class AssistantMessage(Static):
         chunk = "".join(self._buffer)
         self._buffer.clear()
         self._last_flush_time = time.monotonic()
+        from rich.markup import escape as _markup_escape
+
         self._rendered_text += chunk
-        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {self._rendered_text}")
+        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {_markup_escape(self._rendered_text)}")
 
     def finalize(self, complete_text: str) -> None:
         """Finalize turn with complete markdown representation."""
+        from rich.markup import escape as _markup_escape
+
         self._buffer.clear()
         self._rendered_text = complete_text
-        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {complete_text}")
+        self.update(f"[bold {COLOR_ACCENT}]{GLYPH_BULLET} AJA:[/] {_markup_escape(complete_text)}")
 
 
 class ZeroStateHero(Container):
@@ -643,8 +654,10 @@ class ConversationViewport(VerticalScroll):
 
     def add_user_message(self, content: str) -> None:
         """Add a user message bubble to the viewport."""
+        from rich.markup import escape as _markup_escape
+
         msg_widget = Static(
-            f"[bold {COLOR_INFO}]{GLYPH_COLLAPSED} You:[/] {content}",
+            f"[bold {COLOR_INFO}]{GLYPH_COLLAPSED} You:[/] {_markup_escape(str(content))}",
             classes="user-message",
         )
         self.mount(msg_widget)
@@ -1241,15 +1254,11 @@ class AJATuiApp(App):
                         return
                     msg = SwarmTelemetryMessage(et, p)
                     if getattr(self, "_thread_id", None) == threading.get_ident():
-                        try:
+                        with contextlib.suppress(Exception):
                             self.post_message(msg)
-                        except Exception:
-                            pass
                     else:
-                        try:
+                        with contextlib.suppress(Exception):
                             self.call_from_thread(self.post_message, msg)
-                        except Exception:
-                            pass
                 return _handler
 
             handler = _make_handler(ev_name)
@@ -1261,10 +1270,8 @@ class AJATuiApp(App):
         from aja.runtime.event_bus import bus
         while self._bus_subscriptions:
             ev_name, handler = self._bus_subscriptions.pop()
-            try:
+            with contextlib.suppress(Exception):
                 bus.unsubscribe(ev_name, handler)
-            except Exception:
-                pass
 
     def on_swarm_telemetry_message(self, message: SwarmTelemetryMessage) -> None:
         """Handle incoming Swarm EventBus telemetry messages on the main UI thread."""
@@ -1326,20 +1333,16 @@ class AJATuiApp(App):
         """Interrupt active turn, cancel worker, and terminate running child processes."""
         self._turn_epoch += 1
         if self._current_turn_worker and not self._current_turn_worker.is_finished:
-            try:
+            with contextlib.suppress(Exception):
                 self._current_turn_worker.cancel()
-            except Exception:
-                pass
         try:
             import psutil
             from aja.runtime.execution.supervisor import terminate_tree
 
             current_proc = psutil.Process()
             for child in current_proc.children(recursive=True):
-                try:
+                with contextlib.suppress(Exception):
                     terminate_tree(child.pid, force=True)
-                except Exception:
-                    pass
         except Exception:
             pass
         self._finalize_turn_widgets(aborted=True)
@@ -1405,10 +1408,8 @@ class AJATuiApp(App):
             elif hasattr(self.status_bar, "agent_badge"):
                 self.status_bar.agent_badge.set_agent(agent_display)
         if self._core is not None and hasattr(self._core, "set_active_agent"):
-            try:
+            with contextlib.suppress(Exception):
                 self._core.set_active_agent(agent_name)
-            except Exception:
-                pass
         if hasattr(self, "conversation_viewport") and self.conversation_viewport:
             if self._turn_count == 0:
                 for hero in self.conversation_viewport.query(ZeroStateHero):
@@ -1416,20 +1417,17 @@ class AJATuiApp(App):
             self.conversation_viewport.add_system_message(
                 f"[bold {COLOR_INFO}]{GLYPH_BULLET} Agent role switched to:[/] [cyan]{agent_display}[/] [dim](history preserved)[/dim]"
             )
-        try:
+        with contextlib.suppress(Exception):
             self.notify(f"Active agent switched to {agent_display}", severity="information")
-        except Exception:
-            pass
 
     def set_model(self, model_name: str) -> None:
         """Update active model, refresh status bar, and notify ConversationCore."""
         self._model_name = model_name
-        if hasattr(self, "status_bar") and self.status_bar:
-            if hasattr(self.status_bar, "model_badge"):
-                if hasattr(self.status_bar.model_badge, "set_model"):
-                    self.status_bar.model_badge.set_model(model_name)
-                else:
-                    self.status_bar.model_badge.update(f"Model: {model_name}")
+        if hasattr(self, "status_bar") and self.status_bar and hasattr(self.status_bar, "model_badge"):
+            if hasattr(self.status_bar.model_badge, "set_model"):
+                self.status_bar.model_badge.set_model(model_name)
+            else:
+                self.status_bar.model_badge.update(f"Model: {model_name}")
         if self._core is not None and hasattr(self._core, "set_active_model"):
             self._core.set_active_model(model_name)
         if hasattr(self, "conversation_viewport") and self.conversation_viewport:
@@ -1439,10 +1437,8 @@ class AJATuiApp(App):
             self.conversation_viewport.add_system_message(
                 f"[bold {COLOR_INFO}]{GLYPH_BULLET} Model switched to:[/] [cyan]{escape(str(model_name))}[/]"
             )
-        try:
+        with contextlib.suppress(Exception):
             self.notify(f"Active model switched to {escape(str(model_name))}", severity="information")
-        except Exception:
-            pass
 
     def watch_mode(self, old_mode: str, new_mode: str) -> None:
         """React to mode changes — guard against pre-mount reactive firings."""
@@ -1626,15 +1622,11 @@ class AJATuiApp(App):
     def _dismiss_thinking_spinner(self) -> None:
         """Stop and cleanly unmount the active thinking spinner."""
         if self._thinking_spinner:
-            try:
+            with contextlib.suppress(Exception):
                 self._thinking_spinner.stop_spinning()
-            except Exception:
-                pass
             if self._thinking_spinner.is_attached:
-                try:
+                with contextlib.suppress(Exception):
                     self._thinking_spinner.remove()
-                except Exception:
-                    pass
             self._thinking_spinner = None
 
         if hasattr(self, "conversation_viewport") and self.conversation_viewport is not None:
@@ -1797,7 +1789,7 @@ class AJATuiApp(App):
         # Attempt to round-trip to core if supported
         resolve_fn = getattr(self.core, "resolve_approval", None)
         if callable(resolve_fn):
-            self.run_worker(resolve_fn(message.approval_id, granted=granted), exclusive=False)
+            self.run_worker(resolve_fn(message.approval_id, approved=granted), exclusive=False)
         label = f"[green]{GLYPH_SUCCESS} Approved[/]" if granted else f"[red]{GLYPH_ERROR} Denied[/]"
         if hasattr(self, "conversation_viewport") and self.conversation_viewport.is_attached:
             self.conversation_viewport.add_system_message(label)
@@ -1934,7 +1926,9 @@ class ApprovalGateCard(Container):
         self.approval_id = approval_id
 
     def compose(self) -> ComposeResult:
-        yield Static(f"[bold {COLOR_WARNING}]{GLYPH_WARN} Approval Gate[/]  {self.reason}", id="gate-header")
+        from rich.markup import escape as _markup_escape
+
+        yield Static(f"[bold {COLOR_WARNING}]{GLYPH_WARN} Approval Gate[/]  {_markup_escape(str(self.reason))}", id="gate-header")
         with Horizontal(classes="approval-buttons"):
             yield Button(f"{GLYPH_SUCCESS} APPROVE", variant="success", id="btn-approve")
             yield Button(f"{GLYPH_ERROR} DENY", variant="error", id="btn-deny")
@@ -2184,11 +2178,13 @@ class DiffCard(Container):
             self._parsed_lines = [DiffLine(" ", None, None, line) for line in diff_text.splitlines()]
 
     def compose(self) -> ComposeResult:
+        from rich.markup import escape as _markup_escape
+
         status_icon = GLYPH_SUCCESS if self.success else GLYPH_ERROR
         status_color = COLOR_SUCCESS if self.success else COLOR_ERROR
         
         yield Static(
-            f"[bold {COLOR_INFO}]{GLYPH_BULLET} {self.tool_name}[/] [white]{self.file_path}[/] [{status_color}]{status_icon}[/] [dim]({int(self.duration_ms)}ms)[/]  [dim italic]— click to toggle diff[/dim italic]",
+            f"[bold {COLOR_INFO}]{GLYPH_BULLET} {_markup_escape(str(self.tool_name))}[/] [white]{_markup_escape(str(self.file_path))}[/] [{status_color}]{status_icon}[/] [dim]({int(self.duration_ms)}ms)[/]  [dim italic]— click to toggle diff[/dim italic]",
             classes="diff-header",
             id=f"diff-hdr-{id(self)}",
         )

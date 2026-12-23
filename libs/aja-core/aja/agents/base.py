@@ -8,6 +8,33 @@ from typing import Dict, Any, Optional
 from aja.core.ports import ToolExecutor
 from aja.core.exceptions import ToolNotAvailableError
 
+def _delegate_execute(executor: Any, tool_name: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Dispatch to either the ToolExecutor protocol (tool_name, args) or the
+    concrete shell ToolExecutor.execute(command, cwd=...)."""
+    import inspect
+
+    exec_fn = getattr(executor, "execute", None)
+    if exec_fn is None:
+        return {"status": "failed", "error": "Executor lacks execute()"}
+    is_shell_executor = False
+    try:
+        params = list(inspect.signature(exec_fn).parameters.keys())
+        if params and params[0] in ("command", "cmd"):
+            is_shell_executor = True
+    except (TypeError, ValueError):
+        pass
+
+    if is_shell_executor:
+        if tool_name == "terminal.exec":
+            return exec_fn(str(payload.get("command", "")))
+        if tool_name == "search_web":
+            from aja.tools.web import search_web as _search_web
+            return {"status": "success", "output": _search_web(str(payload.get("query", "")))}
+        return {"status": "failed", "error": f"Shell executor cannot run tool '{tool_name}'"}
+
+    return exec_fn(tool_name, payload)
+
+
 class SubAgent:
     name: str = "base.aja"
     max_steps: int = 10
@@ -35,7 +62,7 @@ class CodingAgent(SubAgent):
                 component="CodingAgent"
             )
         # Real delegation to executor
-        return self.executor.execute("terminal.exec", {"command": task, "limits": limits})
+        return _delegate_execute(self.executor, "terminal.exec", {"command": task, "limits": limits})
 
 class BrowserAgent(SubAgent):
     name = "agent.browser"
@@ -83,7 +110,7 @@ class SysAdminAgent(SubAgent):
                 "SysAdmin execution tools not initialized. Run `aja doctor` to check tool environment.",
                 component="SysAdminAgent"
             )
-        return self.executor.execute("terminal.exec", {"command": task, "limits": limits})
+        return _delegate_execute(self.executor, "terminal.exec", {"command": task, "limits": limits})
 
 
 class ResearchAgent(SubAgent):
@@ -100,7 +127,7 @@ class ResearchAgent(SubAgent):
                 "Research execution tools not initialized. Run `aja doctor` to check tool environment.",
                 component="ResearchAgent"
             )
-        return self.executor.execute("search_web", {"query": task, "limits": limits})
+        return _delegate_execute(self.executor, "search_web", {"query": task, "limits": limits})
 
 
 class GeneralistAgent(SubAgent):
@@ -117,7 +144,7 @@ class GeneralistAgent(SubAgent):
                 "Generalist execution tools not initialized. Run `aja doctor` to check tool environment.",
                 component="GeneralistAgent"
             )
-        return self.executor.execute("terminal.exec", {"command": task, "limits": limits})
+        return _delegate_execute(self.executor, "terminal.exec", {"command": task, "limits": limits})
 
 
 AGENT_CLASSES: Dict[str, type[SubAgent]] = {

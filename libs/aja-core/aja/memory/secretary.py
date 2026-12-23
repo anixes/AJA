@@ -1,3 +1,4 @@
+import contextlib
 import os
 import uuid
 import json
@@ -543,10 +544,10 @@ class AJAMemory:
                 "to": updates["status"]
             })
             
-        # Determine completed state
-        if "result_summary" in updates or updates.get("status") in ("DONE", "FAILED"):
+        # Determine completed state — only emit MISSION_COMPLETED for terminal statuses
+        if updates.get("status") in ("DONE", "FAILED"):
             journal.emit("MISSION_COMPLETED", {
-                "success": updates.get("status") == "DONE" or updates.get("status") != "FAILED",
+                "success": updates.get("status") == "DONE",
                 "result_summary": updates.get("result_summary", "")
             })
             
@@ -562,6 +563,24 @@ class AJAMemory:
             journal.emit("MISSION_PLAN_GENERATED", {
                 "plan_id": updates.get("plan_id")
             })
+
+        # Persist scalar/metadata fields (priority, metadata_json, result_summary)
+        # onto the LanceDB projection row so GoalEngine.load_state() preserves them.
+        row_updates = {
+            k: v
+            for k, v in updates.items()
+            if k in ("status", "priority", "result_summary", "metadata_json")
+        }
+        if row_updates:
+            try:
+                table = self.db.open_table("aja_missions")
+                row_updates["updated_at"] = utc_now()
+                table.update(
+                    where=f"mission_id = {sanitize_value(mission_id)}",
+                    values=row_updates,
+                )
+            except Exception as exc:
+                logger.debug("Direct aja_missions projection update skipped for %s: %s", mission_id, exc)
 
     def get_mission(self, mission_id: str) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("aja_missions")
@@ -808,10 +827,9 @@ class AJAMemory:
         ]
         seeded = []
         for profile in defaults:
-            try:
+            # already seeded
+            with contextlib.suppress(ValueError):
                 seeded.append(self.create_worker(profile))
-            except ValueError:
-                pass  # already seeded
         return seeded
 
     # --- Worker Execution History ---
@@ -1122,11 +1140,18 @@ class AJAMemory:
     # --- Runtime Events ---
 
     def add_runtime_event(self, event: Dict[str, Any]) -> str:
+        raw_status = event.get("status", True)
+        if isinstance(raw_status, bool):
+            status_bool = raw_status
+        else:
+            status_bool = str(raw_status).strip().lower() not in (
+                "failed", "error", "denied", "rejected", "expired", "false", "0"
+            )
         return self.record_scheduler_event(
-            kind=event.get("event_type", "INFO"),
-            target=event.get("tool", "system"),
+            kind=event.get("event_type") or event.get("kind") or "INFO",
+            target=event.get("tool") or event.get("target") or "system",
             metadata=event,
-            status=True,
+            status=status_bool,
         )
 
     def record_scheduler_event(

@@ -240,11 +240,15 @@ class Replanner:
             uncertainty=node.uncertainty,
         )
 
-        # Reroute successors to depend on child_b instead of original node
+        # Reroute successors to depend on and read inputs from child_b instead of original node
         for other in self.graph.nodes:
             if node.id in other.dependencies:
                 other.dependencies = [
                     child_b_id if d == node.id else d for d in other.dependencies
+                ]
+            if node.id in other.inputs:
+                other.inputs = [
+                    child_b_id if i == node.id else i for i in other.inputs
                 ]
 
         self.graph.nodes.extend([child_a, child_b])
@@ -280,11 +284,9 @@ class Replanner:
         while changed:
             changed = False
             for node in self.graph.nodes:
-                if node.id not in scope_ids:
-                    # If any dependency is in the scope, this node is in the scope
-                    if any(dep in scope_ids for dep in node.dependencies):
-                        scope_ids.add(node.id)
-                        changed = True
+                if node.id not in scope_ids and any(dep in scope_ids for dep in node.dependencies):
+                    scope_ids.add(node.id)
+                    changed = True
                         
         return [n for n in self.graph.nodes if n.id in scope_ids]
 
@@ -345,7 +347,27 @@ class Replanner:
         
         # Keep nodes that are not in the old scope
         preserved_nodes = [n for n in self.graph.nodes if n.id not in old_ids]
-        
+        preserved_ids = {n.id for n in preserved_nodes}
+
+        # Rename any new_subtree node IDs that collide with preserved nodes
+        rename_map: Dict[str, str] = {}
+        taken_ids = set(preserved_ids) | {n.id for n in new_subtree.nodes}
+        for n in new_subtree.nodes:
+            if n.id in preserved_ids:
+                suffix = 1
+                candidate = f"{n.id}_r{suffix}"
+                while candidate in taken_ids:
+                    suffix += 1
+                    candidate = f"{n.id}_r{suffix}"
+                rename_map[n.id] = candidate
+                taken_ids.add(candidate)
+        if rename_map:
+            for n in new_subtree.nodes:
+                if n.id in rename_map:
+                    n.id = rename_map[n.id]
+                n.dependencies = [rename_map.get(d, d) for d in n.dependencies]
+                n.inputs = [rename_map.get(i, i) for i in n.inputs]
+
         # Find the exit points of the new subtree (nodes with no successors inside the subtree)
         new_ids = {n.id for n in new_subtree.nodes}
         new_exit_nodes = []

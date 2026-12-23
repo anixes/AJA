@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -109,7 +110,14 @@ class ExecutionManager:
         """Removes a terminal session from the in-memory registry to bound memory usage."""
         with self._lock:
             session = self._sessions.get(session_id)
-            if session and session.state in {"completed", "failed", "cancelled", "timeout"}:
+            if session and session.state in {
+                "completed",
+                "failed",
+                "cancelled",
+                "timeout",
+                "cleanup_failed",
+                "crashed",
+            }:
                 self._sessions.pop(session_id, None)
 
     async def cancel(self, session_id: str) -> None:
@@ -230,6 +238,7 @@ class ExecutionManager:
 
             proc = None
             if getattr(session.request, "use_pty", False) and os.name == "nt":
+                transport = None
                 try:
                     from aja.runtime.execution.pty_windows import WindowsPTYTransport, pywinpty
                     if pywinpty is not None:
@@ -238,6 +247,9 @@ class ExecutionManager:
                         await transport.start()
                         proc = transport
                 except Exception as e:
+                    if transport is not None:
+                        with contextlib.suppress(Exception):
+                            transport.close()
                     # Graceful fallback to subprocess: MUST reset proc so a
                     # half-constructed transport is never used downstream
                     # (its StreamReader would never reach EOF -> wedge).
@@ -402,7 +414,7 @@ class ExecutionManager:
                 self._append_text(session.stderr_path, stderr + "\n")
 
             success = final_state == "completed" and exit_code == 0
-            session.state = final_state
+            await self._set_state(session, final_state, f"Execution {final_state}")
             session.result = ExecutionResult(
                 session_id=session.session_id,
                 success=success,
@@ -451,19 +463,39 @@ class ExecutionManager:
             )
 
     async def _shutdown_process(self, session: ExecutionSession, reason: ExecutionState) -> None:
+        def _close_transport() -> None:
+            proc = session.process
+            if proc is None:
+                return
+            for method_name in ("stop", "close"):
+                fn = getattr(proc, method_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        logger.debug(
+                            "Transport %s() failed for session %s",
+                            method_name,
+                            session.session_id,
+                            exc_info=True,
+                        )
+                    break
+
         await self._set_state(session, "graceful_shutdown", f"Execution {reason}: graceful shutdown")
-        terminate_tree(session.pid, force=False)
+        await asyncio.to_thread(terminate_tree, session.pid, False)
         try:
             if session.process:
                 await asyncio.wait_for(session.process.wait(), timeout=2.0)
-                session.state = reason
+                await asyncio.to_thread(_close_transport)
+                await self._set_state(session, reason, f"Execution {reason}")
                 return
         except asyncio.TimeoutError:
             pass
         except Exception:
             logger.warning("Unexpected error during graceful process shutdown on session %s", session.session_id, exc_info=True)
         await self._set_state(session, "force_kill", f"Execution {reason}: force cleanup")
-        terminate_tree(session.pid, force=True)
+        await asyncio.to_thread(terminate_tree, session.pid, True)
+        await asyncio.to_thread(_close_transport)
         if session.process:
             try:
                 await asyncio.wait_for(session.process.wait(), timeout=2.0)
@@ -471,7 +503,7 @@ class ExecutionManager:
                 pass
             except Exception:
                 logger.warning("Unexpected error during force kill on session %s", session.session_id, exc_info=True)
-        session.state = reason
+        await self._set_state(session, reason, f"Execution {reason}")
 
     async def _set_state(self, session: ExecutionSession, state: ExecutionState, message: str) -> None:
         session.state = state
@@ -511,9 +543,25 @@ class ExecutionManager:
             )
 
     async def _record_timeline(self, session: ExecutionSession, event_type: str, payload: Dict[str, Any]) -> None:
-        event = {"timestamp": utc_now(), "event_type": event_type, **payload}
+        import zlib
+
+        seq = len(session.timeline)
+        event = {
+            "timestamp": utc_now(),
+            "event_schema_version": "1.0",
+            "sequence": seq,
+            "session_id": session.session_id,
+            "event_type": event_type,
+            **payload,
+        }
+        # Ensure monotonic sequence is never overwritten by caller payload keys
+        event["sequence"] = seq
         session.timeline.append(event)
-        self._append_text(session.root / "timeline.jsonl", json.dumps(event, default=str) + "\n")
+        payload_str = json.dumps(event, default=str)
+        length = len(payload_str)
+        crc32 = zlib.crc32(payload_str.encode("utf-8")) & 0xFFFFFFFF
+        framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
+        self._append_text(session.root / "timeline.jsonl", framed_line)
 
     def _command_for_request(self, request: ExecutionRequest, workspace: Any, limits: Any) -> tuple[Any, bool]:
         if not limits.use_docker:

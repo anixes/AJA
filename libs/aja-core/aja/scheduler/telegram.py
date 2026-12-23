@@ -1,7 +1,7 @@
 import logging
 from aja.autonomy.intent_engine import intent_engine
 from aja.goals.goal_engine import goal_engine
-from aja.config import TELEGRAM_ALLOWED_USER_ID
+from aja.gateway.auth import is_user_authorized
 from aja.interface.intent_parser import parse_intent
 from aja.interface.telegram_listener import async_send_telegram_message
 from aja.runtime.events import get_shared_runtime_sink
@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 async def handle_telegram_message(text: str, user_id: str, session):
     """Legacy conversational router kept for compatibility with webhook paths."""
     
-    # Security check
-    if TELEGRAM_ALLOWED_USER_ID and str(user_id) != str(TELEGRAM_ALLOWED_USER_ID):
+    # Security check (supports comma-separated allowlist and fail-safe policy)
+    if not is_user_authorized("telegram", user_id):
         await async_send_telegram_message(user_id, "Unauthorized user.")
         return
 

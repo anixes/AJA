@@ -79,10 +79,13 @@ class Scheduler:
                 for successor_id in adj[node.id]:
                     in_degree[successor_id] -= 1
 
-        # Seed the queue with ready nodes (in_degree == 0, need work)
+        # Seed the queue with ready nodes (in_degree == 0, need work or active compound containers)
         queue = deque()
         for node in self.graph.nodes:
-            if node.status in ("PENDING", "FAILED") and in_degree[node.id] == 0:
+            if in_degree[node.id] == 0 and (
+                node.status in ("PENDING", "FAILED")
+                or (node.status == "RUNNING" and not node.is_primitive)
+            ):
                 queue.append(node.id)
 
         while queue:
@@ -103,9 +106,8 @@ class Scheduler:
                     for successor_id in adj[nid]:
                         in_degree[successor_id] -= 1
                         dep_node = node_map.get(successor_id)
-                        if dep_node and dep_node.status in ("PENDING", "FAILED"):
-                            if in_degree[successor_id] == 0:
-                                queue.append(successor_id)
+                        if dep_node and dep_node.status in ("PENDING", "FAILED") and in_degree[successor_id] == 0:
+                            queue.append(successor_id)
 
             if primitive_wave:
                 yield primitive_wave
@@ -115,9 +117,8 @@ class Scheduler:
                 for successor_id in adj[node.id]:
                     in_degree[successor_id] -= 1
                     dep_node = node_map.get(successor_id)
-                    if dep_node and dep_node.status in ("PENDING", "FAILED"):
-                        if in_degree[successor_id] == 0:
-                            queue.append(successor_id)
+                    if dep_node and dep_node.status in ("PENDING", "FAILED") and in_degree[successor_id] == 0:
+                        queue.append(successor_id)
 
     def primitive_waves(self) -> Iterator[List[PlanNode]]:
         """

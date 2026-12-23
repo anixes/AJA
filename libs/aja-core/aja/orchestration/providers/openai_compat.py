@@ -178,7 +178,12 @@ class OpenAICompatAdapter:
                     except Exception as e:
                         logger.debug("[llama_cpp] Failed to build GBNF grammar: %s", e)
         if extra_body is not None:
-            kwargs["extra_body"] = extra_body
+            if isinstance(kwargs.get("extra_body"), dict) and isinstance(extra_body, dict):
+                merged_extra = dict(kwargs["extra_body"])
+                merged_extra.update(extra_body)
+                kwargs["extra_body"] = merged_extra
+            else:
+                kwargs["extra_body"] = extra_body
 
         attempts = max(1, int(retries))
         attempt = 0
@@ -288,6 +293,18 @@ class OpenAICompatAdapter:
                     await self._sleep(attempt)
                     attempt += 1
                     continue
+
+                if (
+                    isinstance(status_code, int)
+                    and status_code in (401, 403)
+                    and getattr(self, "_raise_on_auth_error", False)
+                ):
+                    logger.error(
+                        "[%s] Auth error (%s %s): %s",
+                        self.provider, type(e).__name__, status_code,
+                        redact_secrets(str(e)),
+                    )
+                    raise
 
                 if isinstance(status_code, int) and status_code in _NON_RETRYABLE_STATUS:
                     logger.error(

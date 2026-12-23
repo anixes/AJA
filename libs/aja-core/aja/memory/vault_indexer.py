@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from aja.paths import AJAPaths
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -216,11 +217,9 @@ class VaultIndexer:
         db = self.multimodal.db
         tbl = db.open_table(self.METADATA_TABLE_NAME)
         # Delete existing row for this file_path if present
-        clean_path = file_path.replace("\\", "\\\\").replace("'", "\\'")
-        try:
+        clean_path = file_path.replace("'", "''")
+        with contextlib.suppress(Exception):
             tbl.delete(f"file_path = '{clean_path}'")
-        except Exception:
-            pass
         tbl.add([{
             "file_path": file_path,
             "sha256_hash": sha256_hash,
@@ -238,7 +237,7 @@ class VaultIndexer:
 
     def delete_file_vectors(self, file_path: str):
         """Deletes vectors from vault_multimodal_memory for a specific file."""
-        clean_path = file_path.replace("\\", "\\\\").replace("'", "\\'")
+        clean_path = file_path.replace("'", "''")
         try:
             tbl = self.multimodal.db.open_table(self.multimodal.table_name)
             tbl.delete(f"file_path = '{clean_path}'")
@@ -292,7 +291,7 @@ class VaultIndexer:
                 self.delete_file_vectors(stored_path)
                 try:
                     meta_tbl = self.multimodal.db.open_table(self.METADATA_TABLE_NAME)
-                    clean_p = stored_path.replace("\\", "\\\\").replace("'", "\\'")
+                    clean_p = stored_path.replace("'", "''")
                     meta_tbl.delete(f"file_path = '{clean_p}'")
                 except Exception:
                     pass

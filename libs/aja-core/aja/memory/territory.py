@@ -56,7 +56,7 @@ class TerritoryScanner:
             # Load from aja.json
             config_path = PROJECT_ROOT / "aja.json"
             if config_path.exists():
-                with open(config_path, "r") as f:
+                with open(config_path, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
                     self.territories = cfg.get("territories", [])
             else:

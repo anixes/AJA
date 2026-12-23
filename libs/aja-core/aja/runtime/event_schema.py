@@ -10,7 +10,9 @@ EVENT_SCHEMAS: Dict[str, Dict[str, str]] = {
     "EXECUTION_PROCESS_EXITED":  {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_WORKSPACE_CREATED":{"introduced": "1.0", "current": "1.0"},
     "EXECUTION_STDOUT":          {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_STDOUT_LINE":     {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_STDERR":          {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_STDERR_LINE":     {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_ERROR":           {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_SESSION_FINISHED": {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_ACTIVITY":        {"introduced": "1.0", "current": "1.0"},
@@ -34,7 +36,7 @@ EVENT_SCHEMAS: Dict[str, Dict[str, str]] = {
 
 # Reducers for versioned execution session rehydration
 def reduce_state_changed_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    target_state = event.get("to")
+    target_state = event.get("to") or (event.get("metadata") or {}).get("state")
     if target_state:
         session.transition_to(target_state)
 
@@ -42,10 +44,13 @@ def reduce_session_crashed_v1_0(session: Any, event: Dict[str, Any], context: Di
     session.state = "crashed"
 
 def reduce_process_started_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    session.pid = event.get("pid")
+    session.pid = event.get("pid") if event.get("pid") is not None else (event.get("metadata") or {}).get("pid")
 
 def reduce_process_exited_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    session.returncode = event.get("exit_code")
+    code = event.get("exit_code")
+    if code is None:
+        code = (event.get("metadata") or {}).get("exit_code")
+    session.returncode = code
 
 def reduce_workspace_created_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
     workspace_data = event.get("workspace")
@@ -61,19 +66,26 @@ def reduce_workspace_created_v1_0(session: Any, event: Dict[str, Any], context: 
             session.workspace = WorkspaceSnapshot(**filtered)
 
 def reduce_stdout_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    line = event.get("line", "")
+    line = event.get("line")
+    if line is None:
+        line = (event.get("metadata") or {}).get("line", "")
     context.setdefault("stdout_chunks", []).append(line)
 
 def reduce_stderr_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    line = event.get("line", "")
+    line = event.get("line")
+    if line is None:
+        line = (event.get("metadata") or {}).get("line", "")
     context.setdefault("stderr_chunks", []).append(line)
 
 def reduce_error_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
-    context["error"] = event.get("error")
+    context["error"] = event.get("error") or (event.get("metadata") or {}).get("error")
 
 def reduce_session_finished_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
     session.ended_at = event.get("timestamp")
-    context["duration_ms"] = event.get("duration_ms", 0)
+    dur = event.get("duration_ms")
+    if dur is None:
+        dur = (event.get("metadata") or {}).get("duration_ms", 0)
+    context["duration_ms"] = dur
 
 def reduce_workspace_diff_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
     """No-op: workspace diff is loaded separately from workspace_diff.json."""
@@ -91,6 +103,14 @@ def reduce_workspace_cleanup_failed_v1_0(session: Any, event: Dict[str, Any], co
     # Handled by final_state setting in manager.py
     pass
 
+def reduce_stdout_line_noop_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
+    """No-op: ExecutionManager emits both EXECUTION_STDOUT_LINE and EXECUTION_STDOUT."""
+    pass
+
+def reduce_stderr_line_noop_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
+    """No-op: ExecutionManager emits both EXECUTION_STDERR_LINE and EXECUTION_STDERR."""
+    pass
+
 REDUCERS: Dict[Tuple[str, str], Callable[[Any, Dict[str, Any], Dict[str, Any]], None]] = {
     ("EXECUTION_STATE_CHANGED", "1.0"): reduce_state_changed_v1_0,
     ("EXECUTION_SESSION_CRASHED", "1.0"): reduce_session_crashed_v1_0,
@@ -98,7 +118,9 @@ REDUCERS: Dict[Tuple[str, str], Callable[[Any, Dict[str, Any], Dict[str, Any]], 
     ("EXECUTION_PROCESS_EXITED", "1.0"): reduce_process_exited_v1_0,
     ("EXECUTION_WORKSPACE_CREATED", "1.0"): reduce_workspace_created_v1_0,
     ("EXECUTION_STDOUT", "1.0"): reduce_stdout_v1_0,
+    ("EXECUTION_STDOUT_LINE", "1.0"): reduce_stdout_line_noop_v1_0,
     ("EXECUTION_STDERR", "1.0"): reduce_stderr_v1_0,
+    ("EXECUTION_STDERR_LINE", "1.0"): reduce_stderr_line_noop_v1_0,
     ("EXECUTION_ERROR", "1.0"): reduce_error_v1_0,
     ("EXECUTION_SESSION_FINISHED", "1.0"): reduce_session_finished_v1_0,
     ("EXECUTION_WORKSPACE_DIFF", "1.0"): reduce_workspace_diff_v1_0,

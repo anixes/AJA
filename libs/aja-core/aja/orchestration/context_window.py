@@ -18,6 +18,7 @@ import json
 import os
 import re
 from typing import List, Dict, Optional, Any
+import contextlib
 
 # Lazy-import AJA config at module level so tests can patch `CONFIG` directly.
 # Silently set to None if unavailable (test isolation, fresh installs, etc.).
@@ -330,10 +331,8 @@ def compress_history(
     if system_prompt:
         overhead += estimate_tokens(system_prompt)
     if tools:
-        try:
+        with contextlib.suppress(Exception):
             overhead += estimate_tokens(json.dumps(tools))
-        except Exception:
-            pass
 
     # If overhead not explicitly provided, apply realistic reserve for models with small windows
     if overhead == 0 and is_small_window:

@@ -65,13 +65,12 @@ def resolve_symbol_context(symbol_name: str, workspace_root: Optional[Path] = No
             lines = source.splitlines()
 
             for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    if node.name == symbol_name:
-                        start_line = node.lineno
-                        end_line = getattr(node, "end_lineno", start_line + 20)
-                        extracted = lines[start_line - 1 : end_line]
-                        formatted = [f"{start_line + i:4d}: {line}" for i, line in enumerate(extracted)]
-                        matches.append((py_path, start_line, end_line, "\n".join(formatted)))
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol_name:
+                    start_line = node.lineno
+                    end_line = getattr(node, "end_lineno", start_line + 20)
+                    extracted = lines[start_line - 1 : end_line]
+                    formatted = [f"{start_line + i:4d}: {line}" for i, line in enumerate(extracted)]
+                    matches.append((py_path, start_line, end_line, "\n".join(formatted)))
         except Exception:
             continue
 

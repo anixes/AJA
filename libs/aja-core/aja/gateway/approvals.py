@@ -15,6 +15,7 @@ their own allowlist semantics) BEFORE calling resolve_approval().
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 import uuid
@@ -35,11 +36,29 @@ _TERMINAL_OR_ACTIVE_STATUSES = {"ACTIVE", "DONE", "FAILED", "REJECTED"}
 # No guard lock around setdefault: it is atomic under the GIL and contains no
 # await point, and a module-level asyncio.Lock would bind to whichever event
 # loop first awaited it (breaking every later fresh-loop caller).
-_mission_locks: Dict[str, asyncio.Lock] = {}
+_mission_locks: Dict[str, tuple[asyncio.Lock, int]] = {}
 
 
-def _mission_lock(mission_id: str) -> asyncio.Lock:
-    return _mission_locks.setdefault(mission_id, asyncio.Lock())
+@asynccontextmanager
+async def _mission_lock(mission_id: str):
+    entry = _mission_locks.get(mission_id)
+    if entry is None:
+        lock = asyncio.Lock()
+        count = 1
+    else:
+        lock, count = entry[0], entry[1] + 1
+    _mission_locks[mission_id] = (lock, count)
+    try:
+        async with lock:
+            yield
+    finally:
+        cur = _mission_locks.get(mission_id)
+        if cur is not None:
+            cur_lock, cur_count = cur
+            if cur_count <= 1:
+                _mission_locks.pop(mission_id, None)
+            else:
+                _mission_locks[mission_id] = (cur_lock, cur_count - 1)
 
 
 def _parse_expiry(value) -> Optional[datetime]:
@@ -137,19 +156,18 @@ async def _resolve_claimed(
 
     if action == "approve":
         try:
-            # Update mission status to ACTIVE to signal GoalEngine to resume
             await asyncio.to_thread(memory.update_mission, mission_id, {"status": "ACTIVE"})
-            table = memory.db.open_table("aja_runtime_events")
             await asyncio.to_thread(
-                table.add,
-                [
-                    _journal_event(
-                        "NODE_APPROVED",
-                        mission_id,
-                        f"User approved mission {mission_id}",
-                        "SUCCESS",
-                    )
-                ],
+                lambda: memory.db.open_table("aja_runtime_events").add(
+                    [
+                        _journal_event(
+                            "NODE_APPROVED",
+                            mission_id,
+                            f"User approved mission {mission_id}",
+                            "SUCCESS",
+                        )
+                    ]
+                )
             )
         except Exception as e:
             logger.exception("Approval transition failed for %s", mission_id)
@@ -163,17 +181,17 @@ async def _resolve_claimed(
     # Reject
     try:
         await asyncio.to_thread(memory.update_mission, mission_id, {"status": "REJECTED"})
-        table = memory.db.open_table("aja_runtime_events")
         await asyncio.to_thread(
-            table.add,
-            [
-                _journal_event(
-                    "NODE_REJECTED",
-                    mission_id,
-                    f"User rejected mission {mission_id}",
-                    "ERROR",
-                )
-            ],
+            lambda: memory.db.open_table("aja_runtime_events").add(
+                [
+                    _journal_event(
+                        "NODE_REJECTED",
+                        mission_id,
+                        f"User rejected mission {mission_id}",
+                        "ERROR",
+                    )
+                ]
+            )
         )
     except Exception as e:
         logger.exception("Rejection transition failed for %s", mission_id)

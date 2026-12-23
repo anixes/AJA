@@ -24,7 +24,11 @@ class _LazyManagerProxy:
 
 
 _manager = _LazyManagerProxy()
-_rules_table_ready = False
+_rules_table_db_key = None
+
+
+def _sql_escape(value: str) -> str:
+    return str(value).replace("'", "''")
 
 _RULES_SCHEMA = pa.schema([
     ("rule_id", pa.string()),
@@ -36,15 +40,17 @@ _RULES_SCHEMA = pa.schema([
 ])
 
 def _ensure_rules_table():
-    global _rules_table_ready
-    if _rules_table_ready:
+    global _rules_table_db_key
+    db = _manager.db
+    db_key = (id(db), str(getattr(db, "uri", "")))
+    if _rules_table_db_key == db_key:
         return
-    existing = _manager.db.list_tables()
+    existing = db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "decision_rules" not in existing:
-        _manager.db.create_table("decision_rules", schema=_RULES_SCHEMA)
-    _rules_table_ready = True
+        db.create_table("decision_rules", schema=_RULES_SCHEMA)
+    _rules_table_db_key = db_key
 
 _AUTH_PATTERNS = re.compile(r"(authentication|auth|unauthorized|401|403|invalid.?api.?key|token.?expired|forbidden)", re.I)
 _RATE_PATTERNS = re.compile(r"(rate.?limit|429|too.?many.?request|quota.?exceeded|throttl)", re.I)
@@ -54,10 +60,14 @@ _INPUT_PATTERNS = re.compile(r"(invalid.?input|bad.?request|400|validation.?erro
 
 def classify_failure(error: str, result: str = "") -> str:
     combined = f"{error} {result}"
-    if _AUTH_PATTERNS.search(combined): return "AUTH_ERROR"
-    if _RATE_PATTERNS.search(combined): return "RATE_LIMIT"
-    if _TOOL_PATTERNS.search(combined): return "TOOL_NOT_FOUND"
-    if _INPUT_PATTERNS.search(combined): return "INVALID_INPUT"
+    if _AUTH_PATTERNS.search(combined):
+        return "AUTH_ERROR"
+    if _RATE_PATTERNS.search(combined):
+        return "RATE_LIMIT"
+    if _TOOL_PATTERNS.search(combined):
+        return "TOOL_NOT_FOUND"
+    if _INPUT_PATTERNS.search(combined):
+        return "INVALID_INPUT"
     return "GENERAL"
 
 
@@ -68,7 +78,7 @@ def create_rule(pattern: str, condition_type: str, condition_payload: Dict[str, 
         _ensure_rules_table()
         table = _manager.db.open_table("decision_rules")
         existing = table.search().where(
-            f"pattern = '{pattern}' AND condition_type = '{condition_type}' AND action = '{action}'"
+            f"pattern = '{_sql_escape(pattern)}' AND condition_type = '{_sql_escape(condition_type)}' AND action = '{_sql_escape(action)}'"
         ).limit(1).to_list()
         if existing:
             return  # idempotent
@@ -122,7 +132,7 @@ def check_rules_for_failure(condition_type: str) -> Optional[str]:
     try:
         _ensure_rules_table()
         table = _manager.db.open_table("decision_rules")
-        results = table.search().where(f"condition_type = '{condition_type}'").to_list()
+        results = table.search().where(f"condition_type = '{_sql_escape(condition_type)}'").to_list()
         if results:
             return results[-1]["action"]  # latest rule
     except Exception as e:

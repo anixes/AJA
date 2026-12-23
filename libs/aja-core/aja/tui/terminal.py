@@ -102,10 +102,8 @@ def read_key(timeout: float = 0.05) -> Optional[str]:
                 raise KeyboardInterrupt
             return ch
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-            except Exception:
-                pass
 
 
 @contextlib.contextmanager

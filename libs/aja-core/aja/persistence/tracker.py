@@ -49,7 +49,13 @@ def get_events_by_task_id(task_id: str) -> list:
         all_rows = table.to_arrow().to_pylist()
         results = []
         for row in all_rows:
-            data = json.loads(row.get("message", "{}"))
+            raw_msg = row.get("message", "")
+            try:
+                data = json.loads(raw_msg) if isinstance(raw_msg, str) and raw_msg.startswith("{") else {}
+            except (ValueError, TypeError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
             if data.get("task_id") == task_id or data.get("objective") == task_id:
                 results.append(
                     {

@@ -21,6 +21,7 @@ from typing import Optional, Set
 from aja.gateway.server import run_gateway
 from aja.runtime.autonomous_loop import main_loop
 from aja.scheduler.cron_scheduler import CronScheduler
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +54,14 @@ def _install_signal_handlers(stop_event: asyncio.Event):
         loop.call_soon_threadsafe(stop_event.set)
 
     def _cleanup() -> None:
+        import contextlib
+
         for sig, previous in _restorers:
-            try:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError, OSError):
                 loop.remove_signal_handler(sig)
-                if previous is not None:
+            if previous is not None:
+                with contextlib.suppress(ValueError, OSError):
                     signal.signal(sig, previous)
-            except (NotImplementedError, RuntimeError, ValueError, OSError):
-                pass
 
     registered_any = False
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -139,13 +141,11 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
     except Exception as exc:
         logger.warning("File watcher startup skipped: %s", exc)
 
-    # Register workflow schedules from ~/.aja/workflows/
+    # Register workflow schedules from DATA_DIR/workflows/
     try:
-        import platformdirs
+        from aja.config import DATA_DIR
 
-        workflows_dir = Path(
-            platformdirs.user_data_dir("AJA", "Anixes")
-        ) / "workflows"
+        workflows_dir = DATA_DIR / "workflows"
         if workflows_dir.is_dir():
             from aja.automation.workflow import load_workflows
             from aja.automation.context import WorkflowContext
@@ -215,7 +215,5 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
 
 
 if __name__ == "__main__":
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(serve())
-    except KeyboardInterrupt:
-        pass

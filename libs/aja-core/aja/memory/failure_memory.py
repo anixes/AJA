@@ -435,4 +435,28 @@ class FailureMemory:
             logger.debug("[FailureMemory] Clear table failed: %s", exc)
 
 
-failure_memory = FailureMemory()
+class _LazyFailureMemory:
+    """Defer LanceDB connection/table creation until first attribute access."""
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "_instance", None)
+
+    def _get(self) -> FailureMemory:
+        inst = object.__getattribute__(self, "_instance")
+        if inst is None:
+            inst = FailureMemory()
+            object.__setattr__(self, "_instance", inst)
+        return inst
+
+    def __getattr__(self, name: str):
+        return getattr(self._get(), name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._get(), name, value)
+
+    def __repr__(self) -> str:
+        inst = object.__getattribute__(self, "_instance")
+        return repr(inst) if inst is not None else "<LazyFailureMemory (uninitialized)>"
+
+
+failure_memory = _LazyFailureMemory()

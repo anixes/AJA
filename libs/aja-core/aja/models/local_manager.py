@@ -91,9 +91,8 @@ def _load_config() -> Dict[str, Any]:
     lock_path = cfg_path.parent / f".{cfg_path.name}.lock"
     try:
         import filelock
-        with filelock.FileLock(str(lock_path), timeout=5):
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                return json.load(f)
+        with filelock.FileLock(str(lock_path), timeout=5), open(cfg_path, "r", encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -103,18 +102,38 @@ def _load_config() -> Dict[str, Any]:
 
 
 def _save_config(data: Dict[str, Any]) -> None:
-    """Safely save aja.json with cross-process file locking."""
+    """Safely save aja.json atomically under a cross-process file lock."""
+    import tempfile
+
     cfg_path = _resolve_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = cfg_path.parent / f".{cfg_path.name}.lock"
+
+    def _atomic_write() -> None:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".aja_cfg.", suffix=".tmp", dir=str(cfg_path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, cfg_path)
+        except Exception:
+            import contextlib
+
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
     try:
         import filelock
-        with filelock.FileLock(str(lock_path), timeout=10):
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4)
-    except Exception:
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
+    except ImportError:
+        _atomic_write()
+        return
+
+    with filelock.FileLock(str(lock_path), timeout=10):
+        _atomic_write()
 
 
 @dataclass

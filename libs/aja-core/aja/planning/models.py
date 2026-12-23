@@ -172,7 +172,7 @@ class PlanNode(BaseModel):
         
         # Effect Healing: LLMs often put logic in 'outputs' instead of 'effects'
         if not d.get("effects") and d.get("outputs"):
-            d["effects"] = {k: True for k in d["outputs"]}
+            d["effects"] = dict.fromkeys(d["outputs"], True)
             
         return cls.model_validate(d)
 
@@ -186,6 +186,7 @@ class PlanGraph(BaseModel):
 
     goal: str
     nodes: List[PlanNode] = Field(default_factory=list)
+    confidence: Optional[float] = None
 
     def __init__(self, *args, **kwargs):
         if args:
@@ -303,10 +304,12 @@ class PlanGraph(BaseModel):
                     visited = set()
                     while to_check:
                         curr_id = to_check.pop(0)
-                        if curr_id in visited: continue
+                        if curr_id in visited:
+                            continue
                         visited.add(curr_id)
                         curr_node = graph.node_by_id(curr_id)
-                        if not curr_node: continue
+                        if not curr_node:
+                            continue
                         if curr_node.is_primitive:
                             leaves.append(curr_id)
                         else:

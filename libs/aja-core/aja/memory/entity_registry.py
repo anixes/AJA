@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+import contextlib
 
 
 @dataclass
@@ -140,10 +141,8 @@ class EntityRegistry:
                     os.fsync(f.fileno())
             except Exception:
                 # Clean up temp file on error
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(tmp_path)
-                except OSError:
-                    pass
                 raise
 
             # Atomic replace

@@ -34,7 +34,8 @@ def _pid_alive(pid: int) -> bool:
                 PROCESS_QUERY_LIMITED_INFORMATION, False, pid
             )
             if not handle:
-                return False
+                ERROR_ACCESS_DENIED = 5
+                return ctypes.GetLastError() == ERROR_ACCESS_DENIED
             try:
                 exit_code = ctypes.c_ulong()
                 if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
@@ -43,6 +44,8 @@ def _pid_alive(pid: int) -> bool:
             finally:
                 kernel32.CloseHandle(handle)
         os.kill(pid, 0)
+        return True
+    except PermissionError:
         return True
     except (OSError, AttributeError, ValueError):
         return False

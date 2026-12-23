@@ -127,10 +127,20 @@ class MCPClientManager:
             },
         }
 
+        import os
+        import shutil
+
+        cmd = server_cfg["command"]
+        resolved_cmd = shutil.which(cmd) or cmd
+        proc_env = None
+        if server_cfg.get("env"):
+            proc_env = {**os.environ, **{str(k): str(v) for k, v in server_cfg["env"].items()}}
+
         # Stateless spawn: one-shot invocation or piped process
         proc = await asyncio.create_subprocess_exec(
-            server_cfg["command"],
+            resolved_cmd,
             *server_cfg["args"],
+            env=proc_env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

@@ -25,6 +25,7 @@ class ACPBridge:
         self.handlers: Dict[str, Callable] = {}
         self.pending_requests: Dict[str, queue.Queue] = {}
         self._stop_event = threading.Event()
+        self._write_lock = threading.Lock()
 
     def register_handler(self, method: str, handler: Callable):
         self.handlers[method] = handler
@@ -51,14 +52,18 @@ class ACPBridge:
         self._write(msg)
         
         try:
-            return q.get(timeout=timeout)
+            is_err, payload = q.get(timeout=timeout)
+            if is_err:
+                raise payload
+            return payload
         finally:
-            del self.pending_requests[req_id]
+            self.pending_requests.pop(req_id, None)
 
     def _write(self, msg: Dict[str, Any]):
-        json.dump(msg, self.output_stream)
-        self.output_stream.write("\n")
-        self.output_stream.flush()
+        with self._write_lock:
+            json.dump(msg, self.output_stream)
+            self.output_stream.write("\n")
+            self.output_stream.flush()
 
     def listen(self):
         """Main loop for reading from input stream."""
@@ -93,9 +98,9 @@ class ACPBridge:
             q = self.pending_requests.get(msg_id)
             if q:
                 if "result" in msg:
-                    q.put(msg["result"])
+                    q.put((False, msg["result"]))
                 elif "error" in msg:
-                    q.put(Exception(msg["error"].get("message", "Unknown error")))
+                    q.put((True, Exception(msg["error"].get("message", "Unknown error"))))
 
     def stop(self):
         self._stop_event.set()

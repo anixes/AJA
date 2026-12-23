@@ -337,9 +337,10 @@ class GoalEngine:
             updates = {
                 "status": g.status,
                 "priority": g.priority,
-                "result_summary": g.progress.get("current_state", ""),
                 "metadata_json": json.dumps(g.to_dict()),
             }
+            if g.status in ("DONE", "FAILED"):
+                updates["result_summary"] = g.progress.get("current_state", "")
             self.memory.update_mission(g.id, updates)
 
     def load_state(self):
@@ -529,8 +530,10 @@ class GoalEngine:
     async def _step_executing(self, goal: Goal):
         plan = goal.plan
         nodes = []
-        if hasattr(plan, "nodes"):
-            nodes = plan.nodes
+        if hasattr(plan, "primitive_nodes"):
+            nodes = plan.primitive_nodes()
+        elif hasattr(plan, "nodes"):
+            nodes = [n for n in plan.nodes if getattr(n, "node_type", "primitive") != "compound"]
         elif isinstance(plan, list) and plan:
             nodes = plan
 
@@ -564,22 +567,29 @@ class GoalEngine:
             return
 
         import anyio
+        import asyncio
         from aja.orchestration.swarm import SwarmEngine
+
+        state_lock = anyio.Lock()
 
         async def _run_single_node(node):
             node_id = getattr(node, "id", "node_0")
             task_str = getattr(node, "task", goal.objective)
 
             # Safety & Risk check
-            risk = getattr(node, "risk", 0.5)
+            raw_risk = getattr(node, "risk", None)
+            risk = 0.5 if raw_risk is None else raw_risk
+            async with state_lock:
+                completed_snapshot = list(goal.progress.get("completed_steps", []))
             state = {
-                "completed_steps": goal.progress.get("completed_steps", []),
+                "completed_steps": completed_snapshot,
                 "system_operational": True,
             }
             if plan and hasattr(plan, "goal"):
-                verify_plan(plan, state=state)
+                await asyncio.to_thread(verify_plan, plan, state)
             c_score = critic_score(plan, critique_plan(plan, {})) if (plan and hasattr(plan, "nodes")) else 1.0
-            confidence = getattr(plan, "confidence", max(0.0, c_score * (1.0 - risk * 0.5)))
+            raw_confidence = getattr(plan, "confidence", None)
+            confidence = max(0.0, c_score * (1.0 - risk * 0.5)) if raw_confidence is None else raw_confidence
 
             if c_score == 0 and risk == 0.5 and self._is_safe_read_only(goal.objective):
                 confidence = 0.75
@@ -590,7 +600,8 @@ class GoalEngine:
                     "High risk / low confidence task requires approval.",
                     mission_id=goal.id,
                 )
-                self.paused_mission_ids.add(goal.id)
+                async with state_lock:
+                    self.paused_mission_ids.add(goal.id)
                 return
 
             print(f"\n[GoalEngine] Executing Node [{node_id}]: {task_str}")
@@ -599,31 +610,36 @@ class GoalEngine:
                 engine = SwarmEngine()
                 result = await engine.execute_direct(task_str)
 
-                if "node_outputs" not in goal.progress:
-                    goal.progress["node_outputs"] = {}
-                goal.progress["node_outputs"][node_id] = {"success": True, "result": str(result) if result else "OK"}
+                async with state_lock:
+                    if "node_outputs" not in goal.progress:
+                        goal.progress["node_outputs"] = {}
+                    goal.progress["node_outputs"][node_id] = {"success": True, "result": str(result) if result else "OK"}
 
-                self.update_goal_state(goal, {"success": True}, node_id)
-                goal.current_node_index = len(goal.progress.get("completed_steps", []))
-                goal.retries = 0
-                self.save_state()
+                    self.update_goal_state(goal, {"success": True}, node_id)
+                    goal.current_node_index = len(goal.progress.get("completed_steps", []))
+                    goal.retries = 0
+                    self.save_state()
 
             except Exception as e:
                 print(f"[GoalEngine] Execution failed for node {node_id}: {str(e)}")
-                self.update_goal_state(goal, {"success": False, "error": str(e)}, node_id)
+                should_escalate = False
+                async with state_lock:
+                    self.update_goal_state(goal, {"success": False, "error": str(e)}, node_id)
 
-                if goal.retries <= self.max_retries:
-                    print(f"[GoalEngine] Node {node_id} retry {goal.retries}/{self.max_retries} scheduled.")
-                elif goal.replan_count < goal.max_replans:
-                    print(f"[GoalEngine] Node {node_id} retries exhausted. Triggering re-plan ({goal.replan_count + 1}/{goal.max_replans}).")
-                    goal.replan_count += 1
-                    goal.retries = 0
-                    goal.status = "PENDING"
-                    self.save_state()
-                else:
-                    print(f"[GoalEngine] Goal {goal.objective} max re-plans reached. Marking FAILED.")
-                    goal.status = "FAILED"
-                    self.save_state()
+                    if goal.retries <= self.max_retries:
+                        print(f"[GoalEngine] Node {node_id} retry {goal.retries}/{self.max_retries} scheduled.")
+                    elif goal.replan_count < goal.max_replans:
+                        print(f"[GoalEngine] Node {node_id} retries exhausted. Triggering re-plan ({goal.replan_count + 1}/{goal.max_replans}).")
+                        goal.replan_count += 1
+                        goal.retries = 0
+                        goal.status = "PENDING"
+                        self.save_state()
+                    else:
+                        print(f"[GoalEngine] Goal {goal.objective} max re-plans reached. Marking FAILED.")
+                        goal.status = "FAILED"
+                        self.save_state()
+                        should_escalate = True
+                if should_escalate:
                     self.escalate_to_user(f"Goal {goal.objective} repeatedly failed after max re-plans.", mission_id=goal.id)
 
         from aja.workspace.context import workspace_scope

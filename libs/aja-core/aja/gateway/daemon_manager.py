@@ -69,6 +69,7 @@ class DaemonManager:
         else:
             creationflags = 0
 
+        self.log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_file, "a", encoding="utf-8") as log_handle:
             # Spawn gateway and worker as child processes
             gateway_proc = subprocess.Popen(

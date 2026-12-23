@@ -14,7 +14,7 @@ class _LazyManagerProxy:
 
 
 _manager = _LazyManagerProxy()
-_feedback_table_ready = False
+_feedback_table_db_key = None
 
 _FEEDBACK_SCHEMA = pa.schema([
     ("objective_hash", pa.string()),
@@ -30,15 +30,17 @@ _FEEDBACK_SCHEMA = pa.schema([
 
 
 def _ensure_feedback_table():
-    global _feedback_table_ready
-    if _feedback_table_ready:
+    global _feedback_table_db_key
+    db = _manager.db
+    db_key = (id(db), str(getattr(db, "uri", "")))
+    if _feedback_table_db_key == db_key:
         return
-    existing = _manager.db.list_tables()
+    existing = db.list_tables()
     if hasattr(existing, "tables"):
         existing = existing.tables
     if "decision_logs" not in existing:
-        _manager.db.create_table("decision_logs", schema=_FEEDBACK_SCHEMA)
-    _feedback_table_ready = True
+        db.create_table("decision_logs", schema=_FEEDBACK_SCHEMA)
+    _feedback_table_db_key = db_key
 
 
 def get_objective_hash(objective: str) -> str:

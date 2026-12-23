@@ -14,6 +14,7 @@ import threading
 import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import contextlib
 
 try:
     from openai import AsyncOpenAI
@@ -88,10 +89,8 @@ async def _close_best_effort(client: Any) -> None:
 def _close_client_off_loop(client: Any) -> None:
     """Run async client close in a dedicated throwaway loop (safe when another loop is running)."""
     def _worker() -> None:
-        try:
+        with contextlib.suppress(Exception):
             asyncio.run(_close_best_effort(client))
-        except Exception:
-            pass
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
@@ -127,10 +126,8 @@ def _close_client_safely(client: Any, loop_ref: Optional[weakref.ref] = None) ->
     # never schedule aclose() onto an unrelated running loop (AsyncHttpxClientWrapper
     # transport teardown raises RuntimeError('Event loop is closed') on that loop).
     if running_loop is None:
-        try:
+        with contextlib.suppress(Exception):
             asyncio.run(_close_best_effort(client))
-        except Exception:
-            pass
     else:
         _close_client_off_loop(client)
 

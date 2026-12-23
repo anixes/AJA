@@ -417,4 +417,28 @@ class ExperienceStore:
             logger.debug("[ExperienceStore] Clear table failed: %s", exc)
 
 
-experience_store = ExperienceStore()
+class _LazyExperienceStore:
+    """Defer LanceDB connection/table creation until first attribute access."""
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "_instance", None)
+
+    def _get(self) -> ExperienceStore:
+        inst = object.__getattribute__(self, "_instance")
+        if inst is None:
+            inst = ExperienceStore()
+            object.__setattr__(self, "_instance", inst)
+        return inst
+
+    def __getattr__(self, name: str):
+        return getattr(self._get(), name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._get(), name, value)
+
+    def __repr__(self) -> str:
+        inst = object.__getattribute__(self, "_instance")
+        return repr(inst) if inst is not None else "<LazyExperienceStore (uninitialized)>"
+
+
+experience_store = _LazyExperienceStore()

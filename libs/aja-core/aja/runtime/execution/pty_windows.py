@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -50,11 +51,16 @@ class WindowsPTYTransport(ExecutionTransport):
 
     async def start(self) -> None:
         # pywinpty 3.x: spawn(appname, cmdline=None, cwd=None, env=None) —
-        # appname is positional-required; the full command line is accepted.
+        # env must be a `\0`-separated "name=value" string (or None), NOT a dict.
+        env_arg = None
+        if isinstance(self.env, dict) and self.env:
+            env_arg = "\0".join(f"{k}={v}" for k, v in self.env.items())
+        elif isinstance(self.env, str):
+            env_arg = self.env
         self.pty.spawn(
             self.cmd,
             cwd=self.cwd,
-            env=self.env
+            env=env_arg,
         )
         self.pid = self.pty.pid
         
@@ -65,11 +71,9 @@ class WindowsPTYTransport(ExecutionTransport):
             def __init__(self, pty):
                 self.pty = pty
             def write(self, data: bytes):
-                try:
+                # Best effort: PTY handle may already be closed if process terminated
+                with contextlib.suppress(Exception):
                     self.pty.write(data.decode('utf-8'))
-                except Exception:
-                    # Best effort: PTY handle may already be closed if process terminated
-                    pass
             async def drain(self):
                 pass
             def close(self):
@@ -78,23 +82,25 @@ class WindowsPTYTransport(ExecutionTransport):
         self.stdin = PTYWriter(self.pty)
 
     async def _read_loop(self) -> None:
-        while not self._cancelled and not self._closed:
-            try:
-                # Non-blocking native read (blocking=True would park the
-                # threadpool worker forever after child exit, since ConPTY
-                # keeps the output handle open until close()).
-                data = await asyncio.to_thread(self._safe_pty_read)
-                if not data:
-                    if not getattr(self, 'pty', None) or not self.pty.isalive() or self._cancelled or self._closed:
-                        break
-                    await asyncio.sleep(0.05)
-                    continue
-                self.stdout.feed_data(data.encode('utf-8'))
-            except Exception as exc:
-                # Expected on process exit / handle closure
-                logger.debug("ConPTY read loop terminated: %s", exc)
-                break
-        self.stdout.feed_eof()
+        try:
+            while not self._cancelled and not self._closed:
+                try:
+                    # Non-blocking native read (blocking=True would park the
+                    # threadpool worker forever after child exit, since ConPTY
+                    # keeps the output handle open until close()).
+                    data = await asyncio.to_thread(self._safe_pty_read)
+                    if not data:
+                        if not getattr(self, 'pty', None) or not self.pty.isalive() or self._cancelled or self._closed:
+                            break
+                        await asyncio.sleep(0.05)
+                        continue
+                    self.stdout.feed_data(data.encode('utf-8'))
+                except Exception as exc:
+                    # Expected on process exit / handle closure
+                    logger.debug("ConPTY read loop terminated: %s", exc)
+                    break
+        finally:
+            self.stdout.feed_eof()
 
     def _safe_pty_read(self) -> Optional[str]:
         # Serialize against _cleanup_native: if cleanup already closed or is
@@ -148,20 +154,30 @@ class WindowsPTYTransport(ExecutionTransport):
             # unblocks it. Never wait indefinitely for the io lock here.
             locked = self._io_lock.acquire(timeout=0.5)
             try:
-                try:
-                    pty.close()
-                except Exception:
-                    # Best effort: handle may already be invalid or closed
-                    pass
+                # pywinpty 3.x PTY has cancel_io() (no close()); cancelling IO
+                # and dropping the reference lets Rust Drop release the ConPTY handle.
+                with contextlib.suppress(Exception):
+                    if hasattr(pty, "cancel_io"):
+                        pty.cancel_io()
+                    elif hasattr(pty, "close"):
+                        pty.close()
             finally:
                 if locked:
                     self._io_lock.release()
+                del pty
 
         # Only now cancel/wait on the loops: with the handle gone, any blocked
         # native read has already errored out and the tasks can wind down.
+        # Use call_soon_threadsafe so calling stop()/close() from a worker
+        # thread wakes the event loop safely.
         for task in (self._read_task, self._poll_task):
             if task is not None and not task.done():
-                task.cancel()
+                try:
+                    loop = task.get_loop()
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:
+                    pass
 
     # Alias kept for callers of the previous name.
     def _teardown(self) -> None:
@@ -169,6 +185,15 @@ class WindowsPTYTransport(ExecutionTransport):
 
     def stop(self) -> None:
         self._cleanup_native()
+        try:
+            loop = getattr(self._exited, "_loop", None)
+            if loop is None and self._read_task is not None:
+                loop = self._read_task.get_loop()
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._exited.set)
+                return
+        except RuntimeError:
+            pass
         self._exited.set()
 
     def close(self) -> None:

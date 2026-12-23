@@ -21,6 +21,7 @@ providers. Tests inject mocks via the constructor.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Union
 
@@ -330,14 +331,13 @@ class AJADashboard(App):
                 yield RichLog(id="chat-log", highlight=True, markup=False, wrap=True)
                 yield Static("", id="status-line")
                 yield Vertical(id="approval-dock")
-            with Vertical(id="sidebar"):
-                with TabbedContent(id="sidebar-tabs", initial="focus-pane"):
-                    with TabPane("FOCUS", id="focus-pane"):
-                        yield Static("Loading…", id="focus-list")
-                    with TabPane("MISSIONS", id="missions-pane"):
-                        yield Static("Loading…", id="missions-list")
-                    with TabPane("DAY", id="day-pane"):
-                        yield Static("Loading…", id="day-list")
+            with Vertical(id="sidebar"), TabbedContent(id="sidebar-tabs", initial="focus-pane"):
+                with TabPane("FOCUS", id="focus-pane"):
+                    yield Static("Loading…", id="focus-list")
+                with TabPane("MISSIONS", id="missions-pane"):
+                    yield Static("Loading…", id="missions-list")
+                with TabPane("DAY", id="day-pane"):
+                    yield Static("Loading…", id="day-list")
         yield Input(placeholder="Talk to AJA…", id="command-input")
         yield Footer()
 
@@ -398,12 +398,10 @@ class AJADashboard(App):
 
     def _update_focus_tab(self, items: List[Dict[str, Any]]) -> None:
         lines: List[str] = []
-        n = 0
-        for item in items:
+        for n, item in enumerate(items, start=1):
             if "_error" in item:
                 lines.append(f"[red]⚠ {escape(item['_error'])}[/]")
                 break
-            n += 1
             score = int(item.get("priority_score") or 0)
             title = str(item.get("title") or item.get("task") or item.get("goal") or "?")[:18]
             due = str(item.get("due_label") or item.get("due_date") or "")
@@ -615,10 +613,9 @@ class AJADashboard(App):
         if task is None or task.done():
             return
         task.cancel()
-        try:
+        # best-effort: interruption must not raise
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
-        except (asyncio.CancelledError, Exception):  # best-effort: interruption must not raise
-            pass
         self._clear_status()
         self._append_system_line("■ turn interrupted", style="yellow")
 

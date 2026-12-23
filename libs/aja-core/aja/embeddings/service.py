@@ -272,9 +272,8 @@ def _check_hf_cache(repo_id: str, cache_dir: Optional[str] = None) -> bool:
         for fname in key_files:
             try:
                 res = try_to_load_from_cache(r, fname, cache_dir=cache_dir)
-                if res is not None and res is not _CACHED_NO_EXIST:
-                    if os.path.exists(res):
-                        return True
+                if res is not None and res is not _CACHED_NO_EXIST and os.path.exists(res):
+                    return True
             except Exception:
                 continue
     return False
@@ -347,9 +346,7 @@ def is_model_cached(
     if be == "onnx":
         if _check_fastembed_cache(fastembed_identifier, cache_dir=cache_dir):
             return True
-        if _check_hf_cache(fastembed_identifier, cache_dir=cache_dir):
-            return True
-        return False
+        return bool(_check_hf_cache(fastembed_identifier, cache_dir=cache_dir))
     elif be == "sentence_transformers":
         import sys
         if "sentence_transformers" in sys.modules:
@@ -367,9 +364,7 @@ def is_model_cached(
             return True
         if _check_fastembed_cache(fastembed_identifier, cache_dir=cache_dir):
             return True
-        if _check_hf_cache(st_identifier, cache_dir=cache_dir):
-            return True
-        return False
+        return bool(_check_hf_cache(st_identifier, cache_dir=cache_dir))
 
 
 def get_embedding_service(model_name: Optional[str] = None) -> "EmbeddingService":
@@ -386,18 +381,20 @@ def get_embedding_service(model_name: Optional[str] = None) -> "EmbeddingService
     return _SERVICE
 
 
-def _cache_get(text: str) -> Optional[List[float]]:
+def _cache_get(text: str, model_key: str = "", dim: int = 0) -> Optional[List[float]]:
+    cache_key = (model_key, dim, text) if (model_key or dim) else text
     with _CACHE_LOCK:
-        vec = _VECTOR_CACHE.get(text)
+        vec = _VECTOR_CACHE.get(cache_key)
         if vec is not None:
-            _VECTOR_CACHE.move_to_end(text)
+            _VECTOR_CACHE.move_to_end(cache_key)
         return vec
 
 
-def _cache_put(text: str, vec: List[float]) -> None:
+def _cache_put(text: str, vec: List[float], model_key: str = "", dim: int = 0) -> None:
+    cache_key = (model_key, dim, text) if (model_key or dim) else text
     with _CACHE_LOCK:
-        _VECTOR_CACHE[text] = vec
-        _VECTOR_CACHE.move_to_end(text)
+        _VECTOR_CACHE[cache_key] = vec
+        _VECTOR_CACHE.move_to_end(cache_key)
         while len(_VECTOR_CACHE) > _CACHE_CAPACITY:
             _VECTOR_CACHE.popitem(last=False)
 
@@ -486,15 +483,19 @@ class EmbeddingService:
         model_key = self._model_name if self._model_name else get_active_model()
         return is_model_cached(model_key)
 
+    def _cache_model_key(self) -> str:
+        return self._model_name if self._model_name else get_active_model()
+
     def embed(self, text: str) -> List[float]:
         """Convert text into a dense vector (cached, thread-safe)."""
         if not text or not text.strip():
             return [0.0] * self.dim
-        cached = _cache_get(text)
+        mkey = self._cache_model_key()
+        cached = _cache_get(text, model_key=mkey, dim=self.dim)
         if cached is not None:
             return cached
         vec = self._compute_embed(text)
-        _cache_put(text, vec)
+        _cache_put(text, vec, model_key=mkey, dim=self.dim)
         return vec
 
     def embed_many(self, texts: List[str]) -> List[List[float]]:
@@ -503,13 +504,14 @@ class EmbeddingService:
         Empty/whitespace entries map to zero vectors without touching the
         backend. Results are stored in the shared cache.
         """
+        mkey = self._cache_model_key()
         results: List[Optional[List[float]]] = [None] * len(texts)
         missing: List[int] = []
         for i, text in enumerate(texts):
             if not text or not text.strip():
                 results[i] = [0.0] * self.dim
                 continue
-            cached = _cache_get(text)
+            cached = _cache_get(text, model_key=mkey, dim=self.dim)
             if cached is not None:
                 results[i] = cached
             else:
@@ -518,6 +520,7 @@ class EmbeddingService:
         if missing:
             self._load_model()
             batch_texts = [texts[i] for i in missing]
+            backend = get_active_backend()
             active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
             if _ONNX_MODEL is not None and not self._model_name:
                 import numpy as np
@@ -535,10 +538,19 @@ class EmbeddingService:
                     v.tolist() if isinstance(v, np.ndarray) else list(v)
                     for v in vectors
                 ]
+            elif backend == "llama_cpp":
+                computed = []
+                for t in batch_texts:
+                    vec = self._compute_embed_llama_cpp(t)
+                    if vec is None:
+                        raise OnnxBackendUnavailable(
+                            "llama_cpp embedding backend returned no vector."
+                        )
+                    computed.append(vec)
             else:
                 computed = [self._mock_embed(t) for t in batch_texts]
             for i, vec in zip(missing, computed, strict=True):
-                _cache_put(texts[i], vec)
+                _cache_put(texts[i], vec, model_key=mkey, dim=self.dim)
                 results[i] = vec
 
         return [vec for vec in results if vec is not None]
@@ -579,8 +591,11 @@ class EmbeddingService:
                         f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
                         f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
                     )
-                logger.info("Loading ONNX embedding model (%s) via fastembed...", spec["fastembed"])
-                _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"])
+                cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or str(
+                    AJAPaths.get_models_dir() / "fastembed_cache"
+                )
+                logger.info("Loading ONNX embedding model (%s) via fastembed (cache=%s)...", spec["fastembed"], cache_dir)
+                _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
             elif backend == "sentence_transformers" or self._model_name:
                 if not is_model_cached(model_key, backend=backend) and is_offline():
                     raise OnnxBackendUnavailable(
@@ -633,7 +648,8 @@ class EmbeddingService:
                 f"'pip install sentence-transformers' (torch), or force the "
                 f"test mock with AJA_MOCK_EMBEDDINGS=1."
             ) from e
-        _MODEL_LOADED = True
+        if not self._model_name:
+            _MODEL_LOADED = True
 
     def _compute_embed_llama_cpp(self, text: str) -> Optional[List[float]]:
         url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")

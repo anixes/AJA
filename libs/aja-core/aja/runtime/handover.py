@@ -104,9 +104,8 @@ def write_baton_ipc(path: Path, baton_data: Dict[str, Any]) -> None:
             payload_json = WorkerBatonPayload(baton_data).to_json()
             schema = pa.schema([("payload", pa.string())])
             batch = pa.RecordBatch.from_arrays([pa.array([payload_json], type=pa.string())], schema=schema)
-            with pa.OSFile(str(path), "wb") as sink:
-                with pa.ipc.new_file(sink, schema) as writer:
-                    writer.write_batch(batch)
+            with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
+                writer.write_batch(batch)
     except Exception as e:
         logger.exception("Failed to write worker baton IPC state to %s", path)
         raise RuntimeError(f"Failed to write worker baton IPC state: {path}") from e
@@ -238,9 +237,8 @@ class BatonManager(HandoverManager):
                     pa.array([json.dumps(payload.history)], type=pa.string()),
                     pa.array([json.dumps(payload.metadata)], type=pa.string()),
                 ], schema=schema)
-                with pa.OSFile(str(arrow_path), "wb") as sink:
-                    with pa.ipc.new_file(sink, schema) as writer:
-                        writer.write_batch(batch)
+                with pa.OSFile(str(arrow_path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
+                    writer.write_batch(batch)
 
                 sink_buf = pa.BufferOutputStream()
                 with pa.ipc.new_file(sink_buf, schema) as writer:

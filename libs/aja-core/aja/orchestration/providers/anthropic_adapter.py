@@ -36,11 +36,14 @@ class AnthropicAdapter:
         # The gateway instantiates every adapter uniformly with
         # (api_key=..., base_url=...); honor an explicit base_url and fall
         # back to env/default exactly like the sibling adapters.
-        self.base_url = (
+        base = (
             base_url
             or os.environ.get("ANTHROPIC_BASE_URL", "")
             or ANTHROPIC_BASE_URL
         ).rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        self.base_url = base
         self._session: Optional[aiohttp.ClientSession] = None
 
     # ------------------------------------------------------------------ #
@@ -130,7 +133,8 @@ class AnthropicAdapter:
                         })
                     chat_messages.append({"role": "assistant", "content": blocks})
                 else:
-                    chat_messages.append(message)
+                    clean_msg = {k: v for k, v in message.items() if not k.startswith("_")}
+                    chat_messages.append(clean_msg)
             elif role == "tool":
                 tool_res_block = {
                     "type": "tool_result",
@@ -150,7 +154,8 @@ class AnthropicAdapter:
                         "content": [tool_res_block],
                     })
             else:
-                chat_messages.append(message)
+                clean_msg = {k: v for k, v in message.items() if not k.startswith("_")}
+                chat_messages.append(clean_msg)
 
         if system and (not system_parts or system != "You are a helpful assistant."):
             system_parts.insert(0, system)

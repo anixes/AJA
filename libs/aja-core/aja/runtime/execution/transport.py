@@ -5,6 +5,7 @@ import asyncio
 import os
 import sys
 from typing import Optional
+import contextlib
 
 
 class ExecutionTransport(abc.ABC):
@@ -107,14 +108,10 @@ class PipeTransport(ExecutionTransport):
 
     def terminate(self) -> None:
         if self._proc:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 self._proc.terminate()
-            except ProcessLookupError:
-                pass
 
     def kill(self) -> None:
         if self._proc:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 self._proc.kill()
-            except ProcessLookupError:
-                pass

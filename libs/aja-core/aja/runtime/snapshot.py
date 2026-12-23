@@ -8,9 +8,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
+import contextlib
 
 __all__ = ["MAGIC_HEADER", "write_snapshot_atomic", "read_snapshot_validated"]
 
@@ -32,7 +35,9 @@ def write_snapshot_atomic(path: Path, seq_no: int, schema_version: str, state: d
     blob = MAGIC_HEADER + len(payload).to_bytes(4, "big") + checksum + payload
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f".tmp.{os.getpid()}_{int(time.time() * 1000)}")
+    tmp_path = path.with_suffix(
+        f".tmp.{os.getpid()}_{threading.get_ident()}_{uuid.uuid4().hex}"
+    )
 
     try:
         with open(tmp_path, "wb") as f:
@@ -51,10 +56,8 @@ def write_snapshot_atomic(path: Path, seq_no: int, schema_version: str, state: d
         raise IOError(f"Could not acquire file lock to rename snapshot {tmp_path} -> {path}")
     finally:
         if tmp_path.exists():
-            try:
+            with contextlib.suppress(Exception):
                 tmp_path.unlink()
-            except Exception:
-                pass
 
 
 def read_snapshot_validated(path: Path) -> Optional[Dict[str, Any]]:

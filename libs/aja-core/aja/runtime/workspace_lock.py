@@ -69,9 +69,7 @@ def is_pid_alive(pid: int) -> bool:
             if not handle:
                 # If OpenProcess failed due to access denied, the process exists!
                 err = kernel32.GetLastError()
-                if err == ERROR_ACCESS_DENIED:
-                    return True
-                return False
+                return err == ERROR_ACCESS_DENIED
             try:
                 exit_code = ctypes.c_ulong()
                 if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
@@ -256,9 +254,8 @@ class WorkspaceLock:
 
         try:
             info = self.read_lock_info()
-            if info and info.get("pid") == os.getpid():
-                if self.lock_path.exists():
-                    self.lock_path.unlink()
+            if info and info.get("pid") == os.getpid() and self.lock_path.exists():
+                self.lock_path.unlink()
         except OSError:
             pass
         finally:

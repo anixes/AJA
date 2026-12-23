@@ -6,6 +6,7 @@ or injected memory provider. Single-flight locks prevent concurrent double-execu
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 import threading
 import time
@@ -229,18 +230,33 @@ def approval_is_expired(approval: dict):
         return True
 
 
-_APPROVAL_CLAIM_LOCKS: dict[str, asyncio.Lock] = {}
+_APPROVAL_CLAIM_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
 _APPROVAL_CLAIM_LOCKS_GUARD = threading.Lock()
 
 
-def _approval_claim_lock(request_id: str) -> asyncio.Lock:
-    """Single-flight lock so concurrent resolvers cannot double-execute."""
+@asynccontextmanager
+async def _approval_claim_lock(request_id: str):
+    """Single-flight lock so concurrent resolvers cannot double-execute, with bounded cleanup."""
     with _APPROVAL_CLAIM_LOCKS_GUARD:
-        lock = _APPROVAL_CLAIM_LOCKS.get(request_id)
-        if lock is None:
+        entry = _APPROVAL_CLAIM_LOCKS.get(request_id)
+        if entry is None:
             lock = asyncio.Lock()
-            _APPROVAL_CLAIM_LOCKS[request_id] = lock
-        return lock
+            count = 1
+        else:
+            lock, count = entry[0], entry[1] + 1
+        _APPROVAL_CLAIM_LOCKS[request_id] = (lock, count)
+    try:
+        async with lock:
+            yield
+    finally:
+        with _APPROVAL_CLAIM_LOCKS_GUARD:
+            cur = _APPROVAL_CLAIM_LOCKS.get(request_id)
+            if cur is not None:
+                cur_lock, cur_count = cur
+                if cur_count <= 1:
+                    _APPROVAL_CLAIM_LOCKS.pop(request_id, None)
+                else:
+                    _APPROVAL_CLAIM_LOCKS[request_id] = (cur_lock, cur_count - 1)
 
 
 async def approve_runtime_approval(

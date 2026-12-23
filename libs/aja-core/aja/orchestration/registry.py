@@ -38,14 +38,19 @@ class WorkerRegistry:
         if "worker_registry" not in existing:
             self.db.create_table("worker_registry", schema=schema)
 
+    @staticmethod
+    def _sql_escape(value: str) -> str:
+        return str(value).replace("'", "''")
+
     def register_worker(self, worker_id: str, name: str, specialty: List[str]):
         table = self.db.open_table("worker_registry")
         now = datetime.now(timezone.utc).isoformat()
+        wid = self._sql_escape(worker_id)
         
         # Check if exists
-        existing = table.search().where(f"worker_id = '{worker_id}'").to_list()
+        existing = table.search().where(f"worker_id = '{wid}'").to_list()
         if existing:
-            table.update(where=f"worker_id = '{worker_id}'", values={
+            table.update(where=f"worker_id = '{wid}'", values={
                 "name": name,
                 "specialty": ",".join(specialty),
                 "last_seen": now
@@ -58,6 +63,8 @@ class WorkerRegistry:
                 "reliability": 1.0,
                 "latency": 0.0,
                 "cost_index": 0.5,
+                "vram_available_mb": 0,
+                "cpu_load": 0.0,
                 "status": "idle",
                 "last_seen": now,
                 "metadata_json": "{}"
@@ -65,7 +72,8 @@ class WorkerRegistry:
 
     def update_metrics(self, worker_id: str, success: bool, latency: float, telemetry: Optional[Dict] = None):
         table = self.db.open_table("worker_registry")
-        worker = table.search().where(f"worker_id = '{worker_id}'").to_list()
+        wid = self._sql_escape(worker_id)
+        worker = table.search().where(f"worker_id = '{wid}'").to_list()
         if not worker:
             return
         
@@ -85,14 +93,15 @@ class WorkerRegistry:
             updates["vram_available_mb"] = telemetry.get("vram_available", 0)
             updates["cpu_load"] = telemetry.get("cpu_load", 0.0)
             
-        table.update(where=f"worker_id = '{worker_id}'", values=updates)
+        table.update(where=f"worker_id = '{wid}'", values=updates)
 
     def get_best_worker(self, required_specialty: str = None) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("worker_registry")
         query = table.search()
         if required_specialty:
             # Simple substring match in specialty string
-            query = query.where(f"specialty LIKE '%{required_specialty}%'")
+            spec = self._sql_escape(required_specialty)
+            query = query.where(f"specialty LIKE '%{spec}%'")
         
         # Sort by reliability DESC, latency ASC
         results = query.to_list()

@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Sequence, Set, Tuple
+import contextlib
 
 
 def smart_truncate_output(
@@ -481,7 +482,7 @@ def discover_test_targets(
             except Exception:
                 pass
 
-    return sorted(list(discovered))[:max_targets]
+    return sorted(discovered)[:max_targets]
 
 
 def verify_deliverables(
@@ -1351,10 +1352,8 @@ class ProbeSandbox:
                     )
             finally:
                 if os.path.exists(tf_name):
-                    try:
+                    with contextlib.suppress(Exception):
                         os.unlink(tf_name)
-                    except Exception:
-                        pass
         except Exception as e:
             return VerificationResult(
                 passed=False,

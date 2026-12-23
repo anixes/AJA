@@ -40,10 +40,14 @@ def create_task(payload: dict) -> str:
     return tid
 
 
+def _sql_escape(value: str) -> str:
+    return str(value).replace("'", "''")
+
+
 def update_task_status(task_id: str, status: str):
     table = _manager.get_table("core_tasks")
     table.update(
-        where=f"task_id = '{task_id}'",
+        where=f"task_id = '{_sql_escape(task_id)}'",
         values={"status": status, "updated_at": datetime.now(timezone.utc).isoformat()},
     )
     print(f"[Tasks][{task_id}] Transitioned to {status}")
@@ -81,7 +85,7 @@ def is_logical_task_completed(logical_task_id: str) -> bool:
     table = _manager.get_table("core_tasks")
     results = (
         table.search()
-        .where(f"status = 'COMPLETED' AND task_id LIKE '%{logical_task_id}%'")
+        .where(f"status = 'COMPLETED' AND task_id LIKE '%{_sql_escape(logical_task_id)}%'")
         .limit(1)
         .to_list()
     )
@@ -94,5 +98,5 @@ def cleanup_old_tasks(ttl_days: int = 30):
     """
     table = _manager.get_table("core_tasks")
     cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
-    table.delete(f"created_at < '{cutoff}'")
+    table.delete(f"created_at < '{_sql_escape(cutoff)}'")
     print(f"[Maintenance] Pruned tasks older than {cutoff}")

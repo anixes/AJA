@@ -388,7 +388,7 @@ class SwarmEngine:
                     "task_id": str(task_id),
                     "worker_id": task_worker_id,
                     "status": result_data.get("status", "unknown"),
-                    "verification_passed": result_data.get("verification", {}).get("success", True),
+                    "verification_passed": result_data.get("verification", {}).get("passed", True),
                     "duration_ms": result_data.get("duration_ms", 0.0),
                     "error": result_data.get("error", ""),
                 },

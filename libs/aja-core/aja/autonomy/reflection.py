@@ -26,14 +26,14 @@ class ReflectionEngine:
         logger.info("Starting reflective skill synthesis...")
         for baton_path in self.baton_dir.glob("*.json"):
             try:
-                with open(baton_path, "r") as f:
+                with open(baton_path, "r", encoding="utf-8") as f:
                     baton = json.load(f)
                 
                 if baton.get("status") == "completed" and not baton.get("reflected"):
                     await self._synthesize_skill(baton)
                     # Mark as reflected to avoid redundant processing
                     baton["reflected"] = True
-                    with open(baton_path, "w") as f:
+                    with open(baton_path, "w", encoding="utf-8") as f:
                         json.dump(baton, f, indent=2)
             except Exception as e:
                 logger.error(f"Failed to reflect on {baton_path.name}: {e}")

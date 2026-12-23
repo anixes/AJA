@@ -3,6 +3,7 @@ import os
 import signal
 from aja.gateway.orchestrator import UnifiedGateway
 from aja.memory.secretary import get_aja_memory
+import contextlib
 
 async def run_gateway():
     """Run the AJA Unified Gateway (single instance enforced)."""
@@ -43,7 +44,5 @@ async def run_gateway():
         release_lock(lock)
 
 if __name__ == "__main__":
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run_gateway())
-    except KeyboardInterrupt:
-        pass

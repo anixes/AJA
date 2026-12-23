@@ -106,6 +106,10 @@ def show_help(agent_mode: bool = False):
                     "description": "Run the headless 24/7 daemon (gateway + cron + autonomy).",
                 },
                 {
+                    "name": "briefing",
+                    "description": "Manage ambient morning/evening daily briefings (status, enable, disable, now).",
+                },
+                {
                     "name": "eval",
                     "description": "Evaluation framework: run a case or gate against a baseline.",
                 },
@@ -162,6 +166,7 @@ def show_help(agent_mode: bool = False):
 [yellow]setup[/]              → Configuration wizard
 [yellow]status[/]             → System status (missions, workers, batons)
 [yellow]eval[/] <case>        → Evaluation framework (`--mode=list`, `--baseline=<f>` gate)
+[yellow]briefing[/] <subcmd>  → Manage daily briefings (`status`, `enable`, `disable`, `now`)
 [yellow]healthcheck[/] [--quick] → Lightweight liveness probe (container-safe)
 
 [dim]Also available: mcp (MCP server tools), pickup <code> (internal baton resume).[/]

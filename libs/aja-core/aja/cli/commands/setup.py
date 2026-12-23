@@ -7,7 +7,7 @@ Guided onboarding setup wizard for AJA.
 import json
 import os
 import shutil
-from aja.config import CONFIG_PATH, DATA_DIR
+from aja.config import CONFIG_PATH, DATA_DIR, PROJECT_ROOT
 from aja.interface.modern import console, print_error, print_info, print_success
 
 
@@ -26,9 +26,9 @@ def cmd_setup():
         )
     )
 
-    # Copy .env.example to .env if .env doesn't exist
-    env_path = DATA_DIR / ".env"
-    env_example_path = DATA_DIR / ".env.example"
+    # Copy .env.example to .env at PROJECT_ROOT if .env doesn't exist
+    env_path = PROJECT_ROOT / ".env"
+    env_example_path = PROJECT_ROOT / ".env.example"
     if not env_path.exists() and env_example_path.exists():
         console.print("[dim]No .env file found. Copying from .env.example...[/dim]")
         shutil.copy(env_example_path, env_path)
@@ -104,7 +104,7 @@ def cmd_setup():
         if not env_path.exists():
             env_path.touch()
         lines = env_path.read_text(encoding="utf-8").splitlines()
-        new_lines = [l for l in lines if not l.startswith(f"{key}=")]
+        new_lines = [line for line in lines if not line.startswith(f"{key}=")]
         new_lines.append(f"{key}={value}")
         env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
@@ -126,34 +126,31 @@ def cmd_setup():
     worker_model, worker_provider = ask_for_model("Single Agent Worker")
 
     console.print("\n[bold magenta]--- API Key Validation ---[/bold magenta]")
-    required_providers = set([planner_provider, worker_provider])
-    if "openai" in required_providers:
-        if not os.environ.get("OPENAI_API_KEY"):
-            val = Prompt.ask(
-                "Enter OPENAI_API_KEY (or press Enter to skip)",
-                password=True,
-                default="",
-            )
-            update_env_key("OPENAI_API_KEY", val)
-    if "anthropic" in required_providers:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            val = Prompt.ask(
-                "Enter ANTHROPIC_API_KEY (or press Enter to skip)",
-                password=True,
-                default="",
-            )
-            update_env_key("ANTHROPIC_API_KEY", val)
-    if "google" in required_providers:
-        if not os.environ.get("GEMINI_API_KEY") and not os.environ.get(
-            "GOOGLE_API_KEY"
-        ):
-            val = Prompt.ask(
-                "Enter GEMINI_API_KEY (or press Enter to skip)",
-                password=True,
-                default="",
-            )
-            update_env_key("GEMINI_API_KEY", val)
-            update_env_key("GOOGLE_API_KEY", val)
+    required_providers = {planner_provider, worker_provider}
+    if "openai" in required_providers and not os.environ.get("OPENAI_API_KEY"):
+        val = Prompt.ask(
+            "Enter OPENAI_API_KEY (or press Enter to skip)",
+            password=True,
+            default="",
+        )
+        update_env_key("OPENAI_API_KEY", val)
+    if "anthropic" in required_providers and not os.environ.get("ANTHROPIC_API_KEY"):
+        val = Prompt.ask(
+            "Enter ANTHROPIC_API_KEY (or press Enter to skip)",
+            password=True,
+            default="",
+        )
+        update_env_key("ANTHROPIC_API_KEY", val)
+    if "google" in required_providers and not os.environ.get("GEMINI_API_KEY") and not os.environ.get(
+        "GOOGLE_API_KEY"
+    ):
+        val = Prompt.ask(
+            "Enter GEMINI_API_KEY (or press Enter to skip)",
+            password=True,
+            default="",
+        )
+        update_env_key("GEMINI_API_KEY", val)
+        update_env_key("GOOGLE_API_KEY", val)
 
     console.print("\n[bold magenta]--- Platform Integrations ---[/bold magenta]")
     if Confirm.ask("Do you want to configure a Telegram Bot token now?", default=False):

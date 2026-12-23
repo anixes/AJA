@@ -234,6 +234,17 @@ class ExecutionBridge:
             if not result.success:
                 raise Exception(result.error or "Capability execution failed")
 
+            # Normalize output before mutating shared state so non-dict outputs cannot
+            # leave system_state mutated while marking the node FAILED.
+            raw_output = result.output
+            if isinstance(raw_output, dict):
+                node_result = dict(raw_output)
+            elif raw_output is None:
+                node_result = {}
+            else:
+                node_result = {"value": raw_output}
+            node_result["completed"] = True
+
             # Apply capability state delta and node effects
             effects_applied = {}
             with self._state_lock:
@@ -246,8 +257,7 @@ class ExecutionBridge:
                         effects_applied[k] = v
 
             node.status = "COMPLETED"
-            node.result = result.output
-            node.result["completed"] = True
+            node.result = node_result
             node.error = ""
             self._emit_observation(node, success=True)
             self._emit_debug_trace(node, preconditions_check, effects_applied, self.system_state, "SUCCESS")

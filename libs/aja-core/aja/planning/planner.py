@@ -22,6 +22,7 @@ Design decisions
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -415,9 +416,13 @@ class Planner:
                 config_text = "\n\nGeneration Constraints:\n" + "\n".join(f"- {c}" for c in constraints)
             
         kb_text = ""
-        if hasattr(self, "knowledge_base") and self.knowledge_base:
-            if hasattr(self.knowledge_base, "best_patterns") and self.knowledge_base.best_patterns:
-                kb_text = f"\n\nKnown Best Patterns (bias your plan towards these proven workflows if relevant):\n{json.dumps(self.knowledge_base.best_patterns[:3], indent=2)}"
+        if (
+            hasattr(self, "knowledge_base")
+            and self.knowledge_base
+            and hasattr(self.knowledge_base, "best_patterns")
+            and self.knowledge_base.best_patterns
+        ):
+            kb_text = f"\n\nKnown Best Patterns (bias your plan towards these proven workflows if relevant):\n{json.dumps(self.knowledge_base.best_patterns[:3], indent=2)}"
                 
         strat_text = ""
         if hasattr(self, "trusted_strategies") and self.trusted_strategies:
@@ -539,10 +544,8 @@ class Planner:
 
         # Tag the graph with the source method id so ReActExecutor can update metrics
         object.__setattr__(graph, "_source_method_id", best["id"]) if hasattr(graph, "__dataclass_fields__") else None
-        try:
+        with contextlib.suppress(AttributeError):
             graph._source_method_id = best["id"]  # type: ignore[attr-defined]
-        except AttributeError:
-            pass
 
         print(
             f"[Planner] Method-first: using cached method '{best.get('id')}' "
@@ -595,9 +598,13 @@ class Planner:
                 config_text = "\n\nGeneration Constraints:\n" + "\n".join(f"- {c}" for c in constraints)
 
         kb_text = ""
-        if hasattr(self, "knowledge_base") and self.knowledge_base:
-            if hasattr(self.knowledge_base, "best_patterns") and self.knowledge_base.best_patterns:
-                kb_text = f"\n\nKnown Best Patterns (bias your plan towards these proven workflows if relevant):\n{json.dumps(self.knowledge_base.best_patterns[:3], indent=2)}"
+        if (
+            hasattr(self, "knowledge_base")
+            and self.knowledge_base
+            and hasattr(self.knowledge_base, "best_patterns")
+            and self.knowledge_base.best_patterns
+        ):
+            kb_text = f"\n\nKnown Best Patterns (bias your plan towards these proven workflows if relevant):\n{json.dumps(self.knowledge_base.best_patterns[:3], indent=2)}"
 
         strat_text = ""
         if hasattr(self, "trusted_strategies") and self.trusted_strategies:
@@ -840,9 +847,7 @@ class Planner:
         def should_disable_beta(metrics):
             if metrics.get("success_rate_beta", 0.0) < metrics.get("success_rate_stable", 0.0):
                 return True
-            if metrics.get("latency_increase", 0.0) > 2.0:
-                return True
-            return False
+            return metrics.get("latency_increase", 0.0) > 2.0
 
         if self._diversity_beta and should_disable_beta(metrics):
             print("[Planner] [BETA] Auto-disabling beta due to metric degradation.")
@@ -873,7 +878,8 @@ class Planner:
                 successes = [s for s in similar if s["success"]]
                 if len(successes) / len(similar) >= 0.7 and successes:
                     print("[Planner] [MEMORY] High success rate for similar goals. Biasing generation.")
-                    if current_state is None: current_state = {}
+                    if current_state is None:
+                        current_state = {}
                     current_state["biased_plan"] = successes[0]["plan_structure"]
         except Exception:
             logger.exception("[Planner] Experience memory bias failed")
@@ -901,10 +907,8 @@ class Planner:
                     use_history = history[-2:] if rand_val < 0.5 else None
                     plan = self._decompose_single(goal, current_state, mode=mode, config=config, history=use_history)
                     object.__setattr__(plan, "_generation_mode", mode) if hasattr(plan, "__dataclass_fields__") else None
-                    try:
+                    with contextlib.suppress(AttributeError):
                         plan._generation_mode = mode
-                    except AttributeError:
-                        pass
                     plans.append(plan)
                     
                     summary = " -> ".join([n.task for n in plan.nodes])
@@ -1259,9 +1263,7 @@ class Planner:
         def should_disable_beta(metrics):
             if metrics.get("success_rate_beta", 0.0) < metrics.get("success_rate_stable", 0.0):
                 return True
-            if metrics.get("latency_increase", 0.0) > 2.0:
-                return True
-            return False
+            return metrics.get("latency_increase", 0.0) > 2.0
 
         if self._diversity_beta and should_disable_beta(metrics):
             print("[Planner] [BETA] Auto-disabling beta due to metric degradation.")
@@ -1292,7 +1294,8 @@ class Planner:
                 successes = [s for s in similar if s["success"]]
                 if len(successes) / len(similar) >= 0.7 and successes:
                     print("[Planner] [MEMORY] High success rate for similar goals. Biasing generation.")
-                    if current_state is None: current_state = {}
+                    if current_state is None:
+                        current_state = {}
                     current_state["biased_plan"] = successes[0]["plan_structure"]
         except Exception:
             logger.exception("[Planner] Experience memory bias failed")
@@ -1320,10 +1323,8 @@ class Planner:
                     use_history = history[-2:] if rand_val < 0.5 else None
                     plan = await self._decompose_single_async(goal, current_state, mode=mode, config=config, history=use_history)
                     object.__setattr__(plan, "_generation_mode", mode) if hasattr(plan, "__dataclass_fields__") else None
-                    try:
+                    with contextlib.suppress(AttributeError):
                         plan._generation_mode = mode
-                    except AttributeError:
-                        pass
                     plans.append(plan)
 
                     summary = " -> ".join([n.task for n in plan.nodes])

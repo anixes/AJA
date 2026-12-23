@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +53,30 @@ class _DebouncedHandler(FileSystemEventHandler):
         self._rule = rule
         self._service = service
         self._pending: Dict[str, float] = {}  # path -> last event timestamp
+        self._lock = threading.Lock()
+        self._timer: Optional[asyncio.TimerHandle] = None
 
     def _matches_pattern(self, filename: str) -> bool:
         from fnmatch import fnmatch
 
         return any(fnmatch(filename, p) or fnmatch(filename, f"*{p}") for p in self._rule.patterns)
+
+    def _flush(self) -> None:
+        self._timer = None
+        with self._lock:
+            if not self._pending:
+                return
+            snapshot = dict(self._pending)
+            self._pending.clear()
+        self._service._fire_if_stable(self._rule, snapshot)
+
+    def cancel(self) -> None:
+        timer = self._timer
+        self._timer = None
+        if timer is not None:
+            timer.cancel()
+        with self._lock:
+            self._pending.clear()
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         if event.is_directory:
@@ -63,12 +84,24 @@ class _DebouncedHandler(FileSystemEventHandler):
         if not self._matches_pattern(Path(str(event.src_path)).name):
             return
         now = time.monotonic()
-        self._pending[str(event.src_path)] = now
-        # Schedule a debounced fire
-        asyncio.get_event_loop().call_later(
-            self._rule.debounce_seconds,
-            lambda: self._service._fire_if_stable(self._rule, dict(self._pending)),
-        )
+        with self._lock:
+            self._pending[str(event.src_path)] = now
+
+        loop = self._service._loop
+        if loop is None or loop.is_closed():
+            logger.debug("[FileWatcher] No active event loop; skipping debounce schedule.")
+            return
+
+        def _schedule() -> None:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = loop.call_later(
+                self._rule.debounce_seconds,
+                self._flush,
+            )
+
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(_schedule)
 
 
 class FileWatcherService:
@@ -80,24 +113,33 @@ class FileWatcherService:
         self,
         rules: Optional[List[FileWatcherRule]] = None,
         core: Any = None,
+        loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
         self.rules = rules or []
         self._core = core
+        self._loop: Optional[asyncio.AbstractEventLoop] = loop
         self._observers: List[Any] = []
         self._handlers: List[_DebouncedHandler] = []
+        self._tasks: Set[asyncio.Task] = set()
         self.is_running = False
 
     def start(self) -> None:
+        if self.is_running:
+            return
         if not WATCHDOG_AVAILABLE:
             logger.warning("[FileWatcher] watchdog not installed; file watching disabled.")
             return
         if not self.rules:
             return
 
-        from watchdog.observers import Observer
+        if self._loop is None:
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self._loop = None
 
         observer = Observer()
-        for _i, rule in enumerate(self.rules):
+        for rule in self.rules:
             if not rule.enabled:
                 continue
             handler = _DebouncedHandler(rule, self)
@@ -117,6 +159,17 @@ class FileWatcherService:
         for obs in self._observers:
             obs.join(timeout=5)
         self._observers.clear()
+
+        loop = self._loop
+        for handler in self._handlers:
+            if loop is not None and loop.is_running() and not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(handler.cancel)
+                except RuntimeError:
+                    handler.cancel()
+            else:
+                handler.cancel()
+        self._handlers.clear()
         self.is_running = False
 
     def _fire_if_stable(self, rule: FileWatcherRule, pending: Dict[str, float]) -> None:
@@ -128,11 +181,29 @@ class FileWatcherService:
         logger.info("[FileWatcher] Triggering goal: %s (%d files)", rule.goal[:80], len(pending))
 
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(self._process_goal(goal_text))
+            running_here: Optional[asyncio.AbstractEventLoop] = None
+            try:
+                running_here = asyncio.get_running_loop()
+            except RuntimeError:
+                running_here = None
+
+            if running_here is not None:
+                task = running_here.create_task(self._process_goal(goal_text))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+            elif self._loop is not None and self._loop.is_running() and not self._loop.is_closed():
+                loop = self._loop
+
+                def _spawn() -> None:
+                    task = loop.create_task(self._process_goal(goal_text))
+                    self._tasks.add(task)
+                    task.add_done_callback(self._tasks.discard)
+
+                loop.call_soon_threadsafe(_spawn)
+            elif self._loop is not None and not self._loop.is_closed():
+                self._loop.run_until_complete(self._process_goal(goal_text))
             else:
-                loop.run_until_complete(self._process_goal(goal_text))
+                asyncio.run(self._process_goal(goal_text))
         except Exception as e:
             logger.error("[FileWatcher] Failed to process goal: %s", e)
 
@@ -142,6 +213,14 @@ class FileWatcherService:
             return
         from aja.messaging.envelope import InboundMessage
 
-        msg = InboundMessage(surface="file_watcher", chat_id="file_watcher", text=goal_text)
-        async for _ in self._core.handle(msg):
-            pass  # events consumed by adapters/renderers
+        msg = InboundMessage(
+            surface="file_watcher",
+            chat_id="file_watcher",
+            user_id="file_watcher",
+            text=goal_text,
+        )
+        try:
+            async for _ in self._core.handle(msg):
+                pass  # events consumed by adapters/renderers
+        except Exception as exc:
+            logger.exception("[FileWatcher] Error handling goal '%s': %s", goal_text[:80], exc)

@@ -64,6 +64,8 @@ async def work(baton_path: str):
             try:
                 baton = read_baton_ipc(path, use_native=False, mmap=False)
             except Exception:
+                if aja_native is None:
+                    raise
                 baton = json.loads(aja_native.read_baton_ipc(str(path)))
     else:
         baton = json.loads(path.read_text(encoding="utf-8"))

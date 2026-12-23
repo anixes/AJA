@@ -197,11 +197,10 @@ def run_regression_gate(
             # Latency ceiling
             dur_ms = _duration_ms(events)
             metrics_observed["duration_ms"] = dur_ms
-            if "latency_ceiling_ms" in req_metrics and dur_ms is not None:
-                if dur_ms > req_metrics["latency_ceiling_ms"]:
-                    metric_failures.append(
-                        f"Latency {dur_ms:.1f}ms exceeds ceiling {req_metrics['latency_ceiling_ms']}ms"
-                    )
+            if "latency_ceiling_ms" in req_metrics and dur_ms is not None and dur_ms > req_metrics["latency_ceiling_ms"]:
+                metric_failures.append(
+                    f"Latency {dur_ms:.1f}ms exceeds ceiling {req_metrics['latency_ceiling_ms']}ms"
+                )
 
             # Tool invocation count
             tools_called = sum(
@@ -209,11 +208,10 @@ def run_regression_gate(
             )
             completed_tools = sum(1 for e in events if e.get("event_type") == "TOOL_COMPLETED")
             metrics_observed["tools_called"] = completed_tools or tools_called
-            if "tool_invocation_count" in req_metrics:
-                if metrics_observed["tools_called"] < req_metrics["tool_invocation_count"]:
-                    metric_failures.append(
-                        f"Tools called ({metrics_observed['tools_called']}) < threshold ({req_metrics['tool_invocation_count']})"
-                    )
+            if "tool_invocation_count" in req_metrics and metrics_observed["tools_called"] < req_metrics["tool_invocation_count"]:
+                metric_failures.append(
+                    f"Tools called ({metrics_observed['tools_called']}) < threshold ({req_metrics['tool_invocation_count']})"
+                )
 
             # Required event types
             if "required_event_types" in mission_conf:

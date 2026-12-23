@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from aja.config import PROJECT_ROOT, DATA_DIR
 from aja.runtime.execution.contracts import WorkspaceDiff, WorkspaceSnapshot
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ class WorkspaceManager:
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
     def create(self, session_id: str, mode: str = "isolated") -> WorkspaceSnapshot:
-        artifact_root = DATA_DIR / "executions" / session_id / "artifacts"
+        artifact_root = self.base_dir.parent / "executions" / session_id / "artifacts"
         artifact_root.mkdir(parents=True, exist_ok=True)
 
         if mode == "direct":
@@ -40,10 +41,8 @@ class WorkspaceManager:
         if execution_root.exists():
             def remove_readonly(func, path, _):
                 os.chmod(path, stat.S_IWRITE)
-                try:
+                with contextlib.suppress(Exception):
                     func(path)
-                except Exception:
-                    pass
             shutil.rmtree(execution_root, onerror=remove_readonly)
 
         if self._can_use_worktree():
@@ -111,10 +110,8 @@ class WorkspaceManager:
         if root.exists():
             def remove_readonly(func, path, _):
                 os.chmod(path, stat.S_IWRITE)
-                try:
+                with contextlib.suppress(Exception):
                     func(path)
-                except Exception:
-                    pass
             import time
             for _ in range(5):
                 try:
@@ -131,10 +128,8 @@ class WorkspaceManager:
             return removed
         def remove_readonly(func, path, _):
             os.chmod(path, stat.S_IWRITE)
-            try:
+            with contextlib.suppress(Exception):
                 func(path)
-            except Exception:
-                pass
         for path in self.base_dir.iterdir():
             if not path.is_dir():
                 continue
@@ -182,15 +177,16 @@ class WorkspaceManager:
 
     def _copy_workspace(self, execution_root: Path) -> None:
         def _ignore_patterns(path, names):
-            ignore_list = [
+            ignore_set = {
                 ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache", ".mypy_cache",
                 "node_modules", "target", ".pytest-tmp", ".pytest-aja", ".pytest-agentx",
                 ".gsd", "temp_batons", ".aja", "workspaces", "graphify-out", ".understand-anything",
                 "packages", "docker", "docs", "external", "logs", "scratch", "real_world_e2e_env"
-            ]
+            }
             return [
                 n for n in names
-                if any(n == i or n.startswith(i) for i in ignore_list)
+                if n in ignore_set
+                or n.startswith((".pytest-", ".venv", ".env"))
                 or n.endswith(".log") or n.endswith(".tmp") or n.endswith(".whl")
             ]
         

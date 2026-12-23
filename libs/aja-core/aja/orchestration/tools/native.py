@@ -1,3 +1,4 @@
+import contextlib
 import inspect
 import json
 import logging
@@ -293,6 +294,7 @@ class NativeToolRegistry:
         self.tools["search_vault"] = self.search_vault
         self.tools["read_memory_note"] = self.read_memory_note
         self.tools["record_memory"] = self.record_memory
+        self.tools["patch_note_section"] = self.patch_note_section
         self.tools["vault_health"] = self.vault_health
         try:
             from aja.orchestration.tools.mobile import (
@@ -1232,7 +1234,7 @@ class NativeToolRegistry:
         normalized_name = desanitize_tool_name(name)
         normalized_args = arguments
 
-        if normalized_name in ("shell", "bash"):
+        if normalized_name in ("shell", "bash", "run_shell_command"):
             normalized_name = "run_shell_command"
             if "cmd" not in normalized_args and "command" in normalized_args:
                 normalized_args = dict(normalized_args)
@@ -1381,7 +1383,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: File {path} does not exist."
             if p.is_dir():
@@ -1410,7 +1412,7 @@ class NativeToolRegistry:
             return err
         import subprocess
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: Path {path} does not exist."
             
@@ -1451,7 +1453,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: File {path} does not exist."
             
@@ -1535,7 +1537,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: Path '{path}' does not exist."
             if not p.is_dir():
@@ -1566,7 +1568,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: Path '{path}' does not exist."
             if not p.is_dir():
@@ -1599,7 +1601,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path)
+            p = self._resolve_path(path, mode="write")
             if not p.exists():
                 return f"Error: Path '{path}' does not exist."
             
@@ -1626,11 +1628,17 @@ class NativeToolRegistry:
         except Exception as e:
             return f"Error creating directory: {e}"
 
+    def _active_workspace_root(self) -> Path:
+        from aja.config import PROJECT_ROOT
+        from aja.workspace.context import get_current_workspace
+        ctx = get_current_workspace()
+        return ctx.path.resolve() if ctx else Path(PROJECT_ROOT).resolve()
+
     def git_status(self) -> str:
         import subprocess
-        from aja.config import PROJECT_ROOT
+        active_root = self._active_workspace_root()
         try:
-            res = subprocess.run(["git", "status", "-s"], text=True, capture_output=True, cwd=str(PROJECT_ROOT))
+            res = subprocess.run(["git", "status", "-s"], text=True, capture_output=True, cwd=str(active_root))
             if res.returncode != 0:
                 return f"Error running git status: {res.stderr}"
             return res.stdout or "Workspace is clean. Nothing to commit."
@@ -1639,7 +1647,7 @@ class NativeToolRegistry:
 
     def git_diff(self, path: str = None, ref: str = None, staged: bool = False) -> str:
         import subprocess
-        from aja.config import PROJECT_ROOT
+        active_root = self._active_workspace_root()
         try:
             cmd = ["git", "diff"]
             if staged:
@@ -1652,7 +1660,7 @@ class NativeToolRegistry:
                     return err
                 p = self._resolve_path(path)
                 try:
-                    rel_p = p.relative_to(Path(PROJECT_ROOT).resolve())
+                    rel_p = p.relative_to(active_root)
                     target_path = str(rel_p)
                 except Exception:
                     target_path = str(p)
@@ -1671,7 +1679,7 @@ class NativeToolRegistry:
             if target_path:
                 cmd.extend(["--", target_path])
 
-            res = subprocess.run(cmd, text=True, capture_output=True, cwd=str(PROJECT_ROOT))
+            res = subprocess.run(cmd, text=True, capture_output=True, cwd=str(active_root))
             if res.returncode != 0:
                 return f"Error running git diff: {res.stderr}"
             if not res.stdout:
@@ -1682,7 +1690,7 @@ class NativeToolRegistry:
                     fallback_cmd = ["git", "diff", "--end-of-options", f"{ref_trimmed}~1", ref_trimmed]
                     if target_path:
                         fallback_cmd.extend(["--", target_path])
-                    fb_res = subprocess.run(fallback_cmd, text=True, capture_output=True, cwd=str(PROJECT_ROOT))
+                    fb_res = subprocess.run(fallback_cmd, text=True, capture_output=True, cwd=str(active_root))
                     if fb_res.returncode == 0 and fb_res.stdout:
                         return fb_res.stdout
 
@@ -1698,9 +1706,9 @@ class NativeToolRegistry:
 
     def git_commit(self, message: str) -> str:
         import subprocess
-        from aja.config import PROJECT_ROOT
+        active_root = self._active_workspace_root()
         try:
-            res = subprocess.run(["git", "commit", "-a", "-m", message], text=True, capture_output=True, cwd=str(PROJECT_ROOT))
+            res = subprocess.run(["git", "commit", "-a", "-m", message], text=True, capture_output=True, cwd=str(active_root))
             if res.returncode != 0:
                 return f"Error committing: {res.stderr}"
             return res.stdout
@@ -1758,14 +1766,14 @@ class NativeToolRegistry:
         if err:
             return err
         import subprocess
-        from aja.config import PROJECT_ROOT
+        active_root = self._active_workspace_root()
         try:
             res = subprocess.run(
                 ["git", "apply", "--ignore-space-change", "--ignore-whitespace"],
                 input=diff_text,
                 text=True,
                 capture_output=True,
-                cwd=str(PROJECT_ROOT)
+                cwd=str(active_root)
             )
             if res.returncode == 0:
                 return f"Successfully applied patch to {path}."
@@ -1862,7 +1870,7 @@ class NativeToolRegistry:
     def ask_user(self, question: str) -> str:
         from aja.interface.modern import console
         from rich.prompt import Prompt
-        console.print(f"\n[bold yellow]🤖 The Assistant has paused execution to ask you a question:[/]")
+        console.print("\n[bold yellow]🤖 The Assistant has paused execution to ask you a question:[/]")
         console.print(f"[cyan]{question}[/]")
         answer = Prompt.ask("[bold green]Your answer[/]")
         return answer
@@ -1920,10 +1928,9 @@ class NativeToolRegistry:
         """Send a message or ping to the operator via Telegram."""
         import os
         import requests
-        try:
-            import aja.config  # ensure .env is loaded
-        except Exception:
-            pass
+        # ensure .env is loaded
+        with contextlib.suppress(Exception):
+            import aja.config
 
         if not message:
             return "Error: 'message' parameter is required for sending a Telegram message."

@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 import lancedb
 import pyarrow as pa
@@ -27,6 +28,7 @@ class GatewayState:
         self.mgr = get_memory_manager()
         self.db = self.mgr.db
         self.table_name = table_name
+        self._lock = threading.Lock()
         self.init_table()
 
     def init_table(self):
@@ -70,22 +72,45 @@ class GatewayState:
     def update_session(self, chat_id: str, update: Dict[str, Any]):
         """Atomically upserts session data in LanceDB keyed on chat_id.
 
-        merge_insert performs the existence check + insert/update server-side,
-        so concurrent updates can no longer lose one side's writes via a
-        read-modify-write race or leave duplicate rows behind on delete failure.
+        Serializes in-process read-modify-write via a lock and uses
+        merge_insert server-side so concurrent callers cannot lose updates.
         """
-        session = self.get_session(chat_id)
-        session.update(update)
+        with self._lock:
+            session = self.get_session(chat_id)
+            session.update(update)
 
-        table = self.db.open_table(self.table_name)
-        data = {
-            "chat_id": str(chat_id),
-            "session_json": json.dumps(session),
-            "last_updated": time.time(),
-        }
-        (
-            table.merge_insert(on="chat_id")
-            .when_matched_update_all()
-            .when_not_matched_insert_all()
-            .execute([data])
-        )
+            table = self.db.open_table(self.table_name)
+            data = {
+                "chat_id": str(chat_id),
+                "session_json": json.dumps(session),
+                "last_updated": time.time(),
+            }
+            (
+                table.merge_insert(on="chat_id")
+                .when_matched_update_all()
+                .when_not_matched_insert_all()
+                .execute([data])
+            )
+
+    def append_history(self, chat_id: str, entry: Dict[str, Any], max_items: int = 50):
+        """Atomically appends a single history turn under lock and caps length."""
+        with self._lock:
+            session = self.get_session(chat_id)
+            history = list(session.get("history") or [])
+            history.append(entry)
+            if max_items > 0 and len(history) > max_items:
+                history = history[-max_items:]
+            session["history"] = history
+
+            table = self.db.open_table(self.table_name)
+            data = {
+                "chat_id": str(chat_id),
+                "session_json": json.dumps(session),
+                "last_updated": time.time(),
+            }
+            (
+                table.merge_insert(on="chat_id")
+                .when_matched_update_all()
+                .when_not_matched_insert_all()
+                .execute([data])
+            )

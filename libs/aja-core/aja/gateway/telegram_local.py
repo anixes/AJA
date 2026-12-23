@@ -168,15 +168,12 @@ async def handle_local_model_callback(
     Process Telegram callback queries for local model management.
     Returns (authorized, status_message, updated_reply_markup).
     """
-    allowed_user_id = os.getenv("TELEGRAM_ALLOWED_USER_ID") or getattr(
-        __import__("aja.config", fromlist=["TELEGRAM_ALLOWED_USER_ID"]),
-        "TELEGRAM_ALLOWED_USER_ID",
-        "",
-    )
+    from aja.gateway.auth import get_allowlist, is_user_authorized
+    raw_allowlist = get_allowlist("telegram")
     if (
-        not allowed_user_id
-        or str(allowed_user_id).strip() in ("", "*")
-        or callback_user_id != str(allowed_user_id).strip()
+        not raw_allowlist
+        or raw_allowlist == "*"
+        or not is_user_authorized("telegram", callback_user_id)
     ):
         logger.critical("Security Alert: unauthorized local model callback attempt by %s", callback_user_id)
         return False, "🚫 Unauthorized callback action.", None

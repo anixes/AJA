@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from aja.security.command_ir import VerbClass, parse_command_to_ir
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -654,10 +655,8 @@ async def execute_baton_dag(
                 from aja.orchestration.telemetry import publish_swarm_event
                 publish_swarm_event("SWARM_DAG_WAVE_DISPATCHED", payload, bus=event_bus)
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     event_bus.publish("SWARM_DAG_WAVE_DISPATCHED", payload)
-                except Exception:
-                    pass
 
         runnable_tasks = []
         for t in wave:
@@ -712,8 +711,22 @@ async def execute_baton_dag(
             return_exceptions=True,
         )
 
-        for item in gather_results:
+        for task_dict, item in zip(runnable_tasks, gather_results, strict=False):
             if isinstance(item, BaseException):
+                t_id = str(task_dict.get("id"))
+                err_msg = f"{type(item).__name__}: {item}"
+                status_val = "cancelled" if isinstance(item, asyncio.CancelledError) else "failed"
+                nodes[t_id].finished_at = time.monotonic()
+                nodes[t_id].status = status_val
+                nodes[t_id].error = err_msg
+                failed_task_ids.add(t_id)
+                task_outputs[t_id] = {
+                    "id": task_dict.get("id"),
+                    "task": task_dict.get("task"),
+                    "status": status_val,
+                    "error": err_msg,
+                }
+                cascade_skip(t_id, f"Upstream dependency '{t_id}' {status_val}.")
                 continue
             t_id, res = item
             task_outputs[t_id] = res

@@ -19,6 +19,7 @@ class ActivityType(str, Enum):
     MCP = "mcp"
     BROWSER = "browser"
     DESKTOP = "desktop"
+    MOBILE = "mobile"
 
 class RetryPolicy(str, Enum):
     NONE   = "none"
@@ -140,7 +141,7 @@ class ActivityRuntime:
             })
 
         try:
-            if activity.activity_type == ActivityType.PYTHON:
+            if activity.activity_type in (ActivityType.PYTHON, ActivityType.MOBILE):
                 result = await self._run_python(activity)
             elif activity.activity_type in (ActivityType.SHELL, ActivityType.DOCKER):
                 result = await self._run_shell(activity)

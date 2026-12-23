@@ -67,12 +67,11 @@ class ReplayApp(App):
         yield Header(show_clock=True)
         
         with TabbedContent(id="tabs"):
-            with TabPane("Trace Explorer", id="tab-trace"):
-                with Horizontal(id="trace-container"):
-                    yield ListView(id="timeline-list")
-                    with Vertical(id="event-detail"):
-                        yield Static("Select an event to view trace details.", id="event-meta-title")
-                        yield Pretty({}, id="event-meta-json")
+            with TabPane("Trace Explorer", id="tab-trace"), Horizontal(id="trace-container"):
+                yield ListView(id="timeline-list")
+                with Vertical(id="event-detail"):
+                    yield Static("Select an event to view trace details.", id="event-meta-title")
+                    yield Pretty({}, id="event-meta-json")
             
             with TabPane("Terminal Playback", id="tab-terminal"):
                 yield Log(id="terminal-playback", highlight=True)
@@ -99,7 +98,12 @@ class ReplayApp(App):
             if len(display_text) > 40:
                 display_text = display_text[:37] + "..."
                 
-            label = Label(f"[{time_str}] {stream.upper()}: {display_text}", classes=f"event-line event-{stream}")
+            from rich.markup import escape as _markup_escape
+
+            label = Label(
+                f"\\[{_markup_escape(str(time_str))}] {_markup_escape(stream.upper())}: {_markup_escape(display_text)}",
+                classes=f"event-line event-{stream}",
+            )
             list_view.append(ListItem(label, id=f"ev-{i}"))
 
         # Populate Diff
@@ -136,13 +140,13 @@ class ReplayApp(App):
         for i in range(idx + 1):
             e = self.events[i]
             s = e.get("stream")
-            l = e.get("line", "").rstrip()
+            line = e.get("line", "").rstrip()
             if s == "stderr":
-                log_panel.write(f"[red]{l}[/red]")
+                log_panel.write(f"[STDERR] {line}")
             elif s == "lifecycle":
-                log_panel.write(f"[bold cyan]{l}[/bold cyan]")
+                log_panel.write(f"[LIFECYCLE] {line}")
             else:
-                log_panel.write(l)
+                log_panel.write(line)
 
     def action_next_event(self):
         lv = self.query_one("#timeline-list", ListView)

@@ -60,8 +60,9 @@ class MemoryTree:
         Note: This is now backed by Arrow's SIMD-accelerated filtering.
         """
         table = self.db.open_table(self.table_name)
-        # Standard LanceDB SQL filtering
-        results = table.search().where(f"content LIKE '%{query}%'").limit(limit).to_pandas()
+        # Standard LanceDB SQL filtering with single-quote escaping
+        escaped = query.replace("'", "''")
+        results = table.search().where(f"content LIKE '%{escaped}%'").limit(limit).to_pandas()
         
         return [
             {

@@ -173,7 +173,7 @@ def run_gpu_check():
             total_disk_gb = disk.total / (1024**3)
             console.print(f"  [bold]Logical CPUs:[/] {cpu_count}")
             console.print(
-                f"  [bold]System Memory (RAM):[/] N/A (psutil module missing)"
+                "  [bold]System Memory (RAM):[/] N/A (psutil module missing)"
             )
             console.print(
                 f"  [bold]Disk Space:[/] {free_disk_gb:.1f} GB free / {total_disk_gb:.1f} GB total"

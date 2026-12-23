@@ -725,7 +725,17 @@ class CronScheduler:
                         continue
                         
                     expr = meta.get("schedule_expr", "")
-                    last_run_tick = meta.get("last_run_tick", 0)
+                    last_run_raw = meta.get("last_run")
+                    last_run_ts: Optional[float] = None
+                    if isinstance(last_run_raw, (int, float)):
+                        last_run_ts = float(last_run_raw)
+                    elif isinstance(last_run_raw, str) and last_run_raw:
+                        try:
+                            last_run_ts = datetime.fromisoformat(last_run_raw.replace("Z", "+00:00")).timestamp()
+                        except ValueError:
+                            last_run_ts = None
+                    now_epoch = now_dt.timestamp()
+                    elapsed_since_last = (now_epoch - last_run_ts) if last_run_ts is not None else float("inf")
                     
                     is_due = False
                     disable_after_fire = False
@@ -760,19 +770,16 @@ class CronScheduler:
                         is_due = True
                         disable_after_fire = True
                     else:
-                        # 1. Try simple duration
+                        # Compare against persisted wall-clock last_run so process
+                        # restarts (which reset self._tick to 0) never starve jobs.
                         dur_secs = parse_duration_to_seconds(expr)
                         if dur_secs is not None:
-                            dur_ticks = int(dur_secs)
-                            if self._tick - last_run_tick >= dur_ticks:
+                            if elapsed_since_last >= float(dur_secs):
                                 is_due = True
                         else:
-                            # 2. Try 5-field cron check
-                            # Check minute boundary (we tick every second, so match once per minute boundary)
-                            # We only match if standard cron matches and we haven't run in the last 59 seconds
-                            if match_cron_expr(expr, now_dt):
-                                if self._tick - last_run_tick >= 59:
-                                    is_due = True
+                            # 2. Try 5-field cron check (at most once per minute boundary)
+                            if match_cron_expr(expr, now_dt) and elapsed_since_last >= 59.0:
+                                is_due = True
                                 
                     if is_due:
                         job_id = task["task_id"]

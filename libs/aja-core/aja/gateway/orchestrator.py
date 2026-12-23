@@ -31,6 +31,7 @@ from aja.gateway.vision import VisionBridge
 from aja.gateway.base import MessageEvent, MessageType
 
 import contextvars
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +243,7 @@ class UnifiedGateway:
         else:
             analysis = {"should_compress": False}
 
-        if analysis.get("should_compress"):
+        if analysis.get("should_compress") and analysis.get("compress_end", 0) > analysis.get("compress_start", 0):
             logger.info(
                 "AJA [Native]: Trajectory pressure detected. Optimizing via Dynamic Compression..."
             )
@@ -345,7 +346,7 @@ class UnifiedGateway:
                     )
                     try:
                         if fn_name in tool_registry.tools:
-                            res = tool_registry.execute(fn_name, fn_args)
+                            res = await asyncio.to_thread(tool_registry.execute, fn_name, fn_args)
                         elif isinstance(fn_name, str) and (
                             "." in fn_name or fn_name in _advertised_names
                         ):
@@ -358,7 +359,7 @@ class UnifiedGateway:
                             )
                             res = f"Tool error: '{fn_name}' is not available in this session."
                         else:
-                            res = executor.execute(fn_name, fn_args)
+                            res = await asyncio.to_thread(executor.execute, fn_name, fn_args)
                     except Exception as ex:
                         res = f"Tool execution error: {ex}"
                     tool_results.append(f"[{fn_name} output]: {res}{args_note}")
@@ -392,7 +393,11 @@ class UnifiedGateway:
                 system_prompt=sys_prompt,
                 model=active_model,
             )
-            response_text = final_reply if isinstance(final_reply, str) else final_reply.get("content", "")
+            response_text = (
+                final_reply
+                if isinstance(final_reply, str)
+                else (final_reply.get("content", "") if isinstance(final_reply, dict) else "")
+            )
         else:
             response_text = response_payload.get("content", "") if isinstance(response_payload, dict) else (response_payload or "")
 
@@ -520,10 +525,8 @@ class UnifiedGateway:
         """Cleanly shuts down the gateway services."""
         if hasattr(self, "telegram_task"):
             self.telegram_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self.telegram_task
-            except asyncio.CancelledError:
-                pass
         
         if self.telegram_adapter:
              await self.telegram_adapter.stop()
@@ -664,17 +667,13 @@ class UnifiedGateway:
                 if getattr(self, "error_policy", None) is None or self.error_policy.should_send(err_reply):
                     sent_via_bubble = False
                     if status_bubble is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             sent_via_bubble = await status_bubble.finalize(err_reply)
-                        except Exception:
-                            pass
                     if not sent_via_bubble:
                         kwargs = {}
                         if event.platform == "telegram" and event.message_id:
-                            try:
+                            with contextlib.suppress(TypeError, ValueError):
                                 kwargs["reply_to_message_id"] = int(event.message_id)
-                            except (TypeError, ValueError):
-                                pass
                         try:
                             await self._responder().send_message(chat_id, err_reply, **kwargs)
                         except Exception as send_err:
@@ -906,10 +905,12 @@ class UnifiedGateway:
                     trace_id=f"telegram-{correlation_id}",
                 )
             await self._responder().send_message(chat_id, response)
-            session["history"].append(
-                {"role": "assistant", "text": response, "time": time.time()}
-            )
-            self.gateway_state.update_session(chat_id, session)
+            entry = {"role": "assistant", "text": response, "time": time.time()}
+            session["history"].append(entry)
+            if hasattr(self.gateway_state, "append_history"):
+                await asyncio.to_thread(self.gateway_state.append_history, chat_id, entry, 50)
+            else:
+                await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
             logger.info(
                 "telegram_local_control_replied",
                 extra={
@@ -1185,10 +1186,8 @@ class UnifiedGateway:
         if not sent_via_bubble:
             kwargs = {}
             if event.platform == "telegram" and event.message_id:
-                try:
+                with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(event.message_id)
-                except (TypeError, ValueError):
-                    pass
             await self._responder().send_message(chat_id, response, **kwargs)
         else:
             # When delivered via status bubble edit, swap user reaction to ✅ / 👍

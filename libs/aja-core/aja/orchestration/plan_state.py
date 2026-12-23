@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union
+import contextlib
 
 
 # ============================================================================
@@ -183,10 +184,8 @@ class PlanFileLock:
                         lock_age = time.time() - data.get("time", 0)
                         # Reclaim if stale (> 5 seconds)
                         if lock_age > self.timeout:
-                            try:
+                            with contextlib.suppress(Exception):
                                 self.lock_path.unlink(missing_ok=True)
-                            except Exception:
-                                pass
                 except Exception:
                     pass
 
@@ -198,10 +197,8 @@ class PlanFileLock:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self._acquired:
-            try:
+            with contextlib.suppress(Exception):
                 self.lock_path.unlink(missing_ok=True)
-            except Exception:
-                pass
             self._acquired = False
 
 
@@ -294,7 +291,7 @@ def init_plan(
     content = (
         f"# Objective\n{objective.strip()}\n\n"
         f"## Execution Plan\n" + "\n".join(task_lines) + "\n\n"
-        f"## Verification & Notes\n"
+        "## Verification & Notes\n"
     )
 
     with PlanFileLock(plan_path):

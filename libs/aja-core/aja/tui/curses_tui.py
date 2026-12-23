@@ -46,6 +46,7 @@ SKINS = {
 }
 
 import threading
+import contextlib
 
 class AsyncKeyboardInput:
     def __init__(self):
@@ -116,10 +117,8 @@ class AsyncKeyboardInput:
             except Exception:
                 pass
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-                except Exception:
-                    pass
 
     def stop(self):
         self.running = False

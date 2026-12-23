@@ -10,6 +10,7 @@ import os
 import threading
 from typing import Optional
 import aiohttp
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -111,18 +112,20 @@ async def _transcribe_with_gemini(
     }
 
     timeout = aiohttp.ClientTimeout(total=25)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, headers=headers, json=payload) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                logger.warning("Gemini transcription HTTP %s: %s", resp.status, body[:200])
-                return None
-            data = await resp.json()
-            candidates = data.get("candidates") or []
-            if candidates:
-                parts = candidates[0].get("content", {}).get("parts", [])
-                if parts:
-                    return parts[0].get("text", "").strip()
+    async with (
+        aiohttp.ClientSession(timeout=timeout) as session,
+        session.post(url, headers=headers, json=payload) as resp,
+    ):
+        if resp.status != 200:
+            body = await resp.text()
+            logger.warning("Gemini transcription HTTP %s: %s", resp.status, body[:200])
+            return None
+        data = await resp.json()
+        candidates = data.get("candidates") or []
+        if candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            if parts:
+                return parts[0].get("text", "").strip()
     return None
 
 
@@ -143,14 +146,16 @@ async def _transcribe_with_whisper(
     )
 
     timeout = aiohttp.ClientTimeout(total=30)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, headers=headers, data=data) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                logger.warning("Whisper transcription HTTP %s: %s", resp.status, body[:200])
-                return None
-            result = await resp.json()
-            return result.get("text", "").strip()
+    async with (
+        aiohttp.ClientSession(timeout=timeout) as session,
+        session.post(url, headers=headers, data=data) as resp,
+    ):
+        if resp.status != 200:
+            body = await resp.text()
+            logger.warning("Whisper transcription HTTP %s: %s", resp.status, body[:200])
+            return None
+        result = await resp.json()
+        return result.get("text", "").strip()
 
 
 _LOCAL_WHISPER_MODEL = None
@@ -180,7 +185,5 @@ def _transcribe_with_local_whisper(audio_bytes: bytes) -> Optional[str]:
         result = model.transcribe(tmp_path)
         return result.get("text", "").strip()
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp_path)
-        except OSError:
-            pass

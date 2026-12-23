@@ -40,6 +40,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 import uuid
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +210,7 @@ def _extract_claimed_deliverables(content: str) -> List[str]:
         if raw and "." in raw:
             found.add(raw)
 
-    return sorted(list(found))
+    return sorted(found)
 
 
 def _find_missing_deliverables(content: str) -> List[str]:
@@ -1048,10 +1049,8 @@ async def run_direct_loop(
                             incremental_failure_counts[idx] = incremental_failure_counts.get(idx, 0) + 1
                             if incremental_failure_counts[idx] <= flaky_retry_limit:
                                 # Revert task back to IN_PROGRESS so agent heals it
-                                try:
+                                with contextlib.suppress(Exception):
                                     update_task_status(active_plan_path, idx, TaskStatus.IN_PROGRESS)
-                                except Exception:
-                                    pass
                                 if console:
                                     console.print(
                                         f"[bold red]✘ [Incremental Task Verification Failed][/bold red] Task #{idx} broke checks."
@@ -1247,7 +1246,7 @@ async def run_direct_loop(
 
             # No further actions suggested: direct execution has finished.
             if console:
-                console.print(f"\n[bold green][+] Direct In-Process task completed successfully.[/bold green]")
+                console.print("\n[bold green][+] Direct In-Process task completed successfully.[/bold green]")
             if output_contract:
                 from aja.llm_structured import structured_completion
 

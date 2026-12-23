@@ -37,6 +37,7 @@ from aja.gateway.client_factory import (
 from aja.orchestration.errors import AuthenticationError, GatewayError, _AUTH_PATTERNS
 from aja.runtime.execution.activity import durable_activity
 from aja.utils.redact import redact_secrets
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ def load_providers() -> Dict[str, str]:
         "llama_cpp": os.getenv("LLAMA_CPP_URL", "http://localhost:8080/v1"),
         "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434/v1"),
         "google": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "anthropic": "https://api.anthropic.com",
         "copilot": "https://api.githubcopilot.com",
         "gate": "https://gateway.constellationgate.ai/v1",
         "constellation": "https://gateway.constellationgate.ai/v1",
@@ -239,10 +241,8 @@ class LLMGateway:
         for adapter in list(self._adapters.values()):
             close = getattr(adapter, "close", None)
             if close is not None:
-                try:
+                with contextlib.suppress(Exception):
                     await close()
-                except Exception:
-                    pass
         self._adapters.clear()
         if self._session and not self._session.closed:
             await self._session.close()
@@ -308,7 +308,7 @@ class LLMGateway:
             base_url = base_url[:-7]
         url = f"{base_url}/models/{model_name}:generateContent"
 
-        use_header_auth = not self.base_url
+        use_header_auth = True
 
         if isinstance(prompt, list):
             contents = []
@@ -372,7 +372,24 @@ class LLMGateway:
                     return None
                 parts = candidates[0].get("content", {}).get("parts") or []
                 text_parts = [p.get("text", "") for p in parts if p.get("text")]
-                return "\n".join(text_parts).strip() or None
+                text_out = "\n".join(text_parts).strip() or None
+                tool_calls = []
+                for idx, p in enumerate(parts):
+                    fc = p.get("functionCall")
+                    if isinstance(fc, dict) and fc.get("name"):
+                        tool_calls.append(
+                            {
+                                "id": fc.get("id") or f"call_{idx}",
+                                "name": fc["name"],
+                                "arguments": json.dumps(fc.get("args") or {}),
+                            }
+                        )
+                if tools is not None or tool_calls:
+                    return {
+                        "content": text_out,
+                        "tool_calls": tool_calls,
+                    }
+                return text_out
         except Exception as e:
             if isinstance(e, GatewayError):
                 raise
@@ -460,10 +477,8 @@ class LLMGateway:
                 if failed_adapter is not None:
                     close = getattr(failed_adapter, "close", None)
                     if close is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             await close()
-                        except Exception:
-                            pass
 
                 status_code = (
                     getattr(e, "status_code", None)

@@ -258,6 +258,11 @@ class CommandRegistry:
 
             cmd_mcp(args[1:])
 
+        elif cmd == "briefing":
+            from aja.cli.commands.briefing_cmd import cmd_briefing
+
+            cmd_briefing(args[1:], agent_mode=agent_mode)
+
         elif cmd == "acp":
             from aja.cli.commands.acp_cmd import cmd_acp
 

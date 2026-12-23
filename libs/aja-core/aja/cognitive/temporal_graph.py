@@ -313,6 +313,10 @@ class BiTemporalEntityGraph:
         if not fts_q:
             return []
 
+        now = self._now()
+        def _is_active_at_now(entity: TemporalEntity) -> bool:
+            return entity.valid_from <= now and (entity.valid_to is None or entity.valid_to > now)
+
         with self._transaction() as conn:
             try:
                 cursor = conn.execute(
@@ -326,21 +330,21 @@ class BiTemporalEntityGraph:
                 )
                 entities = [self._row_to_entity(row) for row in cursor.fetchall()]
                 if only_active:
-                    entities = [e for e in entities if e.is_active]
+                    entities = [e for e in entities if _is_active_at_now(e)]
                 return entities[:limit]
             except sqlite3.OperationalError:
                 # Fallback to simple LIKE query if FTS query syntax fails
                 cursor = conn.execute(
                     """
                     SELECT * FROM entities
-                    WHERE name LIKE ? OR properties_json LIKE ?
+                    WHERE name LIKE ? ESCAPE '\\' OR properties_json LIKE ? ESCAPE '\\'
                     LIMIT ?
                     """,
                     (like_q, like_q, limit),
                 )
                 entities = [self._row_to_entity(row) for row in cursor.fetchall()]
                 if only_active:
-                    entities = [e for e in entities if e.is_active]
+                    entities = [e for e in entities if _is_active_at_now(e)]
                 return entities[:limit]
 
     def add_relation(

@@ -215,30 +215,43 @@ class DAGValidator:
                 ancestors[succ].add(nid)
                 ancestors[succ].update(ancestors[nid])
 
+        # Work on a local copy so caller's initial_state is never mutated.
+        working_initial = dict(initial_state)
         # Auto-heal unmet preconditions
         for nid in topo_order:
             node = primitives[nid]
             node_ancestors = ancestors[nid]
             
-            available_state = dict(initial_state)
+            available_state = dict(working_initial)
             for a in topo_order:
                 if a in node_ancestors:
                     available_state.update(primitives[a].effects)
 
             for pk, expected_val in node.preconditions.items():
                 if pk not in available_state or available_state[pk] != expected_val:
-                    # Precondition is not satisfied! Let's auto-heal it.
-                    # Find if there is an ancestor we can inject the effect into
-                    if node.dependencies:
-                        # Inject the effect onto the first direct dependency
+                    # Precondition is not satisfied! Auto-heal without introducing
+                    # parallel-writer contradictions across distinct ancestors.
+                    existing_writers = [
+                        a for a in topo_order
+                        if a != nid and pk in primitives[a].effects
+                    ]
+                    if existing_writers and existing_writers[0] not in node_ancestors:
+                        # Add a dependency edge to the existing writer rather than
+                        # duplicating the same effect on a parallel branch.
+                        writer_id = existing_writers[0]
+                        if writer_id not in node.dependencies:
+                            node.dependencies.append(writer_id)
+                        ancestors[nid].add(writer_id)
+                        ancestors[nid].update(ancestors[writer_id])
+                        available_state[pk] = primitives[writer_id].effects[pk]
+                    elif node.dependencies:
                         dep_id = node.dependencies[0]
                         dep_node = primitives.get(dep_id)
                         if dep_node:
                             dep_node.effects[pk] = expected_val
                             available_state[pk] = expected_val
                     else:
-                        # No dependencies; add it to initial state (or write directly)
-                        initial_state[pk] = expected_val
+                        working_initial[pk] = expected_val
                         available_state[pk] = expected_val
 
         return graph
@@ -466,10 +479,13 @@ class DAGValidator:
                 elif available_state[pk] != expected_val:
                     # Normalize comparison (case-insensitive for strings, handle booleans)
                     def normalize(v):
-                        if isinstance(v, bool): return v
+                        if isinstance(v, bool):
+                            return v
                         if isinstance(v, str):
-                            if v.lower() == "true": return True
-                            if v.lower() == "false": return False
+                            if v.lower() == "true":
+                                return True
+                            if v.lower() == "false":
+                                return False
                         return v
                     
                     if normalize(available_state[pk]) != normalize(expected_val):

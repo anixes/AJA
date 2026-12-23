@@ -54,6 +54,6 @@ class TokenJuice:
         # Store the full context in the Memory Tree for large logs
         if self.memory and len(raw_output) > 1000:
             self.memory.add_activity(raw_output, {"type": "raw_log", "size": len(raw_output)})
-            condensed += f"\n[Full log stored in Memory Tree for reference]"
+            condensed += "\n[Full log stored in Memory Tree for reference]"
 
         return condensed

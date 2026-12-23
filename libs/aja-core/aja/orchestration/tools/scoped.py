@@ -106,10 +106,7 @@ def is_tool_in_scope(tool_name: str, allowed_tools: Sequence[str]) -> bool:
 
     # Check provider sanitized names (double underscore replaced)
     desanitized = name.replace("__", ".")
-    if desanitized in expanded:
-        return True
-
-    return False
+    return desanitized in expanded
 
 
 class ScopedToolRegistry:
@@ -191,8 +188,10 @@ class ScopedToolExecutor:
                     tool=t_name,
                     name=t_name,
                     success=False,
+                    data=None,
                     output=err_msg,
                     error=err_msg,
+                    stderr=err_msg,
                     call_id=tc.get("id") or getattr(tc, "id", None),
                 )
 
@@ -217,15 +216,48 @@ class ScopedToolExecutor:
                         tool=calls[idx].get("tool", "?"),
                         name=calls[idx].get("tool", "?"),
                         success=False,
+                        data=None,
                         output="Execution failed or timed out",
+                        error="Execution failed or timed out",
+                        stderr="Execution failed or timed out",
                     )
                 )
         return final_results
 
+    def _shell_blocked_result(self) -> Dict[str, Any]:
+        err_msg = (
+            f"Tool 'run_shell_command' is not permitted for active role '{self._specialist_name}'. "
+            f"Switch roles via /agent <name> (e.g. coder, researcher, sysadmin, generalist)."
+        )
+        logger.warning(
+            "ScopedToolExecutor: blocked unauthorized shell execution for role '%s'",
+            self._specialist_name,
+        )
+        return {
+            "status": "failed",
+            "stdout": "",
+            "stderr": err_msg,
+            "error": err_msg,
+            "code": -1,
+        }
+
     def execute(self, *args: Any, **kwargs: Any) -> Any:
+        if not self.is_tool_allowed("run_shell_command"):
+            return self._shell_blocked_result()
         if hasattr(self._inner, "execute"):
             return self._inner.execute(*args, **kwargs)
         raise NotImplementedError("Inner executor lacks execute()")
+
+    async def execute_async(self, *args: Any, **kwargs: Any) -> Any:
+        if not self.is_tool_allowed("run_shell_command"):
+            return self._shell_blocked_result()
+        if hasattr(self._inner, "execute_async"):
+            return await self._inner.execute_async(*args, **kwargs)
+        if hasattr(self._inner, "execute"):
+            import asyncio
+
+            return await asyncio.to_thread(self._inner.execute, *args, **kwargs)
+        raise NotImplementedError("Inner executor lacks execute_async()")
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

@@ -127,9 +127,6 @@ class ExplorationController:
 
         # Part A - Epsilon-greedy
         from aja.runtime.replay_guards import replay_safe_random
-        if replay_safe_random(run_id, 0, "exploration") < self.epsilon:
-            return True
-            
-        return False
+        return replay_safe_random(run_id, 0, "exploration") < self.epsilon
 
 exploration_controller = ExplorationController()

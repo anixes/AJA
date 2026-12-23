@@ -64,12 +64,16 @@ def get_system_state() -> dict:
         try:
             events_table = _manager.get_table("aja_runtime_events")
             events = events_table.to_arrow().to_pylist()
-            events.sort(key=lambda e: e.get("created_at", ""), reverse=True)
+            events.sort(
+                key=lambda e: str(e.get("created_at") or e.get("timestamp") or ""),
+                reverse=True,
+            )
             recent = events[:20]
             for ev in recent:
-                etype = ev.get("event_type", "")
+                etype = ev.get("event_type") or ev.get("kind") or ""
+                ev_ts = ev.get("created_at") or ev.get("timestamp")
                 if etype == "AGENT_LOOP_TICK" and not state["last_loop_tick"]:
-                    state["last_loop_tick"] = ev.get("created_at")
+                    state["last_loop_tick"] = ev_ts
                 if etype == "CIRCUIT_BREAKER_TRIGGERED":
                     state["circuit_breaker_triggered"] = True
                 if etype == "TASK_FAILED":
@@ -83,7 +87,9 @@ def get_system_state() -> dict:
 
         # ── Loop status from last tick timestamp ─────────────────────────────
         if state["loop_status"] != "stopped (flagged)" and state["last_loop_tick"]:
-            last_tick_dt = datetime.fromisoformat(state["last_loop_tick"])
+            last_tick_dt = datetime.fromisoformat(str(state["last_loop_tick"]).replace("Z", "+00:00"))
+            if last_tick_dt.tzinfo is None:
+                last_tick_dt = last_tick_dt.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc) - last_tick_dt < timedelta(minutes=2):
                 state["loop_status"] = "running"
             else:

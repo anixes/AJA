@@ -56,9 +56,7 @@ def is_eligible(plan, success: bool, score: float) -> bool:
         return False
     primitives = plan.primitive_nodes()
     # Must have between 2 and 10 primitive steps (too simple or too complex → skip)
-    if len(primitives) < 2 or len(primitives) > 10:
-        return False
-    return True
+    return not (len(primitives) < 2 or len(primitives) > 10)
 
 
 # ---------------------------------------------------------------------------

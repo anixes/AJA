@@ -324,13 +324,14 @@ class ConversationCore:
                     intent.type, text, recall_context=session.get("_recall_block", "")
                 )
             final_text = ""
+            history_len_before = len(session["history"])
             async for ev in self._stage_execute(intent, session, messages):
                 if isinstance(ev, Final):
                     final_text = ev.text
                 yield ev
-            if intent.type != "CHAT" and text:
-                # Non-chat handlers don't mutate history via the direct loop;
-                # record the exchange here so sessions stay replayable.
+            if intent.type != "CHAT" and text and len(session["history"]) == history_len_before:
+                # Non-chat handlers that don't mutate history via the direct loop;
+                # record the exchange here exactly once so sessions stay replayable.
                 session["history"].append({"role": "user", "content": text})
                 if final_text:
                     session["history"].append({"role": "assistant", "content": final_text})
@@ -493,7 +494,10 @@ class ConversationCore:
                 return []
             from aja.gateway.recall import hybrid_recall
 
-            fn = lambda q: hybrid_recall(q, vector_memory=vm)
+            def _default_recall(q: str):
+                return hybrid_recall(q, vector_memory=vm)
+
+            fn = _default_recall
 
         if asyncio.iscoroutinefunction(fn):
             return await fn(query)
@@ -927,7 +931,6 @@ class ConversationCore:
         # -------------------------------------------------------------
         has_error = False
         has_final = False
-        final_text = ""
         try:
             if self._swarm_session_factory is not None:
                 swarm_session = self._swarm_session_factory(
@@ -953,15 +956,12 @@ class ConversationCore:
                     yield ev
                 elif isinstance(ev, Final):
                     has_final = True
-                    final_text = ev.text
                     arts = dict(ev.artifacts or {})
                     arts["mission_id"] = mid
                     yield Final(text=ev.text, artifacts=arts)
                 else:
                     yield ev
 
-            if final_text:
-                session["history"].append({"role": "assistant", "content": final_text})
             self._update_task_status_safe(task_id, task_entry, completed=(has_final and not has_error))
         except Exception as exc:
             self._update_task_status_safe(task_id, task_entry, completed=False)
@@ -1094,7 +1094,8 @@ class ConversationCore:
 
                 # Tier 2 persistent deduplication check
                 try:
-                    existing = table.search().where(f"metadata LIKE '%\"{turn_id}\"%'").limit(1).to_list()
+                    escaped_tid = str(turn_id).replace("'", "''")
+                    existing = table.search().where(f"metadata LIKE '%\"{escaped_tid}\"%'").limit(1).to_list()
                     if existing:
                         self._indexed_turn_ids.add(turn_id)
                         continue

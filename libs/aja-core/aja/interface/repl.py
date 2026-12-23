@@ -27,6 +27,7 @@ supplied, keeping mocked turns fully testable under plain pytest.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import warnings
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
@@ -434,19 +435,15 @@ class TerminalREPL:
         except asyncio.CancelledError:
             # External cancel (Ctrl+C proxy): tear down the inner turn cleanly.
             turn_task.cancel()
-            try:
+            with contextlib.suppress(BaseException):  # noqa: BLE001 - swallow the interrupted turn
                 await turn_task
-            except BaseException:  # noqa: BLE001 - swallow the interrupted turn
-                pass
             self._end_stream()
             self._console.print("\n[yellow]⚠ Turn cancelled.[/yellow]")
             raise
         except KeyboardInterrupt:
             turn_task.cancel()
-            try:
+            with contextlib.suppress(BaseException):  # noqa: BLE001 - swallow the interrupted turn
                 await turn_task
-            except BaseException:  # noqa: BLE001 - swallow the interrupted turn
-                pass
             self._end_stream()
             self._console.print("\n[yellow]⚠ Turn cancelled.[/yellow]")
         except Exception as e:
@@ -493,10 +490,8 @@ class TerminalREPL:
         if self._console.is_terminal:
             self._stream_parts.append(chunk)
             if self._live is not None and not isinstance(self._live.renderable, Text):
-                try:
+                with contextlib.suppress(Exception):
                     self._live.stop()
-                except Exception:
-                    pass
                 self._live = None
 
             if self._live is None:
@@ -516,10 +511,9 @@ class TerminalREPL:
     def _end_stream(self) -> None:
         """Flush/close any active Live (stream text or tool spinner)."""
         if self._live is not None:
-            try:
+            # best-effort: never kill the turn here
+            with contextlib.suppress(Exception):
                 self._live.stop()
-            except Exception:  # best-effort: never kill the turn here
-                pass
             self._live = None
         if self._needs_newline:
             self._console.print()
@@ -620,10 +614,10 @@ class TerminalREPL:
                 self._console.print(f"[bold red]Error switching agent:[/] {escape(str(ex))}")
             return "handled"
         if cmd in ("/kanban", "/live", "/missions"):
-            self._spawn_bg(asyncio.to_thread(self._open_dashboard))
+            self._spawn_fg(asyncio.to_thread(self._open_dashboard))
             return "handled"
         if cmd == "/tui":
-            self._spawn_bg(asyncio.to_thread(self._open_curses_tui))
+            self._spawn_fg(asyncio.to_thread(self._open_curses_tui))
             return "handled"
         if cmd == "/pc":
             if not raw_args:

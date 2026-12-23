@@ -80,7 +80,7 @@ def heal_system(territory: str = "src/prod", healer: Optional[SelfHealer] = None
         print(f"\n--- INITIATING SELF-HEAL PROTOCOL FOR {file_path.name} ---")
 
         # 2. DIAGNOSE
-        code = file_path.read_text()
+        code = file_path.read_text(encoding="utf-8")
         print(f"[AI] Calling AI to diagnose and repair {file_path.name}...")
 
         fixed_code = healer.heal(code, error_log=error_log)
@@ -91,7 +91,7 @@ def heal_system(territory: str = "src/prod", healer: Optional[SelfHealer] = None
 
         # 3. REPAIR
         print("[FS] Applying repairs to filesystem...")
-        file_path.write_text(fixed_code)
+        file_path.write_text(fixed_code, encoding="utf-8")
 
         # 4. VERIFY
         print("\n[V] RE-RUNNING HEALTH CHECK...")

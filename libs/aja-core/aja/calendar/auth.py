@@ -151,8 +151,28 @@ def _write_env_fallback(token: str) -> bool:
         ]
         kept.append(f"{_ENV_FALLBACK_KEY}={token}")
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        env_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        _restrict_file_acl(env_path)
+        # Write via an adjacent restricted temp file then atomically replace so
+        # the refresh token is never briefly world-readable on creation.
+        import os
+        import tempfile
+
+        content = "\n".join(kept) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".env.gcal.", dir=str(env_path.parent), text=True
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            _restrict_file_acl(tmp_path)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.replace(tmp_path, env_path)
+            _restrict_file_acl(env_path)
+        except Exception:
+            import contextlib
+
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise
         return True
     except Exception as exc:
         logger.warning("Could not persist Google Calendar token fallback: %s", exc)

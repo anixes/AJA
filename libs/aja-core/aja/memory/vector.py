@@ -452,13 +452,23 @@ class MultimodalVectorMemory:
         rrf_scores: Dict[str, float] = {}
         items_map: Dict[str, Dict[str, Any]] = {}
 
+        def _rrf_key(item: Dict[str, Any]) -> str:
+            if item.get("id") is not None:
+                return f"id:{item['id']}"
+            fp = item.get("file_path") or ""
+            content = item.get("content", "")
+            chunk = item.get("chunk_index") or item.get("heading") or ""
+            if fp:
+                return f"{fp}::{chunk}::{content[:64]}"
+            return content
+
         for rank, item in enumerate(primary_results):
-            key = item.get("file_path") or item.get("content", "")
+            key = _rrf_key(item)
             items_map[key] = item
             rrf_scores[key] = rrf_scores.get(key, 0.0) + (1.0 / (self.RRF_K + rank + 1))
 
         for rank, item in enumerate(secondary_results):
-            key = item.get("file_path") or item.get("content", "")
+            key = _rrf_key(item)
             if key not in items_map:
                 items_map[key] = item
             rrf_scores[key] = rrf_scores.get(key, 0.0) + (1.0 / (self.RRF_K + rank + 1))

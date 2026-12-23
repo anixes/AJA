@@ -30,7 +30,17 @@ def cmd_pickup(code: str):
 
     print_success(f"Baton verified. Resuming objective: {state['objective']}")
 
-    SwarmEngine()
+    import asyncio
+
+    engine = SwarmEngine()
+    objective = state["objective"]
     console.print(
-        f"[bold cyan]AJA:[/] Resuming mission logic for: [italic]{state['objective']}[/italic]"
+        f"[bold cyan]AJA:[/] Resuming mission logic for: [italic]{objective}[/italic]"
     )
+    try:
+        result = asyncio.run(engine.execute_direct(objective))
+        print_success(f"Mission completed for baton {code}.")
+        if result:
+            console.print(str(result))
+    except Exception as exc:
+        print_error(f"Mission execution failed for baton {code}: {exc}")

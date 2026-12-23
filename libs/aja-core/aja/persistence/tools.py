@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict
 from aja.memory.manager import MemoryManager, get_memory_manager
@@ -10,6 +11,11 @@ class _LazyManagerProxy:
 
 
 _manager = _LazyManagerProxy()
+_reserve_lock = threading.Lock()
+
+
+def _sql_escape(value: str) -> str:
+    return str(value).replace("'", "''")
 
 class ToolGuard:
     """
@@ -26,33 +32,38 @@ class ToolGuard:
     def reserve(self) -> Optional[Dict]:
         table = _manager.get_table("core_tool_executions")
         now = datetime.now(timezone.utc).isoformat()
-        
-        # Check for existing execution
-        existing = table.search().where(f"execution_id = '{self.idempotency_key}'").limit(1).to_list()
-        
-        if existing:
-            res = existing[0]
-            if res["status"] == "COMPLETED":
-                print(f"[ToolGuard][OK] Coalescing {self.tool_name}:{self.step} -- returning cached result.")
-                return {"result": res["output_summary"]}
-            return {"status": res["status"]}
+        escaped_key = _sql_escape(self.idempotency_key)
 
-        # Create new execution record
-        row = [{
-            "execution_id": self.idempotency_key,
-            "task_id": "unknown", # task_id would be set by the orchestrator
-            "tool_name": self.tool_name,
-            "args_json": self.args_hash,
-            "status": "RUNNING",
-            "output_summary": "",
-            "created_at": now
-        }]
-        table.add(row)
-        return None
+        with _reserve_lock:
+            existing = table.search().where(f"execution_id = '{escaped_key}'").limit(1).to_list()
+
+            if existing:
+                res = existing[0]
+                if res["status"] == "COMPLETED":
+                    print(f"[ToolGuard][OK] Coalescing {self.tool_name}:{self.step} -- returning cached result.")
+                    return {"result": res["output_summary"]}
+                return {"status": res["status"]}
+
+            # Create new execution record atomically (insert only if absent)
+            row = [{
+                "execution_id": self.idempotency_key,
+                "task_id": "unknown", # task_id would be set by the orchestrator
+                "tool_name": self.tool_name,
+                "args_json": self.args_hash,
+                "status": "RUNNING",
+                "output_summary": "",
+                "created_at": now
+            }]
+            (
+                table.merge_insert(on="execution_id")
+                .when_not_matched_insert_all()
+                .execute(row)
+            )
+            return None
 
     def complete(self, result: str):
         table = _manager.get_table("core_tool_executions")
-        table.update(where=f"execution_id = '{self.idempotency_key}'", values={
+        table.update(where=f"execution_id = '{_sql_escape(self.idempotency_key)}'", values={
             "status": "COMPLETED",
             "output_summary": str(result)
         })
@@ -61,7 +72,7 @@ class ToolGuard:
     def fail(self, error: str, error_type: str = "RETRYABLE"):
         status = f"FAILED_{error_type}"
         table = _manager.get_table("core_tool_executions")
-        table.update(where=f"execution_id = '{self.idempotency_key}'", values={
+        table.update(where=f"execution_id = '{_sql_escape(self.idempotency_key)}'", values={
             "status": status,
             "output_summary": error
         })
@@ -76,5 +87,9 @@ def cleanup_old_entries(ttl_days: int = 30):
     table.delete(f"created_at < '{cutoff}'")
     print(f"[Maintenance] Pruned tool executions older than {cutoff}")
 
-class PermanentError(Exception): pass
-class RetryableError(Exception): pass
+class PermanentError(Exception):
+    pass
+
+
+class RetryableError(Exception):
+    pass

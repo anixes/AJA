@@ -89,15 +89,11 @@ class WorktreeManager:
                 # Ensure write permissions across all files and folders
                 for root, dirs, files in os.walk(str(path)):
                     for f in files:
-                        try:
+                        with contextlib.suppress(Exception):
                             os.chmod(os.path.join(root, f), stat.S_IWRITE)
-                        except Exception:
-                            pass
                     for d in dirs:
-                        try:
+                        with contextlib.suppress(Exception):
                             os.chmod(os.path.join(root, d), stat.S_IWRITE)
-                        except Exception:
-                            pass
                 shutil.rmtree(str(path), onerror=_remove_readonly)
                 if not path.exists():
                     return True
@@ -107,10 +103,8 @@ class WorktreeManager:
 
         # Final check
         if path.exists():
-            try:
+            with contextlib.suppress(Exception):
                 shutil.rmtree(str(path), ignore_errors=True)
-            except Exception:
-                pass
         return not path.exists()
 
     def create_worktree(self, task_id: str, base_ref: str = "HEAD") -> Optional[Path]:
