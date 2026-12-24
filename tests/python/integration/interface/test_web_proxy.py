@@ -402,5 +402,12 @@ def test_web_index_html_csp_and_action_wiring():
             "listeners['chat-form:submit'][0]({ preventDefault(){ formPrevented = true; } });"
             "if (!formPrevented) throw new Error('expected preventDefault on chat-form submit');"
         )
-        proc = subprocess.run([node, "-e", check_js], input=script_src, text=True, capture_output=True, timeout=15)
+        proc = subprocess.run(
+            [node, "-e", check_js],
+            input=script_src,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=15,
+        )
         assert proc.returncode == 0, f"index.html DOM smoke check failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
