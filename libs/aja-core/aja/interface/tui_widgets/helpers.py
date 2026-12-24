@@ -81,6 +81,8 @@ def get_context_window(model_name: str) -> Optional[int]:
         return 1_000_000
     if "claude-" in low:
         return 200_000
+    if "gpt-5.4-nano" in low:
+        return 400_000
     if any(k in low for k in ("gpt-4o", "gpt-5", "gpt-4.1", "o1", "o3", "o4", "codex")):
         return 128_000
     if any(k in low for k in ("qwen", "glm", "deepseek", "llama")):

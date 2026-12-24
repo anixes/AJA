@@ -15,21 +15,25 @@ from aja.interface.tui_widgets.helpers import get_context_window
 logger = logging.getLogger(__name__)
 
 # Single source of truth shared between CLI `aja/cli/commands/models.py` and TUI `ModelSelectorModal`.
+# Verified working Copilot models (HTTP 200 + tool calling) appear first.
+# Models returning HTTP 400 model_not_supported on the probed token
+# (claude-haiku-4.5, claude-sonnet-5.6, gpt-5.3-codex, gpt-5.6-luna, gpt-6-luna,
+# mai-code-2-flash, hawk-goshawk, hawk-redtail) are excluded.
 CURATED_MODELS: Tuple[Tuple[str, str], ...] = (
-    ("copilot:gpt-4o",            "GitHub Copilot · flagship multimodal"),
-    ("copilot:gpt-4o-mini",       "GitHub Copilot · fast default"),
-    ("copilot:gpt-5-mini",        "GitHub Copilot · reasoning mini"),
-    ("copilot:gpt-5.4-mini",      "GitHub Copilot · balanced mini"),
-    ("copilot:gpt-5.4",           "GitHub Copilot · high capability"),
-    ("copilot:gpt-5.2",           "GitHub Copilot · general"),
-    ("copilot:gpt-5.3-codex",     "GitHub Copilot · coding specialist"),
-    ("copilot:gpt-5.5",           "GitHub Copilot · latest preview"),
-    ("copilot:claude-haiku-4.5",  "GitHub Copilot · fast Anthropic"),
-    ("copilot:claude-sonnet-4.5", "GitHub Copilot · balanced Anthropic"),
-    ("copilot:claude-sonnet-4.6", "GitHub Copilot · latest Sonnet"),
-    ("copilot:claude-opus-4.7",   "GitHub Copilot · deep reasoning"),
-    ("copilot:claude-opus-4.8",   "GitHub Copilot · flagship Opus"),
-    ("copilot:gemini-3.5-flash",  "GitHub Copilot · fast Google"),
+    ("copilot:gpt-4.1",           "GitHub Copilot · verified · 128k flagship"),
+    ("copilot:gpt-4o",            "GitHub Copilot · verified · flagship multimodal"),
+    ("copilot:gpt-4o-mini",       "GitHub Copilot · verified · fast default"),
+    ("copilot:gpt-5.4-nano",      "GitHub Copilot · verified · 400k (/responses)"),
+    ("copilot:gpt-5-mini",        "GitHub Copilot · reasoning mini (unverified)"),
+    ("copilot:gpt-5.4-mini",      "GitHub Copilot · balanced mini (unverified)"),
+    ("copilot:gpt-5.4",           "GitHub Copilot · high capability (unverified)"),
+    ("copilot:gpt-5.2",           "GitHub Copilot · general (unverified)"),
+    ("copilot:gpt-5.5",           "GitHub Copilot · latest preview (unverified)"),
+    ("copilot:claude-sonnet-4.5", "GitHub Copilot · balanced Anthropic (unverified)"),
+    ("copilot:claude-sonnet-4.6", "GitHub Copilot · latest Sonnet (unverified)"),
+    ("copilot:claude-opus-4.7",   "GitHub Copilot · deep reasoning (unverified)"),
+    ("copilot:claude-opus-4.8",   "GitHub Copilot · flagship Opus (unverified)"),
+    ("copilot:gemini-3.5-flash",  "GitHub Copilot · fast Google (unverified)"),
     ("google:gemini-2.5-flash",   "Google AI · multimodal"),
     ("openai:gpt-4o-mini",        "OpenAI · fast & affordable"),
 )

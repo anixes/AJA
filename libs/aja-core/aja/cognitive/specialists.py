@@ -39,13 +39,8 @@ Guidelines:
 
     def get_available_tools(self) -> List[str]:
         return [
-            "get_system_specs",
-            "get_service_status",
-            "inspect_docker_containers",
-            "get_disk_usage",
-            "get_active_ports",
-            "codeact_executor",
-            "run_shell",
+            "inspect_host_hardware",
+            "run_shell_command",
             "read_file",
             "write_file",
         ]
@@ -69,7 +64,6 @@ Guidelines:
         return [
             "search_web",
             "fetch_url",
-            "codeact_executor",
             "read_file",
             "write_file",
         ]
@@ -94,9 +88,10 @@ Guidelines:
             "read_file",
             "write_file",
             "apply_patch",
-            "codeact_executor",
-            "run_shell",
-            "git_tools",
+            "run_shell_command",
+            "git_status",
+            "git_diff",
+            "git_commit",
         ]
 
 

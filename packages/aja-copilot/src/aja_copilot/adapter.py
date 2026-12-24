@@ -149,7 +149,7 @@ class CopilotAdapter(OpenAICompatAdapter):
         if (
             m_lower.startswith("gpt-")
             and not m_lower.startswith("gpt-5-mini")
-            and m_lower not in ("gpt-4o-mini", "gpt-4o", "gpt-4")
+            and m_lower not in ("gpt-4o-mini", "gpt-4o", "gpt-4", "gpt-4.1")
         ):
             return True
 
