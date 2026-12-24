@@ -156,7 +156,7 @@ AJA_ACTIVE_MODEL = os.getenv(
     or getattr(getattr(CONFIG, "swarm_settings", None), "active_model", None)
     or _get_legacy_model("planner")
     or _get_legacy_model("worker")
-    or "gate:qwen"
+    or "copilot:gpt-4o-mini"
 )
 # Backward-compatibility shims: alias to AJA_ACTIVE_MODEL to prevent divergence
 AJA_PLANNER_MODEL = os.getenv("AJA_PLANNER_MODEL", AJA_ACTIVE_MODEL)

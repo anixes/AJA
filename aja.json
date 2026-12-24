@@ -11,7 +11,7 @@
         "offline_mode": false,
         "max_agents": 5,
         "check_interval": 30,
-        "active_model": "gate:qwen",
+        "active_model": "copilot:gpt-4o-mini",
         "operating_mode": "hybrid",
         "allow_out_of_bounds_paths": false
     },

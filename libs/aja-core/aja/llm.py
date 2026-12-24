@@ -91,7 +91,7 @@ def _choices_from_chat_result(res):
     return {"choices": [{"message": {"role": "assistant", "content": res or ""}}]}
 
 
-DEFAULT_MODEL_CHAIN = ("gate:qwen", "google:gemini-2.5-flash")
+DEFAULT_MODEL_CHAIN = ("copilot:gpt-4o-mini", "google:gemini-2.5-flash")
 KNOWN_PROVIDERS = {
     "google", "gemini", "openai", "openrouter", "copilot", "anthropic",
     "gate", "constellation", "groq", "together", "nvidia", "llama_cpp", "ollama", "lm_studio"

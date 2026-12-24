@@ -180,15 +180,26 @@ def exchange_copilot_token_real(token: str) -> str:
         raise RuntimeError(f"Failed to exchange copilot token: {e}")
 
 
-def ping_chat_completions_real(base_url: str, api_key: str) -> Dict[str, Any]:
-    """Ping /v1/chat/completions with minimal payload."""
-    url = f"{base_url.rstrip('/')}/v1/chat/completions"
+def _copilot_headers(api_key: str) -> Dict[str, str]:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    try:
+        from aja_copilot.auth import copilot_request_headers
+
+        headers = {**copilot_request_headers(is_agent_turn=True), **headers}
+    except ImportError:
+        pass
+    return headers
+
+
+def ping_chat_completions_real(base_url: str, api_key: str) -> Dict[str, Any]:
+    """Ping /chat/completions with minimal payload."""
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = _copilot_headers(api_key)
     payload = {
-        "model": "gpt-3.5-turbo",
+        "model": os.environ.get("AJA_COPILOT_HEALTHCHECK_MODEL", "gpt-4o-mini"),
         "messages": [{"role": "user", "content": "ping"}],
         "max_tokens": 5,
     }
@@ -201,8 +212,8 @@ def ping_chat_completions_real(base_url: str, api_key: str) -> Dict[str, Any]:
         logger.info("Chat completions ping successful")
         return data
     except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code if e.response else None
-        body = e.response.text if e.response else ""
+        status_code = e.response.status_code if e.response is not None else None
+        body = e.response.text if e.response is not None else ""
         raise RuntimeError(
             f"HTTP error pinging chat completions: {status_code} - {body[:200]}"
         )
@@ -212,18 +223,41 @@ def ping_chat_completions_real(base_url: str, api_key: str) -> Dict[str, Any]:
         raise RuntimeError(f"Invalid JSON response from chat completions: {e}")
 
 
+def _discover_responses_model(base_url: str, headers: Dict[str, str]) -> str:
+    explicit = os.environ.get("AJA_COPILOT_RESPONSES_MODEL", "").strip()
+    if explicit:
+        return explicit
+    try:
+        resp = requests.get(f"{base_url.rstrip('/')}/models", headers=headers, timeout=15)
+        if resp.ok:
+            models = resp.json().get("data", [])
+            candidates = [
+                m.get("id")
+                for m in models
+                if m.get("id")
+                and any("responses" in str(ep) for ep in (m.get("supported_endpoints") or []))
+            ]
+            # Prefer a lightweight gpt-*-nano / mini model if available.
+            for preferred in ("gpt-5.4-nano", "gpt-5-mini"):
+                if preferred in candidates:
+                    return preferred
+            if candidates:
+                return str(candidates[0])
+    except Exception as exc:
+        logger.debug("Could not discover /responses model: %s", exc)
+    return "gpt-5.4-nano"
+
+
 def ping_responses_real(base_url: str, api_key: str) -> Dict[str, Any]:
-    """Ping /v1/responses with minimal payload."""
-    url = f"{base_url.rstrip('/')}/v1/responses"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    """Ping /responses with minimal payload."""
+    headers = _copilot_headers(api_key)
+    model = _discover_responses_model(base_url, headers)
     payload = {
-        "model": "gpt-3.5-turbo",
+        "model": model,
         "input": "ping",
-        "max_output_tokens": 5,
+        "max_output_tokens": 16,
     }
+    url = f"{base_url.rstrip('/')}/responses"
 
     logger.info(f"Pinging {url}")
     try:
@@ -233,8 +267,8 @@ def ping_responses_real(base_url: str, api_key: str) -> Dict[str, Any]:
         logger.info("Responses ping successful")
         return data
     except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code if e.response else None
-        body = e.response.text if e.response else ""
+        status_code = e.response.status_code if e.response is not None else None
+        body = e.response.text if e.response is not None else ""
         raise RuntimeError(
             f"HTTP error pinging responses: {status_code} - {body[:200]}"
         )
@@ -282,6 +316,14 @@ def run_health_check(mock: bool = False, base_url: Optional[str] = None) -> Heal
         HealthCheckReport with all results.
     """
     report = HealthCheckReport()
+
+    if not mock:
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(override=True)
+        except ImportError:
+            pass
 
     # Determine base URL
     if base_url is None:
@@ -350,8 +392,8 @@ def run_health_check(mock: bool = False, base_url: Optional[str] = None) -> Heal
         else:
             chat_data = ping_chat_completions_real(base_url, exchanged_token)
 
-        # Check for schema drift
-        expected_chat_keys = ["id", "object", "created", "model", "choices", "usage"]
+        # Check for schema drift (Copilot /chat/completions omits 'object' and 'created')
+        expected_chat_keys = ["id", "model", "choices", "usage"]
         is_valid, issues = check_schema_drift(chat_data, expected_chat_keys)
 
         if is_valid:

@@ -202,7 +202,7 @@ class CommandRegistry:
                         i += 2
                         continue
                     else:
-                        print_error(f"Flag '{arg}' requires a model identifier (e.g. 'gate:qwen', 'google:gemini-2.5-flash').")
+                        print_error(f"Flag '{arg}' requires a model identifier (e.g. 'copilot:gpt-4o-mini', 'google:gemini-2.5-flash').")
                         sys.exit(2)
                 else:
                     filtered_args.append(arg)

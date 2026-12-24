@@ -40,7 +40,7 @@ def test_auto_repair_scaffolds_default_aja_json(tmp_path):
     content = json.loads(config_file.read_text(encoding="utf-8"))
     assert content["project_name"] == "AJA"
     assert "swarm_settings" in content
-    assert content["swarm_settings"]["active_model"] == "gate:qwen"
+    assert content["swarm_settings"]["active_model"] == "copilot:gpt-4o-mini"
     assert any(r["item"] == "aja.json" for r in repaired)
 
 

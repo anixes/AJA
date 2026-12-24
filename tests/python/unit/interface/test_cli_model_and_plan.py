@@ -63,7 +63,7 @@ def test_model_precedence(monkeypatch):
     # 3. Config wins when ENV unset
     monkeypatch.delenv("AJA_MODEL", raising=False)
     resolved = resolve_active_model_string(None)
-    assert resolved in ("gate:qwen", "google:gemini-2.5-flash")
+    assert resolved in ("copilot:gpt-4o-mini", "google:gemini-2.5-flash")
 
 
 def test_generate_initial_plan_tasks_success():
