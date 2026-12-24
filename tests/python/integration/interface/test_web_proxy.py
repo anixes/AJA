@@ -451,6 +451,7 @@ def test_web_index_html_csp_and_action_wiring():
             "  if (!modalSwarm || modalSwarm.method !== 'POST') throw new Error('expected POST /swarm/run from modal');"
             "  if (fetchCalls.some(c => c.url.includes('/htn/plans'))) throw new Error('modal must not call /htn/plans');"
             "  if (JSON.parse(modalSwarm.body).dry_run !== undefined) throw new Error('must not send unsupported dry_run field');"
+            "  if (JSON.parse(modalSwarm.body).worker_id !== undefined) throw new Error('must not hardcode worker_id in modal dispatch');"
             "  if (!elements['mission-modal'].classList.contains('hidden')) throw new Error('expected modal closed after submit');"
             "  if (elements['view-overview'].classList.contains('hidden')) throw new Error('expected switch back to overview after modal submit');"
             "  if (!elements['mission-feedback'].innerHTML.includes('brief-123.json')) throw new Error('expected brief_file feedback');"
@@ -461,6 +462,7 @@ def test_web_index_html_csp_and_action_wiring():
             "  await flush(); await flush();"
             "  const quickSwarm = fetchCalls.find(c => c.url === '/swarm/run');"
             "  if (!quickSwarm || JSON.parse(quickSwarm.body).dry_run !== undefined) throw new Error('expected clean POST /swarm/run');"
+            "  if (JSON.parse(quickSwarm.body).worker_id !== undefined) throw new Error('must not hardcode worker_id in quick dispatch');"
             "  fetchCalls.length = 0;"
             "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'decide-approval','data-decision':'approve'}), preventDefault(){} });"
             "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'decide-approval','data-decision':'deny'}), preventDefault(){} });"
@@ -544,3 +546,26 @@ def test_dashboard_backed_bridge_routes_against_memory(tmp_path, monkeypatch):
     with_archived = client.get("/memory/tasks?include_archived=true", headers=headers)
     assert with_archived.status_code == 200
     assert any(t["task_id"] == task_id for t in with_archived.json()["tasks"])
+
+    # Archived rows must be excluded BEFORE applying limit, so active tasks
+    # are not crowded out when archived tasks exceed `limit`.
+    active_task = client.post(
+        "/memory/tasks",
+        json={"title": "Keep visible past archived limit", "priority": "normal"},
+        headers=headers,
+    )
+    assert active_task.status_code == 200
+    active_id = active_task.json()["task"]["task_id"]
+
+    limited = client.get("/memory/tasks?limit=1", headers=headers)
+    assert limited.status_code == 200
+    limited_ids = [t["task_id"] for t in limited.json()["tasks"]]
+    assert limited_ids == [active_id], f"Expected active task with limit=1, got: {limited_ids}"
+
+    archived_only = client.get("/memory/tasks?status=archived", headers=headers)
+    assert archived_only.status_code == 200
+    assert archived_only.json()["tasks"] == []
+
+    archived_included = client.get("/memory/tasks?status=archived&include_archived=true", headers=headers)
+    assert archived_included.status_code == 200
+    assert any(t["task_id"] == task_id for t in archived_included.json()["tasks"])

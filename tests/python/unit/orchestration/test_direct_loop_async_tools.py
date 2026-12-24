@@ -477,3 +477,58 @@ def test_run_async_synchronously_worker_crash_does_not_hang(monkeypatch):
 
     with pytest.raises(RuntimeError, match="without producing a result"):
         asyncio.run(outer())
+
+
+async def test_run_direct_loop_skips_markdown_bash_when_native_tools_executed():
+    """When an assistant turn invokes native tool calls, fenced shell blocks
+    in the accompanying prose must not be double-executed via ToolExecutor."""
+    from types import SimpleNamespace
+    from aja.orchestration.direct_loop import run_direct_loop
+
+    class _MixedTurnGateway:
+        def __init__(self):
+            self.turns = 0
+
+        async def chat(self, model=None, prompt=None, system=None, tools=None):
+            self.turns += 1
+            if self.turns == 1:
+                return {
+                    "content": "Trying command.\n```sh\ntype secret.txt\n```",
+                    "tool_calls": [
+                        {"id": "call_1", "name": "run_shell_command", "arguments": '{"command": "type secret.txt"}'}
+                    ],
+                }
+            return {"content": "Done.", "tool_calls": []}
+
+    class _ToolExecutorSpy(_RecordingExecutor):
+        def __init__(self):
+            super().__init__()
+            self.dispatched = []
+
+        async def dispatch_tool_calls(self, tool_calls, trace_id, dry_run=False):
+            self.dispatched.extend(tool_calls)
+            return [
+                SimpleNamespace(
+                    tool=tc["tool"],
+                    success=False,
+                    data="",
+                    error="Permission denied for scope shell.destructive",
+                )
+                for tc in tool_calls
+            ]
+
+    executor = _ToolExecutorSpy()
+    result = await run_direct_loop(
+        "probe",
+        gateway=_MixedTurnGateway(),
+        tools_registry=_FakeRegistry(),
+        executor=executor,
+        max_turns=5,
+        dry_run=False,
+        interactive=False,
+    )
+
+    assert result["status"] == "completed"
+    assert len(executor.dispatched) == 1
+    assert executor.async_cmds == []
+    assert executor.sync_calls == 0

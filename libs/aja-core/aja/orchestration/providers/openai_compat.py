@@ -51,7 +51,7 @@ _PROVIDER_ENV_KEYS: Dict[str, tuple] = {
 }
 
 # Deterministic client errors that will fail identically on retry.
-_NON_RETRYABLE_STATUS = (400, 404, 422)
+_NON_RETRYABLE_STATUS = (400, 401, 403, 404, 422)
 
 
 from aja.gateway.client_factory import (

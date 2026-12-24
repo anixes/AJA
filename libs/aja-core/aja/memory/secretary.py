@@ -597,13 +597,19 @@ class AJAMemory:
         status: Optional[str] = None,
         statuses: List[str] | None = None,
         limit: int = 50,
+        exclude_archived: bool = False,
     ) -> List[Dict[str, Any]]:
         table = self.db.open_table("aja_tasks")
         query = table.search()
+        clauses = []
         if status:
-            query = query.where(f"status = {sanitize_value(status)}")
+            clauses.append(f"status = {sanitize_value(status)}")
         elif statuses:
-            query = query.where(f"status IN {sanitize_value(statuses)}")
+            clauses.append(f"status IN {sanitize_value(statuses)}")
+        if exclude_archived:
+            clauses.append("lower(coalesce(status, '')) != 'archived'")
+        if clauses:
+            query = query.where(" AND ".join(clauses))
         return query.limit(limit).to_list()
 
     def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:

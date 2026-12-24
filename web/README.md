@@ -60,4 +60,4 @@ The console will be accessible at: `http://localhost:3000/#token=<AJA_API_TOKEN>
 
 The Web Operator Console connects to the Python core in two ways:
 1. **Thin Proxy Dev/Web Server:** `server.ts` serves static assets from `web/public/` and proxies HTTP and WebSocket traffic to `AJA_BRIDGE_URL` (default `http://127.0.0.1:8000`).
-2. **Integrated Core Mode:** Static assets in `web/public/` can also be served directly by AJA's FastAPI bridge (`libs/aja-core/aja/api/bridge.py`).
+2. **Integrated Core Mode:** AJA's FastAPI bridge (`libs/aja-core/aja/api/bridge.py`) separately mounts `libs/aja-core/aja/api/static/` (the embedded Mission Control UI) at `/app` and serves its `index.html` at `/`. It does not serve `web/public/`; run `web/server.ts` for this Operator Console.

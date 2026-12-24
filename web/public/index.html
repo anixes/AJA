@@ -367,7 +367,7 @@
       const obj = input.value.trim() || 'Audit replay journal determinism and verify schema versioning';
       const res = await fetchJSON('/swarm/run', {
         method: 'POST',
-        body: JSON.stringify({ objective: obj, worker_id: 'aja-coder-v1' })
+        body: JSON.stringify({ objective: obj })
       });
       input.value = '';
       closeMissionModal();
@@ -573,7 +573,7 @@
       const objective = input.value.trim() || 'Audit replay journal determinism and verify schema versioning';
       const res = await fetchJSON('/swarm/run', {
         method: 'POST',
-        body: JSON.stringify({ objective, worker_id: 'aja-coder-v1' })
+        body: JSON.stringify({ objective })
       });
       input.value = '';
       renderMissionFeedback(res);

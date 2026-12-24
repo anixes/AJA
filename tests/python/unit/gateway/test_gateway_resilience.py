@@ -365,3 +365,29 @@ def test_self_healer_result_is_not_a_coroutine(tmp_path, monkeypatch):
     target = _setup_healer(tmp_path, monkeypatch, RecordingGW, checks)
     self_healer.heal_system(str(target))
     assert target.read_text(encoding="utf-8") == "fixed code"
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_openai_compat_does_not_retry_auth_or_forbidden_status(status_code):
+    """Deterministic 401/403 (e.g. free_model_expired) must fail fast on attempt 1."""
+    calls = []
+    sleeps = []
+
+    class _StatusError(Exception):
+        def __init__(self, code):
+            super().__init__(f"Error code: {code}")
+            self.status_code = code
+
+    async def _no_sleep(attempt):
+        sleeps.append(attempt)
+
+    adapter = oc_mod.OpenAICompatAdapter(
+        provider="gate",
+        api_key="test-key",
+        client_getter=lambda: _StubNamespace(exc=_StatusError(status_code), calls=calls),
+        backoff_sleep_func=_no_sleep,
+    )
+    res = asyncio.run(adapter.chat(model="qwen", messages=[{"role": "user", "content": "hi"}], retries=3))
+    assert res.content == ""
+    assert len(calls) == 1
+    assert sleeps == []

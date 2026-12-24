@@ -97,7 +97,7 @@ jobs:
 
       - name: Install Web Proxy Dependencies & Typecheck
         run: |
-          npm --prefix web install --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
           npm --prefix web run lint
 
       - name: Diagnostic Verification (doctor checks)

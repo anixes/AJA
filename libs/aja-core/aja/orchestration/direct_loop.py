@@ -1081,7 +1081,7 @@ async def run_direct_loop(
                 if console:
                     console.print(f"[yellow]⚠ [Incremental Verification Warning] {e}[/yellow]")
 
-        commands = _extract_bash_commands(content)
+        commands = [] if tools_executed else _extract_bash_commands(content)
 
 
         if not commands and not tools_executed:
