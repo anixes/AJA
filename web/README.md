@@ -6,11 +6,11 @@ This package contains the interactive Web Operator Console for **AJA (Assistant 
 
 ## Features
 
-- **Priority Desk & Task Kanban:** Real-time visual tracking of agent tasks across states (`PENDING`, `RUNNING`, `WAITING_APPROVAL`, `COMPLETED`, `FAILED`).
-- **Interactive HTN Plan Tree DAG:** Dynamic visualization of Hierarchical Task Network (HTN) mission plans with step-by-step simulation and live operator inspection.
-- **Operator-in-the-Loop (OITL) Approvals:** Safe inspection and modification of parameters for high-risk autonomous agent actions (`risk >= 0.7`) before execution.
-- **AJA Chat Studio:** Conversational interface with slash-command autocompletion (`/todo`, `/swarm`, `/doctor`, `/status`, `/models`).
-- **Telemetry & Event Log:** Live event streaming, system diagnostics, and worker capability registries.
+- **Priority Desk & Executive Priority Engine:** Multi-factor scoring across active tasks (`GET /priority/engine`), search/filtering (`All Active` / `Top 3 Focus`), and task creation, completion, and archival (`POST /memory/tasks`, `/complete`, `/archive`).
+- **Swarm Mission Delegation & Worker Recommender:** Rank registered workers for an objective (`POST /workers/recommend`) and dispatch missions with an auto-generated Definition of Done and delegation brief (`POST /swarm/run`).
+- **Active Arrow Batons:** Live view of delegation briefs and active handover batons (`GET /runtime/batons`).
+- **CommandGuard Safety Gate (OITL):** Inspect and approve or deny pending shell approval requests (`GET /status`, `POST /runtime/approve`, `POST /runtime/deny`).
+- **Workers Registry & Replay Event Journal:** View registered worker capabilities, reset defaults (`GET /workers`, `POST /workers/seed`), and inspect the append-only runtime event journal (`GET /runtime/events`).
 
 ---
 
@@ -19,12 +19,11 @@ This package contains the interactive Web Operator Console for **AJA (Assistant 
 ```
 web/
 ├── public/
-│   └── index.html          # Standalone client application with Tailwind CSS and dark-mode design
+│   └── index.html          # Standalone 2-tab operator console with Tailwind CSS and dark-mode design
 ├── server.ts               # Express 5 + WebSocket thin proxy forwarding to the AJA Python bridge
 ├── package.json            # Node.js dependencies (express, ws, cors, dotenv)
 ├── tsconfig.json           # TypeScript configuration
-├── metadata.json           # AI Studio app metadata
-├── AI_STUDIO_SPEC.md       # Full design specification and architectural blueprints
+├── metadata.json           # App metadata
 └── README.md               # Getting started and integration documentation
 ```
 
@@ -53,7 +52,7 @@ AJA_BRIDGE_URL=http://127.0.0.1:8000
 ```bash
 npm run dev
 ```
-The console will be accessible at: `http://localhost:3000`
+The console will be accessible at: `http://localhost:3000/#token=<AJA_API_TOKEN>` (the token fragment is stored in `localStorage.aja_api_token` and stripped from the address bar via `history.replaceState`).
 
 ---
 

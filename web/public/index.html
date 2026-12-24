@@ -46,16 +46,10 @@
         AJA Runtime
       </a>
 
-      <!-- Zone 2: 4 concise single-line navigation links -->
+      <!-- Zone 2: 2 concise single-line navigation links -->
       <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-400">
         <a href="#overview" id="nav-overview" data-action="switch-view" data-view="overview" class="text-white underline underline-offset-8 decoration-indigo-500 decoration-2 transition-colors whitespace-nowrap shrink-0">
           Priority Desk
-        </a>
-        <a href="#htn" id="nav-htn" data-action="switch-view" data-view="htn" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
-          HTN Plan Tree
-        </a>
-        <a href="#chat" id="nav-chat" data-action="switch-view" data-view="chat" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
-          AJA Chat &amp; Kanban
         </a>
         <a href="#workers" id="nav-workers" data-action="switch-view" data-view="workers" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
           Workers &amp; Journal
@@ -76,20 +70,14 @@
     <div class="max-w-[1440px] mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs">
       <div class="flex items-center gap-3 text-slate-400 mono">
         <span>Replay-Authoritative Substrate</span>
-        <span aria-hidden="true">·</span>
-        <span>Planner: <strong id="bar-planner" class="text-slate-200 font-medium">gemini-3.8-flash</strong></span>
-        <span aria-hidden="true">·</span>
-        <span>Worker: <strong id="bar-worker" class="text-slate-200 font-medium">gemini-3.1-flash-lite</strong></span>
       </div>
 
       <div class="flex items-center gap-5 mono text-slate-400">
-        <span>Active Workers: <strong id="stat-agents" class="text-white">3</strong></span>
+        <span>Active Workers: <strong id="stat-agents" class="text-white">—</strong></span>
         <span aria-hidden="true">·</span>
-        <span>Arrow Batons: <strong id="stat-batons" class="text-white">1</strong></span>
+        <span>Arrow Batons: <strong id="stat-batons" class="text-white">—</strong></span>
         <span aria-hidden="true">·</span>
-        <span>HTN Plans: <strong id="stat-plans" class="text-white">1</strong></span>
-        <span aria-hidden="true">·</span>
-        <span>OITL Alerts: <strong id="stat-alerts" class="text-amber-400">2</strong></span>
+        <span>OITL Alerts: <strong id="stat-alerts" class="text-amber-400">—</strong></span>
         <button data-action="refresh-all" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-4 whitespace-nowrap shrink-0">
           Sync State
         </button>
@@ -100,8 +88,6 @@
   <!-- Mobile View Selector -->
   <div class="md:hidden border-b border-slate-800 px-6 py-2 flex gap-2 overflow-x-auto bg-[#0b0f17]">
     <button data-action="switch-view" data-view="overview" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">Priority Desk</button>
-    <button data-action="switch-view" data-view="htn" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">HTN Plan Tree</button>
-    <button data-action="switch-view" data-view="chat" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">AJA Chat &amp; Kanban</button>
     <button data-action="switch-view" data-view="workers" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">Workers &amp; Journal</button>
   </div>
 
@@ -119,12 +105,8 @@
           <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h2 class="text-base font-semibold text-white">01. Swarm Mission Delegation &amp; Worker Recommender</h2>
-              <p class="text-xs text-slate-400 mt-0.5">Decompose objectives into durable HTN activities and rank available workers before dispatch.</p>
+              <p class="text-xs text-slate-400 mt-0.5">Rank available workers and dispatch objectives with a generated Definition of Done and delegation brief.</p>
             </div>
-            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none mono">
-              <input id="quick-dry-run" type="checkbox" class="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-0" />
-              <span>--dry-run simulation</span>
-            </label>
           </div>
 
           <div class="flex flex-col sm:flex-row gap-3">
@@ -210,15 +192,12 @@
               <h2 class="text-base font-semibold text-white">03. Active Arrow Batons &amp; Delegation Briefs</h2>
               <p class="text-xs text-slate-400 mt-0.5">Zero-copy state handovers with auto-generated Definitions of Done.</p>
             </div>
-            <button data-action="switch-view" data-view="htn" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
-              Inspect HTN Plan Tree →
-            </button>
           </div>
           <div id="batons-list" class="divide-y divide-slate-800/80"></div>
         </section>
       </div>
 
-      <!-- Right 4 Columns: OITL Safety Gate + Quick HTN Snapshot + Event Log -->
+      <!-- Right 4 Columns: OITL Safety Gate + Event Log -->
       <div class="lg:col-span-4 space-y-8">
         <!-- CommandGuard Safety Gate -->
         <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
@@ -227,17 +206,6 @@
             <span class="text-xs text-slate-400 mono">OITL Policy</span>
           </div>
           <div id="approval-box" class="text-xs text-slate-400"></div>
-        </section>
-
-        <!-- Live HTN Plan Tree Preview Card -->
-        <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
-          <div class="flex items-center justify-between mb-3">
-            <h2 class="text-base font-semibold text-white">Active HTN Plan DAG</h2>
-            <button data-action="switch-view" data-view="htn" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
-              Open Full DAG
-            </button>
-          </div>
-          <div id="overview-htn-summary" class="text-xs space-y-3"></div>
         </section>
 
         <!-- Replay Event Journal Preview -->
@@ -252,161 +220,7 @@
     </div>
 
     <!-- ================================================================== -->
-    <!-- VIEW 2: INTERACTIVE HTN PLAN TREE DAG VIEWER                       -->
-    <!-- ================================================================== -->
-    <div id="view-htn" class="hidden space-y-6">
-      <!-- Top HTN Controls & Plan Selector -->
-      <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 class="text-lg font-semibold text-white">AJA Live HTN Plan Tree DAG &amp; Durable Activity Inspector</h2>
-            <p class="text-xs text-slate-400 mt-0.5">Hierarchical Task Network decomposition: Root Mission → Methods → Durable Leaf Activities with OITL governance.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <select id="htn-plan-select" class="bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-xs text-white mono"></select>
-            <button data-action="step-htn-plan" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0">
-              Step Next Activity
-            </button>
-            <button data-action="reset-htn-plan" class="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
-              Reset Replay
-            </button>
-          </div>
-        </div>
-
-        <!-- Create New HTN Plan Bar -->
-        <div class="mt-4 pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-          <input
-            id="htn-new-objective"
-            type="text"
-            placeholder="Decompose new HTN mission (e.g., Profile CUDA memory allocation and patch reference cycle)..."
-            class="flex-1 bg-[#0b0f17] border border-slate-800 rounded-md px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-          />
-          <label class="flex items-center gap-2 text-xs text-slate-300 mono cursor-pointer select-none px-2">
-            <input id="htn-new-dryrun" type="checkbox" class="rounded border-slate-700 bg-slate-900 text-indigo-600" />
-            <span>Dry-Run Mode</span>
-          </label>
-          <button data-action="create-htn-plan" class="px-4 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
-            Generate HTN DAG
-          </button>
-        </div>
-
-        <div id="htn-step-banner" class="hidden mt-4 p-3 rounded-md bg-[#0b0f17] border border-slate-800 text-xs mono text-slate-300"></div>
-      </section>
-
-      <!-- Split DAG Tree (7 cols) & Node Inspector / OITL Drawer (5 cols) -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <!-- Left 7 Columns: Interactive Hierarchical DAG Tree -->
-        <section class="lg:col-span-7 border border-slate-800 rounded-lg bg-[#111827] p-6">
-          <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
-            <span class="text-sm font-semibold text-white">Hierarchical Execution Graph</span>
-            <div id="htn-metrics-bar" class="text-xs text-slate-400 mono"></div>
-          </div>
-          <div id="htn-tree-container" class="space-y-2"></div>
-        </section>
-
-        <!-- Right 5 Columns: Node Lineage Inspector & OITL Controls -->
-        <section class="lg:col-span-5 border border-slate-800 rounded-lg bg-[#111827] p-6 sticky top-20">
-          <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
-            <h3 class="text-sm font-semibold text-white">Node Lineage &amp; OITL Governance</h3>
-            <span id="inspector-node-type" class="text-xs text-slate-400 mono">Select a node</span>
-          </div>
-          <div id="htn-node-inspector" class="text-xs space-y-4"></div>
-        </section>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- VIEW 3: CONVERSATIONAL AJA CHAT & SLASH COMMAND STUDIO             -->
-    <!-- ================================================================== -->
-    <div id="view-chat" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- Left 8 Columns: Interactive Chat & Slash Terminal -->
-      <section class="lg:col-span-8 border border-slate-800 rounded-lg bg-[#111827] flex flex-col h-[700px]">
-        <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div>
-            <h2 class="text-base font-semibold text-white">AJA Conversational Assistant &amp; Slash Command Terminal</h2>
-            <p class="text-xs text-slate-400 mt-0.5">Type natural language or slash commands (`/swarm`, `/todo`, `/doing`, `/done`, `/kanban`, `/doctor`, `/status`, `/models`)</p>
-          </div>
-          <button data-action="quick-slash" data-cmd="/clear" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium whitespace-nowrap shrink-0">
-            Clear History
-          </button>
-        </div>
-
-        <!-- Quick Slash Command Buttons -->
-        <div class="px-6 py-2.5 border-b border-slate-800/80 bg-[#0b0f17] flex items-center gap-2 overflow-x-auto">
-          <span class="text-[11px] text-slate-500 mono shrink-0">Quick Commands:</span>
-          <button data-action="quick-slash" data-cmd="/kanban" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/kanban</button>
-          <button data-action="quick-slash" data-cmd="/doctor" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/doctor</button>
-          <button data-action="quick-slash" data-cmd="/status" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/status</button>
-          <button data-action="quick-slash" data-cmd="/models" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/models</button>
-          <button data-action="prefill-slash" data-cmd="/swarm " class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-indigo-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/swarm &lt;objective&gt;</button>
-          <button data-action="prefill-slash" data-cmd="/todo " class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/todo &lt;title&gt;</button>
-          <button data-action="quick-slash" data-cmd="/help" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/help</button>
-        </div>
-
-        <!-- Messages Transcript -->
-        <div id="chat-messages" class="flex-1 overflow-y-auto p-6 space-y-4"></div>
-
-        <!-- Slash Command Autocomplete Palette -->
-        <div id="slash-palette" class="hidden px-6 py-2 bg-[#0b0f17] border-t border-slate-800 text-xs mono space-y-1 max-h-40 overflow-y-auto"></div>
-
-        <!-- Input Bar -->
-        <form id="chat-form" class="p-4 border-t border-slate-800 bg-[#0b0f17] flex items-center gap-3">
-          <span class="text-indigo-400 font-semibold mono text-xs shrink-0">User &gt;</span>
-          <input
-            id="chat-input"
-            type="text"
-            placeholder="Ask AJA anything or type '/' for commands (e.g. /todo Verify Arrow IPC schema)..."
-            class="flex-1 bg-[#111827] border border-slate-800 rounded-md px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-          />
-          <button type="submit" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0">
-            Send
-          </button>
-        </form>
-      </section>
-
-      <!-- Right 4 Columns: Live Synchronized Kanban & Model Selector -->
-      <div class="lg:col-span-4 space-y-6">
-        <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
-          <div class="flex items-center justify-between mb-4">
-            <h3 class="text-base font-semibold text-white">Task Kanban Summary</h3>
-            <span class="text-xs text-slate-400 mono">TaskManager</span>
-          </div>
-          <div id="chat-kanban-sidebar" class="space-y-4 text-xs"></div>
-        </section>
-
-        <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
-          <h3 class="text-base font-semibold text-white mb-2">Swarm Engine Model Assignment</h3>
-          <p class="text-xs text-slate-400 mb-4">Configure Planner (complex HTN decomposition) and Single Agent Worker (tool execution).</p>
-          <div class="space-y-3 text-xs">
-            <div>
-              <label class="block text-slate-400 mb-1">Swarm Planner Model</label>
-              <select id="select-planner-model" class="w-full bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-white mono">
-                <option value="constellation/glm-5-3-flash-free">constellation/glm-5-3-flash-free</option>
-                <option value="gemini-3.8-flash" selected>gemini-3.8-flash</option>
-                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-                <option value="copilot:gpt-4o">copilot:gpt-4o</option>
-                <option value="copilot:claude-sonnet-4.5">copilot:claude-sonnet-4.5</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-slate-400 mb-1">Single Agent Worker Model</label>
-              <select id="select-worker-model" class="w-full bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-white mono">
-                <option value="constellation/glm-5-3-flash-free">constellation/glm-5-3-flash-free</option>
-                <option value="gemini-3.1-flash-lite" selected>gemini-3.1-flash-lite</option>
-                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-                <option value="copilot:gpt-4o-mini">copilot:gpt-4o-mini</option>
-              </select>
-            </div>
-            <button data-action="save-model-assignment" class="w-full py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium border border-slate-700 transition">
-              Update Models
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- VIEW 4: WORKERS REGISTRY & REPLAY JOURNAL                          -->
+    <!-- VIEW 2: WORKERS REGISTRY & REPLAY JOURNAL                          -->
     <!-- ================================================================== -->
     <div id="view-workers" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
       <section class="lg:col-span-6 border border-slate-800 rounded-lg bg-[#111827] p-6">
@@ -443,21 +257,15 @@
         <h3 class="text-base font-semibold text-white">Launch Autonomous Swarm Mission</h3>
         <button data-action="close-mission-modal" class="text-slate-400 hover:text-white text-xs mono">Close</button>
       </div>
-      <p class="text-xs text-slate-400">Decomposes your objective into an HTN Plan Tree DAG, generates a Definition of Done, and dispatches an Apache Arrow baton.</p>
+      <p class="text-xs text-slate-400">Generates a Definition of Done, writes a delegation brief baton, and dispatches the objective to SwarmEngine.</p>
       <div class="space-y-3">
         <div>
           <label class="block text-xs text-slate-300 mb-1">Mission Objective</label>
           <input id="modal-objective" type="text" placeholder="e.g., Audit replay journal determinism and verify schema versioning" class="w-full bg-[#0b0f17] border border-slate-800 rounded-md px-3.5 py-2 text-sm text-white" />
         </div>
-        <div class="flex items-center justify-between pt-1">
-          <label class="flex items-center gap-2 text-xs text-slate-300 mono cursor-pointer">
-            <input id="modal-dryrun" type="checkbox" class="rounded border-slate-700 bg-slate-900 text-indigo-600" />
-            <span>Run in --dry-run simulation mode</span>
-          </label>
-          <div class="flex gap-2">
-            <button data-action="close-mission-modal" class="px-3.5 py-2 rounded-md bg-slate-800 text-slate-300 text-xs font-medium">Cancel</button>
-            <button data-action="submit-modal-mission" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">Launch &amp; View HTN DAG</button>
-          </div>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button data-action="close-mission-modal" class="px-3.5 py-2 rounded-md bg-slate-800 text-slate-300 text-xs font-medium">Cancel</button>
+          <button data-action="submit-modal-mission" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">Dispatch Mission</button>
         </div>
       </div>
     </div>
@@ -501,25 +309,6 @@
     let priorityFilter = 'all';
     let prioritySearchQuery = '';
     let priorityEngineData = { top3: [], all_scored: [] };
-    let htnPlans = [];
-    let selectedPlanId = null;
-    let selectedNodeId = null;
-
-    const SLASH_COMMANDS = [
-      { cmd: '/swarm ', desc: 'Decompose objective into HTN Plan Tree & dispatch Arrow baton' },
-      { cmd: '/goal ', desc: 'Run persistent background mission' },
-      { cmd: '/kanban', desc: 'Render interactive Kanban task board' },
-      { cmd: '/todo ', desc: 'Add a new task to AJA memory' },
-      { cmd: '/doing ', desc: 'Move task ID to RUNNING / ACTIVE' },
-      { cmd: '/done ', desc: 'Mark task ID as COMPLETED' },
-      { cmd: '/failed ', desc: 'Mark task ID as FAILED' },
-      { cmd: '/rmtask ', desc: 'Delete task ID from memory' },
-      { cmd: '/doctor', desc: 'Run system readiness & determinism checks' },
-      { cmd: '/status', desc: 'Display active swarm health and baton count' },
-      { cmd: '/models', desc: 'Inspect or change Planner and Worker models' },
-      { cmd: '/clear', desc: 'Clear conversation history' },
-      { cmd: '/help', desc: 'Show all available AJA slash commands' }
-    ];
 
     async function fetchJSON(url, options = {}) {
       const res = await fetch(url, {
@@ -527,7 +316,7 @@
         headers: { ...getHeaders(), ...(options.headers || {}) }
       });
       if (res.status === 401) {
-        throw new Error('Unauthorized — supply your AJA_API_TOKEN via ?token=<token> or localStorage.aja_api_token.');
+        throw new Error('Unauthorized — supply your AJA_API_TOKEN via #token=<token> or localStorage.aja_api_token.');
       }
       if (!res.ok) {
         let detail = res.statusText || `HTTP ${res.status}`;
@@ -544,7 +333,7 @@
 
     function switchView(view) {
       currentView = view;
-      ['overview', 'htn', 'chat', 'workers'].forEach(v => {
+      ['overview', 'workers'].forEach(v => {
         const section = document.getElementById(`view-${v}`);
         const nav = document.getElementById(`nav-${v}`);
         if (section) section.classList.toggle('hidden', v !== view);
@@ -568,18 +357,17 @@
     }
 
     async function submitModalMission() {
-      const obj = document.getElementById('modal-objective').value.trim() || 'Audit replay journal determinism and verify schema versioning';
-      const dryRun = document.getElementById('modal-dryrun').checked;
-      const res = await fetchJSON('/htn/plans', {
+      const input = document.getElementById('modal-objective');
+      const obj = input.value.trim() || 'Audit replay journal determinism and verify schema versioning';
+      const res = await fetchJSON('/swarm/run', {
         method: 'POST',
-        body: JSON.stringify({ objective: obj, dry_run: dryRun })
+        body: JSON.stringify({ objective: obj, worker_id: 'aja-coder-v1' })
       });
-      document.getElementById('modal-objective').value = '';
+      input.value = '';
       closeMissionModal();
-      selectedPlanId = res.plan?.plan_id;
-      selectedNodeId = res.plan?.root?.id;
+      renderMissionFeedback(res);
+      switchView('overview');
       await refreshAll();
-      switchView('htn');
     }
 
     function toggleNewTaskForm() {
@@ -601,34 +389,13 @@
       const status = await fetchJSON('/status');
       document.getElementById('stat-agents').textContent = status.active_agents ?? 0;
       document.getElementById('stat-batons').textContent = status.baton_count ?? 0;
-      document.getElementById('stat-plans').textContent = status.htn_plan_count ?? 0;
       document.getElementById('stat-alerts').textContent = status.safety_alerts ?? 0;
-      if (status.models) {
-        document.getElementById('bar-planner').textContent = status.models.planner;
-        document.getElementById('bar-worker').textContent = status.models.worker;
-      }
 
       const approvalBox = document.getElementById('approval-box');
       const p = status.pending_approval;
-      const hitl = status.pending_hitl_node;
-
-      const blocks = [];
-      if (hitl) {
-        blocks.push(`
-          <div class="pb-4 mb-4 border-b border-slate-800 space-y-2">
-            <div class="text-amber-400 font-medium">HTN Node Paused (OITL) · Risk ${(hitl.risk || 0.82).toFixed(2)}</div>
-            <div class="text-white font-medium">${escapeHtml(hitl.task)}</div>
-            ${hitl.command ? `<div class="mono text-slate-300 bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${escapeHtml(hitl.command)}</div>` : ''}
-            <div class="flex gap-2 pt-1">
-              <button data-action="approve-hitl" data-node-id="${escapeHtml(hitl.id)}" data-plan-id="${escapeHtml(hitl.plan_id || '')}" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve Node</button>
-              <button data-action="switch-view" data-view="htn" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Inspect in DAG</button>
-            </div>
-          </div>
-        `);
-      }
 
       if (p) {
-        blocks.push(`
+        approvalBox.innerHTML = `
           <div class="space-y-2">
             <div class="text-amber-400 font-medium">Shell Approval Request · ${escapeHtml(p.id)}</div>
             <div class="mono text-white bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${escapeHtml(p.commandPreview || p.command)}</div>
@@ -639,12 +406,10 @@
               <button data-action="decide-approval" data-decision="deny" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
             </div>
           </div>
-        `);
+        `;
+      } else {
+        approvalBox.innerHTML = `<div class="py-3 text-slate-400">All CommandGuard &amp; OITL safety gates clear. Zero pending approvals.</div>`;
       }
-
-      approvalBox.innerHTML = blocks.length
-        ? blocks.join('')
-        : `<div class="py-3 text-slate-400">All CommandGuard &amp; OITL safety gates clear. Zero pending approvals.</div>`;
     }
 
     async function decideApproval(action) {
@@ -676,7 +441,7 @@
         : baseTasks;
 
       if (!baseTasks.length) {
-        container.innerHTML = `<div class="py-6 text-xs text-slate-400">No active tasks in memory. Click "Add Task" or run <span class="mono text-slate-200">/todo</span> in AJA Chat.</div>`;
+        container.innerHTML = `<div class="py-6 text-xs text-slate-400">No active tasks in memory. Click "Add Task" above to add one.</div>`;
         return;
       }
 
@@ -771,25 +536,28 @@
       `;
     }
 
-    async function launchSwarmMission() {
-      const input = document.getElementById('mission-objective');
-      const objective = input.value.trim() || 'Audit replay journal determinism and verify schema versioning';
-      const dry_run = document.getElementById('quick-dry-run').checked;
-      const res = await fetchJSON('/swarm/run', {
-        method: 'POST',
-        body: JSON.stringify({ objective, worker_id: 'aja-coder-v1', dry_run })
-      });
-      input.value = '';
-      selectedPlanId = res.plan_id;
+    function renderMissionFeedback(res) {
       const box = document.getElementById('mission-feedback');
+      if (!box) return;
       box.classList.remove('hidden');
       box.innerHTML = `
-        <div class="flex items-center justify-between">
-          <span class="text-emerald-400 font-medium">${escapeHtml(res.message)} · Baton: <span class="mono">${escapeHtml(res.brief_file)}</span></span>
-          <button data-action="switch-view" data-view="htn" class="text-indigo-400 hover:text-indigo-300 underline">Open HTN DAG (${escapeHtml(res.plan_id)}) →</button>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-emerald-400 font-medium">${escapeHtml(res.message)}</span>
+          <span class="mono text-slate-400">Worker: ${escapeHtml(res.worker_id || 'swarm-maintenance')} · Baton: ${escapeHtml(res.brief_file || '')}</span>
         </div>
         <div class="text-slate-400">Definition of Done: ${(res.definition_of_done || []).map(escapeHtml).join(' · ')}</div>
       `;
+    }
+
+    async function launchSwarmMission() {
+      const input = document.getElementById('mission-objective');
+      const objective = input.value.trim() || 'Audit replay journal determinism and verify schema versioning';
+      const res = await fetchJSON('/swarm/run', {
+        method: 'POST',
+        body: JSON.stringify({ objective, worker_id: 'aja-coder-v1' })
+      });
+      input.value = '';
+      renderMissionFeedback(res);
       await refreshAll();
     }
 
@@ -821,483 +589,6 @@
           ` : ''}
         </div>
       `).join('');
-    }
-
-    // -----------------------------------------------------------------------
-    // HTN Plan Tree DAG Viewer Logic
-    // -----------------------------------------------------------------------
-
-    function findNodeClient(node, id) {
-      if (!node) return null;
-      if (node.id === id) return node;
-      for (const c of (node.children || [])) {
-        const f = findNodeClient(c, id);
-        if (f) return f;
-      }
-      return null;
-    }
-
-    async function loadHTNPlans() {
-      let data = { plans: [] };
-      try {
-        data = await fetchJSON('/htn/plans');
-      } catch (err) {
-        const select = document.getElementById('htn-plan-select');
-        if (select) select.innerHTML = `<option value="">${err.status === 404 ? 'HTN endpoint unavailable' : 'Error loading plans'}</option>`;
-        htnPlans = [];
-        return;
-      }
-      htnPlans = data.plans || [];
-      const select = document.getElementById('htn-plan-select');
-      if (!htnPlans.length) {
-        select.innerHTML = `<option value="">No plans</option>`;
-        return;
-      }
-      if (!selectedPlanId || !htnPlans.some(p => p.plan_id === selectedPlanId)) {
-        selectedPlanId = htnPlans[0].plan_id;
-      }
-      select.innerHTML = htnPlans.map(p => `
-        <option value="${escapeHtml(p.plan_id)}" ${p.plan_id === selectedPlanId ? 'selected' : ''}>
-          ${escapeHtml(p.plan_id)} — ${escapeHtml(String(p.objective || '').slice(0, 48))} [${escapeHtml(p.status)}]
-        </option>
-      `).join('');
-
-      const activePlan = htnPlans.find(p => p.plan_id === selectedPlanId) || htnPlans[0];
-      if (!selectedNodeId || !findNodeClient(activePlan.root, selectedNodeId)) {
-        // Default to any WAITING_APPROVAL node or root
-        const waiting = findWaitingNode(activePlan.root);
-        selectedNodeId = waiting ? waiting.id : activePlan.root.id;
-      }
-
-      renderHTNTree(activePlan);
-      renderNodeInspector(activePlan);
-      renderOverviewHTNSummary(activePlan);
-    }
-
-    function findWaitingNode(node) {
-      if (!node) return null;
-      if (node.status === 'WAITING_APPROVAL') return node;
-      for (const c of (node.children || [])) {
-        const w = findWaitingNode(c);
-        if (w) return w;
-      }
-      return null;
-    }
-
-    function selectHTNPlan(planId) {
-      selectedPlanId = planId;
-      const plan = htnPlans.find(p => p.plan_id === planId);
-      if (plan) {
-        selectedNodeId = plan.root.id;
-        renderHTNTree(plan);
-        renderNodeInspector(plan);
-      }
-    }
-
-    function selectHTNNode(nodeId) {
-      selectedNodeId = nodeId;
-      const plan = htnPlans.find(p => p.plan_id === selectedPlanId);
-      if (plan) {
-        renderHTNTree(plan);
-        renderNodeInspector(plan);
-      }
-    }
-
-    function statusLabelHTML(status) {
-      if (status === 'COMPLETED') return `<span class="text-emerald-400 mono">[x] COMPLETED</span>`;
-      if (status === 'WAITING_APPROVAL') return `<span class="text-amber-400 mono">[!] WAITING_OITL</span>`;
-      if (status === 'FAILED') return `<span class="text-rose-400 mono">[✘] FAILED</span>`;
-      if (status === 'RUNNING') return `<span class="text-indigo-400 mono">[/] RUNNING</span>`;
-      return `<span class="text-slate-400 mono">[ ] PENDING</span>`;
-    }
-
-    function renderNodeRecursive(node, depth = 0) {
-      const isSelected = node.id === selectedNodeId;
-      const indentPx = depth * 22;
-      const prefixSymbol = node.children && node.children.length ? '▼' : '├─';
-      return `
-        <div style="margin-left: ${indentPx}px" class="my-1.5">
-          <div
-            data-action="select-htn-node" data-node-id="${escapeHtml(node.id)}"
-            class="p-3 rounded-md border cursor-pointer transition flex flex-wrap items-center justify-between gap-2 ${
-              isSelected
-                ? 'bg-indigo-950/30 border-indigo-500'
-                : 'bg-[#0b0f17] border-slate-800 hover:border-slate-700'
-            }"
-          >
-            <div class="flex items-center gap-2.5 text-xs">
-              <span class="mono text-slate-500">${prefixSymbol}</span>
-              <span class="font-medium text-white">${escapeHtml(node.title)}</span>
-            </div>
-            <div class="flex items-center gap-3 text-xs mono">
-              ${node.tool ? `<span class="text-slate-400">${escapeHtml(node.tool)}</span><span aria-hidden="true">·</span>` : ''}
-              <span class="${node.risk >= 0.7 ? 'text-amber-400' : 'text-slate-400'}">risk ${Number(node.risk || 0).toFixed(2)}</span>
-              <span aria-hidden="true">·</span>
-              ${statusLabelHTML(node.status)}
-            </div>
-          </div>
-          ${(node.children || []).map(child => renderNodeRecursive(child, depth + 1)).join('')}
-        </div>
-      `;
-    }
-
-    function renderHTNTree(plan) {
-      const container = document.getElementById('htn-tree-container');
-      const metricsBar = document.getElementById('htn-metrics-bar');
-      if (!plan) {
-        container.innerHTML = `<div class="text-xs text-slate-400">No HTN plan selected.</div>`;
-        return;
-      }
-      metricsBar.innerHTML = `
-        <span>Status: <strong class="text-white">${escapeHtml(plan.status)}</strong></span>
-        <span aria-hidden="true">·</span>
-        <span>Duration: ${escapeHtml(plan.metrics.duration_ms)}ms</span>
-        <span aria-hidden="true">·</span>
-        <span>CPU: ${escapeHtml(plan.metrics.cpu_pct)}%</span>
-        <span aria-hidden="true">·</span>
-        <span>Mem: ${escapeHtml(plan.metrics.memory_mb)}MB</span>
-        <span aria-hidden="true">·</span>
-        <span>Mode: ${plan.dry_run ? 'DRY-RUN' : 'LIVE'}</span>
-      `;
-      container.innerHTML = renderNodeRecursive(plan.root, 0);
-    }
-
-    function renderNodeInspector(plan) {
-      const box = document.getElementById('htn-node-inspector');
-      const typeLabel = document.getElementById('inspector-node-type');
-      if (!plan) return;
-      const node = findNodeClient(plan.root, selectedNodeId) || plan.root;
-      typeLabel.textContent = `${node.node_type.toUpperCase()} · ${node.trace_id}`;
-
-      const inputsEntries = Object.entries(node.inputs || {});
-
-      box.innerHTML = `
-        <div class="space-y-2 pb-4 border-b border-slate-800">
-          <div class="text-sm font-semibold text-white">${escapeHtml(node.title)}</div>
-          <div class="text-slate-400 mono flex flex-wrap items-center gap-2">
-            <span>ID: ${escapeHtml(node.id)}</span>
-            <span aria-hidden="true">·</span>
-            <span>Risk: ${Number(node.risk || 0).toFixed(2)}</span>
-            <span aria-hidden="true">·</span>
-            ${statusLabelHTML(node.status)}
-          </div>
-        </div>
-
-        ${node.command ? `
-          <div class="space-y-1">
-            <div class="text-slate-400 font-medium">Bound Activity Command</div>
-            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-200 overflow-x-auto">$ ${escapeHtml(node.command)}</div>
-          </div>
-        ` : ''}
-
-        <div class="space-y-2">
-          <div class="text-slate-400 font-medium">Node Input Parameters (OITL Editable)</div>
-          <div class="bg-[#0b0f17] p-3 rounded border border-slate-800 space-y-2">
-            ${inputsEntries.length ? inputsEntries.map(([k, v]) => `
-              <div class="flex items-center justify-between gap-2">
-                <span class="mono text-slate-400">${escapeHtml(k)}:</span>
-                <input
-                  id="node-input-${escapeHtml(k)}"
-                  type="text"
-                  value="${escapeHtml(String(v))}"
-                  class="flex-1 bg-[#111827] border border-slate-800 rounded px-2 py-1 text-white mono text-xs"
-                />
-                <button
-                  data-action="modify-node-field"
-                  data-plan-id="${escapeHtml(plan.plan_id)}"
-                  data-node-id="${escapeHtml(node.id)}"
-                  data-field="${escapeHtml(k)}"
-                  class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] mono shrink-0"
-                >
-                  Patch
-                </button>
-              </div>
-            `).join('') : `<div class="text-slate-500">No input parameters</div>`}
-          </div>
-        </div>
-
-        ${node.output ? `
-          <div class="space-y-1">
-            <div class="text-slate-400 font-medium">Durable Activity Journal Output</div>
-            <div class="mono bg-[#0b0f17] p-2.5 rounded border border-slate-800 text-slate-300">${escapeHtml(node.output)}</div>
-          </div>
-        ` : ''}
-
-        ${node.status === 'WAITING_APPROVAL' ? `
-          <div class="pt-3 border-t border-slate-800 space-y-2">
-            <div class="text-amber-400 font-medium">Operator-in-the-Loop (OITL) Gate Active</div>
-            <p class="text-slate-400">This activity exceeds the risk threshold (0.70). Review or patch inputs above before approving execution.</p>
-            <div class="flex gap-2 pt-1">
-              <button data-action="approve-hitl" data-node-id="${escapeHtml(node.id)}" data-plan-id="${escapeHtml(plan.plan_id)}" class="flex-1 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium">
-                Approve &amp; Execute Node
-              </button>
-              <button data-action="reject-hitl" data-node-id="${escapeHtml(node.id)}" data-plan-id="${escapeHtml(plan.plan_id)}" class="flex-1 py-2 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-medium">
-                Reject &amp; Escalate
-              </button>
-            </div>
-          </div>
-        ` : ''}
-      `;
-    }
-
-    function renderOverviewHTNSummary(plan) {
-      const box = document.getElementById('overview-htn-summary');
-      if (!box || !plan) return;
-      const leaves = [];
-      (function collect(n) {
-        if (!n.children || !n.children.length) leaves.push(n);
-        else n.children.forEach(collect);
-      })(plan.root);
-
-      box.innerHTML = `
-        <div class="font-medium text-white">${escapeHtml(plan.objective)}</div>
-        <div class="text-slate-400 mono">Plan: ${escapeHtml(plan.plan_id)} · Status: <span class="text-indigo-400">${escapeHtml(plan.status)}</span></div>
-        <div class="space-y-1.5 pt-1">
-          ${leaves.map(l => `
-            <div class="flex items-center justify-between gap-2 py-1 border-b border-slate-800/60 last:border-0">
-              <span class="text-slate-300 truncate">${escapeHtml(l.title)}</span>
-              ${statusLabelHTML(l.status)}
-            </div>
-          `).join('')}
-        </div>
-      `;
-    }
-
-    async function stepHTNPlan() {
-      if (!selectedPlanId) return;
-      const res = await fetchJSON(`/htn/plans/${encodeURIComponent(selectedPlanId)}/step`, { method: 'POST' });
-      const banner = document.getElementById('htn-step-banner');
-      banner.classList.remove('hidden');
-      banner.textContent = `[HTN Step] ${res.message}`;
-      if (res.node) selectedNodeId = res.node.id;
-      await refreshAll();
-    }
-
-    async function resetHTNPlan() {
-      if (!selectedPlanId) return;
-      await fetchJSON(`/htn/plans/${encodeURIComponent(selectedPlanId)}/reset`, { method: 'POST' });
-      const banner = document.getElementById('htn-step-banner');
-      banner.classList.remove('hidden');
-      banner.textContent = `[HTN Replay Reset] Reset all leaf activities to PENDING.`;
-      await refreshAll();
-    }
-
-    async function createHTNPlanFromInput() {
-      const input = document.getElementById('htn-new-objective');
-      const objective = input.value.trim() || 'Profile CUDA memory allocation and patch reference cycle';
-      const dry_run = document.getElementById('htn-new-dryrun').checked;
-      const res = await fetchJSON('/htn/plans', {
-        method: 'POST',
-        body: JSON.stringify({ objective, dry_run })
-      });
-      input.value = '';
-      selectedPlanId = res.plan?.plan_id;
-      selectedNodeId = res.plan?.root?.id;
-      await refreshAll();
-    }
-
-    async function modifyNodeField(planId, nodeId, field, value) {
-      await fetchJSON('/hitl/modify_node', {
-        method: 'POST',
-        body: JSON.stringify({ user_id: 'default', plan_id: planId, node_id: nodeId, field, value })
-      });
-      const banner = document.getElementById('htn-step-banner');
-      banner.classList.remove('hidden');
-      banner.textContent = `[OITL Patch] Updated ${field} = "${value}" on node ${nodeId}.`;
-      await refreshAll();
-    }
-
-    async function approveHITLNode(nodeId, planId) {
-      await fetchJSON('/hitl/approve', {
-        method: 'POST',
-        body: JSON.stringify({ user_id: 'default', node_id: nodeId, plan_id: planId })
-      });
-      await refreshAll();
-    }
-
-    async function rejectHITLNode(nodeId, planId) {
-      await fetchJSON('/hitl/reject', {
-        method: 'POST',
-        body: JSON.stringify({ user_id: 'default', node_id: nodeId, plan_id: planId, reason: 'Rejected by operator from HTN Inspector.' })
-      });
-      await refreshAll();
-    }
-
-    // -----------------------------------------------------------------------
-    // Conversational AJA Chat & Slash Command Studio
-    // -----------------------------------------------------------------------
-
-    function handleChatInputKey(val) {
-      const palette = document.getElementById('slash-palette');
-      if (val.startsWith('/')) {
-        const matches = SLASH_COMMANDS.filter(s => s.cmd.startsWith(val.toLowerCase()));
-        if (matches.length) {
-          palette.classList.remove('hidden');
-          palette.innerHTML = matches.map(m => `
-            <div data-action="prefill-slash" data-cmd="${escapeHtml(m.cmd)}" class="py-1 px-2 rounded hover:bg-slate-800 cursor-pointer flex items-center justify-between">
-              <span class="text-indigo-400 font-semibold">${escapeHtml(m.cmd)}</span>
-              <span class="text-slate-400">${escapeHtml(m.desc)}</span>
-            </div>
-          `).join('');
-          return;
-        }
-      }
-      palette.classList.add('hidden');
-    }
-
-    function prefillChatInput(text) {
-      const input = document.getElementById('chat-input');
-      input.value = text;
-      input.focus();
-      document.getElementById('slash-palette').classList.add('hidden');
-    }
-
-    async function sendQuickSlash(cmd) {
-      await sendChatMessage(cmd);
-    }
-
-    async function submitChatMessage(e) {
-      e.preventDefault();
-      const input = document.getElementById('chat-input');
-      const msg = input.value.trim();
-      if (!msg) return;
-      input.value = '';
-      document.getElementById('slash-palette').classList.add('hidden');
-      await sendChatMessage(msg);
-    }
-
-    async function sendChatMessage(message) {
-      await fetchJSON('/api/chat', {
-        method: 'POST',
-        body: JSON.stringify({ message })
-      });
-      await refreshAll();
-      const container = document.getElementById('chat-messages');
-      container.scrollTop = container.scrollHeight;
-    }
-
-    function renderChatExtraPayload(entry) {
-      if (!entry.payload) return '';
-      if (entry.command_type === 'doctor' && entry.payload.checks) {
-        return `
-          <div class="mt-3 pt-3 border-t border-slate-800 space-y-1.5 mono text-xs">
-            ${entry.payload.checks.map(c => `
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-200">${c.passed ? '[PASS]' : '[FAIL]'} ${escapeHtml(c.name)}</span>
-                <span class="text-slate-400">${escapeHtml(c.message)}</span>
-              </div>
-            `).join('')}
-          </div>
-        `;
-      }
-      if (entry.command_type === 'kanban' && entry.payload.tasks) {
-        const tasks = entry.payload.tasks;
-        const cols = [
-          { key: 'pending', label: 'PENDING', items: tasks.filter(t => t.status === 'pending') },
-          { key: 'active', label: 'RUNNING / DOING', items: tasks.filter(t => t.status === 'active') },
-          { key: 'completed', label: 'COMPLETED', items: tasks.filter(t => t.status === 'completed') }
-        ];
-        return `
-          <div class="mt-3 pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-            ${cols.map(col => `
-              <div class="p-2.5 rounded bg-[#111827] border border-slate-800 space-y-2">
-                <div class="mono font-semibold text-slate-300 border-b border-slate-800 pb-1">${escapeHtml(col.label)} (${col.items.length})</div>
-                ${col.items.length ? col.items.map(t => `
-                  <div class="p-2 rounded bg-[#0b0f17] border border-slate-800/80 space-y-1">
-                    <div class="text-white font-medium">${escapeHtml(t.title)}</div>
-                    <div class="mono text-[11px] text-slate-400 flex items-center justify-between">
-                      <span>${escapeHtml(t.task_id)}</span>
-                      <div class="flex gap-1.5">
-                        ${col.key !== 'active' ? `<button data-action="quick-slash" data-cmd="/doing ${escapeHtml(t.task_id)}" class="text-indigo-400 hover:underline">Doing</button>` : ''}
-                        ${col.key !== 'completed' ? `<button data-action="quick-slash" data-cmd="/done ${escapeHtml(t.task_id)}" class="text-emerald-400 hover:underline">Done</button>` : ''}
-                      </div>
-                    </div>
-                  </div>
-                `).join('') : `<div class="text-slate-500">Empty</div>`}
-              </div>
-            `).join('')}
-          </div>
-        `;
-      }
-      if (entry.command_type === 'swarm' && entry.payload.plan_id) {
-        return `
-          <div class="mt-2 pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-            <span class="mono text-slate-400">HTN Plan: ${escapeHtml(entry.payload.plan_id)}</span>
-            <button data-action="open-htn-plan" data-plan-id="${escapeHtml(entry.payload.plan_id)}" class="text-indigo-400 hover:text-indigo-300 underline font-medium">
-              Open HTN DAG Viewer →
-            </button>
-          </div>
-        `;
-      }
-      return '';
-    }
-
-    async function loadChatHistory() {
-      const container = document.getElementById('chat-messages');
-      let data = { history: [] };
-      try {
-        data = await fetchJSON('/api/chat/history');
-      } catch (err) {
-        container.innerHTML = `<div class="p-4 text-xs text-slate-400">${err.status === 404 ? 'Chat history endpoint is not available on this bridge.' : escapeHtml(err.message)}</div>`;
-      }
-      const history = data.history || [];
-      if (history.length) {
-        container.innerHTML = history.map(entry => {
-          const isUser = entry.role === 'user';
-          return `
-            <div class="p-4 rounded-md border ${isUser ? 'bg-[#0b0f17] border-slate-800 ml-8' : 'bg-[#0f1624] border-slate-800 mr-4'} text-xs space-y-1">
-              <div class="flex items-center justify-between mono text-[11px] text-slate-400">
-                <span class="font-semibold ${isUser ? 'text-indigo-400' : 'text-white'}">${isUser ? 'Operator' : 'AJA Engine'}</span>
-                <span>${escapeHtml(new Date(entry.created_at).toLocaleTimeString())}</span>
-              </div>
-              <div class="text-slate-200 whitespace-pre-line leading-relaxed pt-1">${escapeHtml(entry.content)}</div>
-              ${renderChatExtraPayload(entry)}
-            </div>
-          `;
-        }).join('');
-      }
-
-      // Also update sidebar Kanban summary
-      let allTasks = [];
-      try {
-        const tasksRes = await fetchJSON('/memory/tasks');
-        allTasks = tasksRes.tasks || [];
-      } catch (err) {
-        console.warn('Failed to load kanban sidebar tasks:', err);
-        return;
-      }
-      const sidebar = document.getElementById('chat-kanban-sidebar');
-      if (sidebar) {
-        const groups = [
-          { title: 'Pending (/todo)', items: allTasks.filter(t => t.status === 'pending') },
-          { title: 'Running (/doing)', items: allTasks.filter(t => t.status === 'active') },
-          { title: 'Completed (/done)', items: allTasks.filter(t => t.status === 'completed') }
-        ];
-        sidebar.innerHTML = groups.map(g => `
-          <div class="space-y-1.5">
-            <div class="mono text-slate-400 font-medium">${escapeHtml(g.title)} · ${g.items.length}</div>
-            ${g.items.length ? g.items.map(t => `
-              <div class="p-2.5 rounded bg-[#0b0f17] border border-slate-800 flex items-center justify-between gap-2">
-                <div class="truncate">
-                  <span class="mono text-slate-400 mr-1.5">${escapeHtml(t.task_id)}</span>
-                  <span class="text-slate-200">${escapeHtml(t.title)}</span>
-                </div>
-                ${t.status !== 'completed' ? `<button data-action="quick-slash" data-cmd="/done ${escapeHtml(t.task_id)}" class="text-emerald-400 hover:underline mono shrink-0">Done</button>` : ''}
-              </div>
-            `).join('') : `<div class="text-slate-500 pl-1">None</div>`}
-          </div>
-        `).join('');
-      }
-    }
-
-    async function saveModelAssignment() {
-      const planner = document.getElementById('select-planner-model').value;
-      const worker = document.getElementById('select-worker-model').value;
-      await fetchJSON('/models', {
-        method: 'POST',
-        body: JSON.stringify({ planner, worker })
-      });
-      await sendChatMessage(`/models ${planner} ${worker}`);
     }
 
     // -----------------------------------------------------------------------
@@ -1355,8 +646,6 @@
         loadStatus(),
         loadPriorityEngine(),
         loadBatons(),
-        loadHTNPlans(),
-        loadChatHistory(),
         loadWorkers(),
         loadEvents()
       ]);
@@ -1387,57 +676,20 @@
         toggleNewTaskForm();
       } else if (action === 'create-task') {
         createTask();
-      } else if (action === 'step-htn-plan') {
-        stepHTNPlan();
-      } else if (action === 'reset-htn-plan') {
-        resetHTNPlan();
-      } else if (action === 'create-htn-plan') {
-        createHTNPlanFromInput();
-      } else if (action === 'save-model-assignment') {
-        saveModelAssignment();
       } else if (action === 'seed-workers') {
         seedWorkers();
       } else if (action === 'decide-approval') {
         decideApproval(target.getAttribute('data-decision') || '');
-      } else if (action === 'approve-hitl') {
-        approveHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
-      } else if (action === 'reject-hitl') {
-        rejectHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
       } else if (action === 'complete-task') {
         completeTask(target.getAttribute('data-task-id') || '');
       } else if (action === 'archive-task') {
         archiveTask(target.getAttribute('data-task-id') || '');
-      } else if (action === 'select-htn-node') {
-        selectHTNNode(target.getAttribute('data-node-id') || '');
-      } else if (action === 'modify-node-field') {
-        const input = target.parentElement ? target.parentElement.querySelector('input[type="text"]') : null;
-        modifyNodeField(
-          target.getAttribute('data-plan-id') || '',
-          target.getAttribute('data-node-id') || '',
-          target.getAttribute('data-field') || '',
-          input ? input.value : '',
-        );
-      } else if (action === 'quick-slash') {
-        sendQuickSlash(target.getAttribute('data-cmd') || '');
-      } else if (action === 'prefill-slash') {
-        prefillChatInput(target.getAttribute('data-cmd') || '');
-      } else if (action === 'open-htn-plan') {
-        selectedPlanId = target.getAttribute('data-plan-id') || '';
-        switchView('htn');
-        loadHTNPlans();
       }
     });
 
     document.getElementById('priority-search')?.addEventListener('input', (event) => {
       handlePrioritySearch(event.target.value);
     });
-    document.getElementById('htn-plan-select')?.addEventListener('change', (event) => {
-      selectHTNPlan(event.target.value);
-    });
-    document.getElementById('chat-input')?.addEventListener('input', (event) => {
-      handleChatInputKey(event.target.value);
-    });
-    document.getElementById('chat-form')?.addEventListener('submit', submitChatMessage);
 
     refreshAll();
   </script>

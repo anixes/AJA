@@ -158,15 +158,16 @@ def test_web_proxy_static_rest_sse_ws_and_502(proxy_env):
                 assert "AJA" in html
                 assert "window.location.hash" in html
                 assert "new URLSearchParams(window.location.search)" not in html
-                assert "onclick=\"prefillChatInput('${m.cmd}')\"" not in html
+                assert "#token=<token>" in html
+                assert "?token=<token>" not in html
                 assert not re.search(
                     r"""(?<=[\s"'<])on[a-z]+\s*=\s*["'`]""",
                     html,
                     re.IGNORECASE,
                 )
-                assert 'data-action="prefill-slash"' in html
                 assert "encodeURIComponent(taskId)" in html
-                assert "encodeURIComponent(selectedPlanId)" in html
+                for dead in ("/htn/plans", "/hitl/", "/api/chat", "'/models'", '"/models"'):
+                    assert dead not in html
 
             # 2. Proxied REST + query string + header forwarding
             async with session.get(
@@ -309,7 +310,7 @@ def test_web_proxy_ws_pending_queue_overflow_closes():
 
 
 def test_web_index_html_csp_and_action_wiring():
-    """Verify web/public/index.html has zero inline event handlers and consistent data-action wiring."""
+    """Verify web/public/index.html has zero inline handlers, dead routes, or broken wiring."""
     html_path = WEB_DIR / "public" / "index.html"
     html = html_path.read_text(encoding="utf-8")
 
@@ -320,6 +321,39 @@ def test_web_index_html_csp_and_action_wiring():
     )
     assert not inline_hits, f"Found disallowed inline event handlers in index.html: {inline_hits}"
 
+    for dead in ("/htn/plans", "/hitl/", "/api/chat", "'/models'", '"/models"', "`/models"):
+        assert dead not in html, f"Found dead endpoint reference in index.html: {dead}"
+
+    # Verify every fetchJSON(...) call targets a real route in bridge.py
+    bridge_path = WEB_DIR.parent / "libs" / "aja-core" / "aja" / "api" / "bridge.py"
+    bridge_src = bridge_path.read_text(encoding="utf-8")
+    bridge_routes: dict[str, list[re.Pattern[str]]] = {"GET": [], "POST": []}
+    for method, route in re.findall(r'@app\.(get|post)\(\s*"([^"]+)"', bridge_src):
+        pattern = "^" + re.sub(r"\{[^}]+\}", "[^/]+", route) + "$"
+        bridge_routes[method.upper()].append(re.compile(pattern))
+
+    decisions = set(re.findall(r'data-decision="([^"]+)"', html))
+    assert decisions == {"approve", "deny"}, f"Unexpected data-decision values: {decisions}"
+
+    fetch_calls = re.findall(
+        r"fetchJSON\(\s*(?:('/runtime/'\s*\+\s*action)|'([^']+)'|`([^`]+)`)(?:\s*,\s*\{([^}]*)\})?",
+        html,
+    )
+    assert fetch_calls, "Expected fetchJSON calls in index.html"
+    for runtime_expr, lit_path, tmpl_path, opts in fetch_calls:
+        method_match = re.search(r"method:\s*'(GET|POST)'", opts or "")
+        method = method_match.group(1) if method_match else "GET"
+        if runtime_expr:
+            candidates = [f"/runtime/{d}" for d in sorted(decisions)]
+        elif tmpl_path:
+            candidates = [re.sub(r"\$\{[^}]+\}", "sample-id", tmpl_path)]
+        else:
+            candidates = [lit_path]
+        for candidate in candidates:
+            assert any(p.match(candidate) for p in bridge_routes[method]), (
+                f"fetchJSON {method} {candidate!r} does not match any route in bridge.py"
+            )
+
     used_actions = set(re.findall(r'data-action="([^"]+)"', html))
     handled_actions = set(re.findall(r"action\s*===\s*'([^']+)'", html))
     assert used_actions, "Expected data-action bindings in index.html"
@@ -327,7 +361,7 @@ def test_web_index_html_csp_and_action_wiring():
     assert not missing, f"Unhandled data-action values in index.html: {sorted(missing)}"
 
     # Confirm JS listeners bind to existing DOM ids
-    for element_id in ("priority-search", "htn-plan-select", "chat-input", "chat-form"):
+    for element_id in ("priority-search",):
         assert f'id="{element_id}"' in html, f"Missing element id={element_id} referenced by event listeners"
 
     # Parse and syntax-check the inline script with Node.js (hermetic, no browser download)
@@ -341,66 +375,98 @@ def test_web_index_html_csp_and_action_wiring():
             "const vm = require('node:vm');"
             "const src = fs.readFileSync(0, 'utf8');"
             "new vm.Script(src, { filename: 'index.html' });"
-            # Minimal DOM stub to execute top-level bindings and click delegation
             "const listeners = {};"
             "const elements = {};"
+            "const consoleErrors = [];"
+            "const fetchCalls = [];"
+            "let nextFetchStatus = 200;"
             "const makeEl = (id) => ({ id, value: '', textContent: '', innerHTML: '', tagName: 'BUTTON',"
             "  className: '', style: {}, parentElement: null,"
             "  classList: { _s: new Set(), add(c){this._s.add(c);}, remove(c){this._s.delete(c);}, toggle(c, f){ if(f===undefined){this._s.has(c)?this._s.delete(c):this._s.add(c);} else if(f){this._s.add(c);} else {this._s.delete(c);} }, contains(c){return this._s.has(c);} },"
             "  addEventListener(t, fn){ (listeners[id+':'+t] ||= []).push(fn); },"
             "  getAttribute(k){ return this._attrs ? this._attrs[k] : null; },"
             "  querySelector(){ return null; }, focus(){}, scrollTop: 0, scrollHeight: 0, checked: false });"
-            "['nav-overview','nav-htn','nav-chat','nav-workers','view-overview','view-htn','view-chat','view-workers',"
-            " 'mission-modal','modal-objective','modal-dryrun','new-task-form','pf-all','pf-top3','priority-search',"
-            " 'htn-plan-select','chat-input','chat-form','chat-messages','slash-palette','stat-agents','stat-batons',"
-            " 'stat-plans','stat-alerts','bar-planner','bar-worker','approval-box','priority-list','batons-list',"
-            " 'htn-tree-container','htn-metrics-bar','htn-node-inspector','inspector-node-type','overview-htn-summary',"
-            " 'chat-kanban-sidebar','workers-list','events-list','overview-events-list'].forEach(id => elements[id] = makeEl(id));"
+            "['nav-overview','nav-workers','view-overview','view-workers',"
+            " 'mission-modal','modal-objective','mission-objective','mission-feedback',"
+            " 'new-task-form','task-title','task-priority','task-due',"
+            " 'pf-all','pf-top3','priority-search','stat-agents','stat-batons',"
+            " 'stat-alerts','approval-box','priority-list','batons-list',"
+            " 'workers-list','events-list','overview-events-list'].forEach(id => elements[id] = makeEl(id));"
             "const docListeners = {};"
             "class ElementStub { constructor(tag, attrs){ this.tagName = tag; this._attrs = attrs || {}; } closest(){ return this; } getAttribute(k){ return this._attrs[k] ?? null; } }"
+            "const mockConsole = { log: console.log, warn: console.warn, error: (...a) => consoleErrors.push(a.join(' ')) };"
+            "const flush = () => new Promise(r => setImmediate(r));"
             "const ctx = {"
-            "  console, URLSearchParams, Element: ElementStub, Date, Number, String, Promise, Object, Array,"
+            "  console: mockConsole, URLSearchParams, Element: ElementStub, Date, Number, String, Promise, Object, Array, JSON,"
             "  localStorage: { _m: {}, getItem(k){return this._m[k]??null;}, setItem(k,v){this._m[k]=String(v);} },"
             "  window: { location: { hash: '', pathname: '/', search: '' }, history: { replaceState(){} } },"
             "  document: { getElementById(id){ return elements[id] || null; }, addEventListener(t, fn){ (docListeners[t] ||= []).push(fn); } },"
-            "  fetch: async (url) => ({ ok: true, status: 200, json: async () => ({ plans: [], tasks: [], workers: [], events: [], batons: [], history: [], top3: [], all_scored: [] }) }),"
+            "  fetch: async (url, opts) => {"
+            "    fetchCalls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body });"
+            "    if (nextFetchStatus === 401) return { ok: false, status: 401, statusText: 'Unauthorized', json: async () => ({}) };"
+            "    if (url === '/swarm/run') return { ok: true, status: 200, json: async () => ({ ok: true, message: 'Mission delegated', worker_id: 'aja-coder-v1', brief_file: 'brief-123.json', definition_of_done: ['Tests pass'] }) };"
+            "    return { ok: true, status: 200, json: async () => ({ active_agents: 2, baton_count: 1, safety_alerts: 0, workers: [], events: [], batons: [], top3: [{ task_id: 't1', title: 'Alpha task', priority_score: 90, urgency_tier: 'critical', decision_recommendation: 'DO NOW', urgency_pts: 35, stakeholder_pts: 25, consequence_pts: 20, intent_pts: 10 }], all_scored: [{ task_id: 't1', title: 'Alpha task', priority_score: 90, urgency_tier: 'critical', decision_recommendation: 'DO NOW', urgency_pts: 35, stakeholder_pts: 25, consequence_pts: 20, intent_pts: 10 }] }) };"
+            "  },"
             "};"
+            "process.on('unhandledRejection', (err) => { consoleErrors.push('unhandledRejection: ' + (err && err.stack || err)); });"
             "vm.runInNewContext(src, ctx, { filename: 'index.html' });"
-            "if (!docListeners.click || !docListeners.click.length) throw new Error('missing click listener');"
-            "if (!listeners['priority-search:input']) throw new Error('missing priority-search input listener');"
-            "if (!listeners['htn-plan-select:change']) throw new Error('missing htn-plan-select change listener');"
-            "if (!listeners['chat-input:input']) throw new Error('missing chat-input input listener');"
-            "if (!listeners['chat-form:submit']) throw new Error('missing chat-form submit listener');"
-            # Dispatch switch-view click on an <a> tag and verify preventDefault + view toggling
-            "let prevented = false;"
-            "docListeners.click[0]({ target: new ElementStub('A', {'data-action':'switch-view','data-view':'htn'}), preventDefault(){ prevented = true; } });"
-            "if (!prevented) throw new Error('expected preventDefault on anchor switch-view');"
-            "if (elements['view-htn'].classList.contains('hidden')) throw new Error('expected view-htn visible');"
-            "if (!elements['view-overview'].classList.contains('hidden')) throw new Error('expected view-overview hidden');"
-            # Dispatch set-priority-filter click
-            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'set-priority-filter','data-filter':'top3'}), preventDefault(){} });"
-            "if (!elements['pf-top3'].className.includes('bg-slate-800')) throw new Error('expected pf-top3 active');"
-            # Dispatch open/close mission modal
-            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'open-mission-modal'}), preventDefault(){} });"
-            "if (elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal open');"
-            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'close-mission-modal'}), preventDefault(){} });"
-            "if (!elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal closed');"
-            # Dispatch chat-input slash autocomplete
-            "listeners['chat-input:input'][0]({ target: { value: '/sw' } });"
-            "if (elements['slash-palette'].classList.contains('hidden')) throw new Error('expected slash palette visible');"
-            "if (!elements['slash-palette'].innerHTML.includes('data-action=\"prefill-slash\"')) throw new Error('expected prefill-slash item');"
-            # Dispatch prefill-slash click and confirm chat input updated + palette hidden
-            "docListeners.click[0]({ target: new ElementStub('DIV', {'data-action':'prefill-slash','data-cmd':'/swarm '}), preventDefault(){} });"
-            "if (elements['chat-input'].value !== '/swarm ') throw new Error('expected chat-input prefilled with /swarm ');"
-            "if (!elements['slash-palette'].classList.contains('hidden')) throw new Error('expected slash palette hidden after prefill');"
-            # Dispatch priority-search input and htn-plan-select change handlers
-            "listeners['priority-search:input'][0]({ target: { value: 'task-1' } });"
-            "listeners['htn-plan-select:change'][0]({ target: { value: 'plan-demo' } });"
-            # Dispatch chat-form submit and ensure preventDefault is called
-            "let formPrevented = false;"
-            "elements['chat-input'].value = '';"
-            "listeners['chat-form:submit'][0]({ preventDefault(){ formPrevented = true; } });"
-            "if (!formPrevented) throw new Error('expected preventDefault on chat-form submit');"
+            "(async () => {"
+            "  await flush(); await flush();"
+            "  if (!docListeners.click || !docListeners.click.length) throw new Error('missing click listener');"
+            "  if (!listeners['priority-search:input']) throw new Error('missing priority-search input listener');"
+            "  if (listeners['htn-plan-select:change']) throw new Error('unexpected htn-plan-select listener');"
+            "  if (listeners['chat-input:input']) throw new Error('unexpected chat-input listener');"
+            "  if (listeners['chat-form:submit']) throw new Error('unexpected chat-form listener');"
+            "  const initialUrls = fetchCalls.map(c => c.url).sort();"
+            "  const expectedInit = ['/priority/engine', '/runtime/batons', '/runtime/events', '/status', '/workers'];"
+            "  if (JSON.stringify(initialUrls) !== JSON.stringify(expectedInit)) throw new Error('unexpected initial fetches: ' + JSON.stringify(initialUrls));"
+            "  if (elements['stat-agents'].textContent !== 2) throw new Error('expected stat-agents updated');"
+            "  let prevented = false;"
+            "  docListeners.click[0]({ target: new ElementStub('A', {'data-action':'switch-view','data-view':'workers'}), preventDefault(){ prevented = true; } });"
+            "  if (!prevented) throw new Error('expected preventDefault on anchor switch-view');"
+            "  if (elements['view-workers'].classList.contains('hidden')) throw new Error('expected view-workers visible');"
+            "  if (!elements['view-overview'].classList.contains('hidden')) throw new Error('expected view-overview hidden');"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'set-priority-filter','data-filter':'top3'}), preventDefault(){} });"
+            "  if (!elements['pf-top3'].className.includes('bg-slate-800')) throw new Error('expected pf-top3 active');"
+            "  listeners['priority-search:input'][0]({ target: { value: 'missing-id' } });"
+            "  if (!elements['priority-list'].innerHTML.includes('No active tasks matching')) throw new Error('expected empty search state');"
+            "  listeners['priority-search:input'][0]({ target: { value: 't1' } });"
+            "  if (!elements['priority-list'].innerHTML.includes('Alpha task')) throw new Error('expected Alpha task match');"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'open-mission-modal'}), preventDefault(){} });"
+            "  if (elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal open');"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'close-mission-modal'}), preventDefault(){} });"
+            "  if (!elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal closed');"
+            "  fetchCalls.length = 0;"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'open-mission-modal'}), preventDefault(){} });"
+            "  elements['modal-objective'].value = 'Verify modal dispatch';"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'submit-modal-mission'}), preventDefault(){} });"
+            "  await flush(); await flush();"
+            "  const modalSwarm = fetchCalls.find(c => c.url === '/swarm/run');"
+            "  if (!modalSwarm || modalSwarm.method !== 'POST') throw new Error('expected POST /swarm/run from modal');"
+            "  if (fetchCalls.some(c => c.url.includes('/htn/plans'))) throw new Error('modal must not call /htn/plans');"
+            "  if (JSON.parse(modalSwarm.body).dry_run !== undefined) throw new Error('must not send unsupported dry_run field');"
+            "  if (!elements['mission-modal'].classList.contains('hidden')) throw new Error('expected modal closed after submit');"
+            "  if (elements['view-overview'].classList.contains('hidden')) throw new Error('expected switch back to overview after modal submit');"
+            "  if (!elements['mission-feedback'].innerHTML.includes('brief-123.json')) throw new Error('expected brief_file feedback');"
+            "  if (!elements['mission-feedback'].innerHTML.includes('aja-coder-v1')) throw new Error('expected worker_id feedback');"
+            "  fetchCalls.length = 0;"
+            "  elements['mission-objective'].value = 'Quick dispatch';"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'launch-swarm-mission'}), preventDefault(){} });"
+            "  await flush(); await flush();"
+            "  const quickSwarm = fetchCalls.find(c => c.url === '/swarm/run');"
+            "  if (!quickSwarm || JSON.parse(quickSwarm.body).dry_run !== undefined) throw new Error('expected clean POST /swarm/run');"
+            "  fetchCalls.length = 0;"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'decide-approval','data-decision':'approve'}), preventDefault(){} });"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'decide-approval','data-decision':'deny'}), preventDefault(){} });"
+            "  await flush(); await flush();"
+            "  if (!fetchCalls.some(c => c.url === '/runtime/approve' && c.method === 'POST')) throw new Error('expected POST /runtime/approve');"
+            "  if (!fetchCalls.some(c => c.url === '/runtime/deny' && c.method === 'POST')) throw new Error('expected POST /runtime/deny');"
+            "  nextFetchStatus = 401;"
+            "  let err401 = '';"
+            "  try { await ctx.fetchJSON('/status'); } catch (e) { err401 = String(e.message || e); }"
+            "  if (!err401.includes('#token=<token>')) throw new Error('expected #token=<token> in 401 message, got: ' + err401);"
+            "  if (consoleErrors.length) throw new Error('unexpected console errors: ' + consoleErrors.join('; '));"
+            "})().catch((err) => { console.error(err && err.stack || err); process.exitCode = 1; });"
         )
         proc = subprocess.run(
             [node, "-e", check_js],
