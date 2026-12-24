@@ -142,14 +142,24 @@ def test_phase2_get_adapter_unregistered_custom_provider_returns_none():
 # ===========================================================================
 
 def test_phase3_tui_app_bindings():
-    """Verify ctrl+c (priority=True) and escape are bound to interrupt in AJATuiApp."""
+    """Verify ctrl+c (priority=True) and escape route through ctrl_c / escape_action interrupt handlers."""
     bindings = {b.key: b for b in AJATuiApp.BINDINGS}
     assert "ctrl+c" in bindings
-    assert bindings["ctrl+c"].action == "interrupt"
+    assert bindings["ctrl+c"].action == "ctrl_c"
     assert bindings["ctrl+c"].priority is True
 
     assert "escape" in bindings
-    assert bindings["escape"].action == "interrupt"
+    assert bindings["escape"].action == "escape_action"
+
+    # Both handlers still delegate to action_interrupt when a turn is active.
+    app = AJATuiApp()
+    mock_worker = MagicMock()
+    mock_worker.is_finished = False
+    app._current_turn_worker = mock_worker
+    app.action_interrupt = MagicMock()
+    app.action_ctrl_c()
+    app.action_escape_action()
+    assert app.action_interrupt.call_count == 2
 
 
 def test_phase3_tui_app_action_interrupt():
