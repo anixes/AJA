@@ -26,7 +26,7 @@ def _default_data_dir() -> Path:
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _safe_id(chat_id: str) -> str:
@@ -168,20 +168,21 @@ class FileSessionStore:
         return self._read_raw(chat_id)
 
     def list_sessions(self) -> List[Dict[str, Any]]:
-        """Return all persisted sessions sorted by updated_at descending."""
-        items: List[Dict[str, Any]] = []
+        """Return all persisted sessions sorted by updated_at (then mtime_ns) descending."""
+        ranked: List[tuple[str, int, Dict[str, Any]]] = []
         if not self.base_dir.exists():
-            return items
+            return []
         for path in self.base_dir.glob("*.json"):
             try:
+                mtime_ns = path.stat().st_mtime_ns
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict) and data.get("id"):
-                    items.append(data)
+                    ranked.append((str(data.get("updated_at") or ""), mtime_ns, data))
             except Exception as exc:
                 logger.debug("Skipping corrupt session file %s: %s", path, exc)
-        items.sort(key=lambda s: str(s.get("updated_at") or ""), reverse=True)
-        return items
+        ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in ranked]
 
     def delete_session(self, chat_id: str) -> bool:
         path = self._path_for(chat_id)
