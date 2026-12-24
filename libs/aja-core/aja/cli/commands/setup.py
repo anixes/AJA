@@ -67,7 +67,13 @@ def cmd_setup():
         provider = providers[p_choice]
 
         if provider == "copilot":
-            models = ["gpt-4o", "gpt-4o-mini", "claude-haiku-4.5", "claude-sonnet-4.6"]
+            from aja.interface.tui_widgets.model_catalog import CURATED_MODELS
+
+            models = [
+                mid.split(":", 1)[1]
+                for mid, _ in CURATED_MODELS
+                if mid.startswith("copilot:")
+            ]
         elif provider == "openai":
             models = ["gpt-4o", "gpt-4o-mini", "o1", "o3-mini"]
         elif provider == "anthropic":

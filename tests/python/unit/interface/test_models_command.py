@@ -51,10 +51,14 @@ def test_handle_models_command_interactive_single_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(models_cmd, "DATA_DIR", data_dir)
 
     prompts = []
+    expected_model = "copilot:gpt-4o-mini"
+    expected_choice = str(
+        [mid for mid, _ in models_cmd.CURATED_MODELS].index(expected_model) + 1
+    )
 
     def fake_ask(prompt_text, choices=None, default=None):
-        prompts.append(prompt_text)
-        return "2"
+        prompts.append((prompt_text, choices))
+        return expected_choice
 
     monkeypatch.setattr(models_cmd.Prompt, "ask", fake_ask)
 
@@ -63,6 +67,7 @@ def test_handle_models_command_interactive_single_prompt(tmp_path, monkeypatch):
 
     # Single active model prompt (no stale second worker prompt)
     assert len(prompts) == 1
-    assert "Active Model" in prompts[0]
+    assert "Active Model" in prompts[0][0]
+    assert expected_choice in prompts[0][1]
     written = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert written["swarm_settings"]["active_model"] == "copilot:gpt-4o-mini"
+    assert written["swarm_settings"]["active_model"] == expected_model
