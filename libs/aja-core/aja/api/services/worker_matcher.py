@@ -147,7 +147,7 @@ def recommend_workers_for_task(
         analysis     — task analysis summary
         cautions     — any warnings for the operator
     """
-    workers = memory.list_workers(status="available", limit=50)
+    workers = memory.list_workers(status="active", limit=50)
     if not workers:
         all_workers = memory.list_workers(limit=50)
         return {
@@ -159,7 +159,7 @@ def recommend_workers_for_task(
                 "speed_need": _extract_speed_need(task),
             },
             "cautions": [
-                f"No available workers found. {len(all_workers)} worker(s) registered but none with availability_status='available'."
+                f"No available workers found. {len(all_workers)} worker(s) registered but none with availability_status='active'."
             ],
             "total_workers": len(all_workers),
         }

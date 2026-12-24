@@ -120,7 +120,6 @@ def run_priority_engine(memory: "AJAMemory") -> Dict[str, Any]:
     """
     tasks = memory.list_tasks(
         statuses=["pending", "active", "blocked", "escalated"],
-        include_archived=False,
         limit=100,
     )
 

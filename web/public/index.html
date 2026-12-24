@@ -87,8 +87,8 @@
 
   <!-- Mobile View Selector -->
   <div class="md:hidden border-b border-slate-800 px-6 py-2 flex gap-2 overflow-x-auto bg-[#0b0f17]">
-    <button data-action="switch-view" data-view="overview" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">Priority Desk</button>
-    <button data-action="switch-view" data-view="workers" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">Workers &amp; Journal</button>
+    <button id="nav-mobile-overview" data-action="switch-view" data-view="overview" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">Priority Desk</button>
+    <button id="nav-mobile-workers" data-action="switch-view" data-view="workers" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">Workers &amp; Journal</button>
   </div>
 
   <!-- Main 1440px Viewport Container -->
@@ -336,6 +336,7 @@
       ['overview', 'workers'].forEach(v => {
         const section = document.getElementById(`view-${v}`);
         const nav = document.getElementById(`nav-${v}`);
+        const mobNav = document.getElementById(`nav-mobile-${v}`);
         if (section) section.classList.toggle('hidden', v !== view);
         if (nav) {
           if (v === view) {
@@ -343,6 +344,11 @@
           } else {
             nav.className = 'hover:text-white transition-colors whitespace-nowrap shrink-0';
           }
+        }
+        if (mobNav) {
+          mobNav.className = v === view
+            ? 'px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0'
+            : 'px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0';
         }
       });
     }
@@ -520,6 +526,18 @@
       const box = document.getElementById('mission-feedback');
       box.classList.remove('hidden');
       const top = (data.recommended || []).slice(0, 3);
+      const cautions = data.cautions || [];
+      const cautionsHtml = cautions.length
+        ? `<div class="text-[11px] text-amber-400/90">${cautions.map(escapeHtml).join(' · ')}</div>`
+        : '';
+      if (!top.length) {
+        box.innerHTML = `
+          <div class="font-medium text-slate-200">Ranked Workers for "${escapeHtml(objective)}":</div>
+          <div class="text-slate-400">No matching active workers available. Open "Workers &amp; Journal" to seed defaults or register a worker.</div>
+          ${cautionsHtml}
+        `;
+        return;
+      }
       box.innerHTML = `
         <div class="font-medium text-slate-200">Ranked Workers for "${escapeHtml(objective)}":</div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
@@ -533,6 +551,7 @@
             </div>
           `).join('')}
         </div>
+        ${cautionsHtml}
       `;
     }
 

@@ -386,7 +386,7 @@ def test_web_index_html_csp_and_action_wiring():
             "  addEventListener(t, fn){ (listeners[id+':'+t] ||= []).push(fn); },"
             "  getAttribute(k){ return this._attrs ? this._attrs[k] : null; },"
             "  querySelector(){ return null; }, focus(){}, scrollTop: 0, scrollHeight: 0, checked: false });"
-            "['nav-overview','nav-workers','view-overview','view-workers',"
+            "['nav-overview','nav-workers','nav-mobile-overview','nav-mobile-workers','view-overview','view-workers',"
             " 'mission-modal','modal-objective','mission-objective','mission-feedback',"
             " 'new-task-form','task-title','task-priority','task-due',"
             " 'pf-all','pf-top3','priority-search','stat-agents','stat-batons',"
@@ -405,6 +405,7 @@ def test_web_index_html_csp_and_action_wiring():
             "    fetchCalls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body });"
             "    if (nextFetchStatus === 401) return { ok: false, status: 401, statusText: 'Unauthorized', json: async () => ({}) };"
             "    if (url === '/swarm/run') return { ok: true, status: 200, json: async () => ({ ok: true, message: 'Mission delegated', worker_id: 'aja-coder-v1', brief_file: 'brief-123.json', definition_of_done: ['Tests pass'] }) };"
+            "    if (url === '/workers/recommend') return { ok: true, status: 200, json: async () => ({ recommended: [], cautions: ['No active workers available'] }) };"
             "    return { ok: true, status: 200, json: async () => ({ active_agents: 2, baton_count: 1, safety_alerts: 0, workers: [], events: [], batons: [], top3: [{ task_id: 't1', title: 'Alpha task', priority_score: 90, urgency_tier: 'critical', decision_recommendation: 'DO NOW', urgency_pts: 35, stakeholder_pts: 25, consequence_pts: 20, intent_pts: 10 }], all_scored: [{ task_id: 't1', title: 'Alpha task', priority_score: 90, urgency_tier: 'critical', decision_recommendation: 'DO NOW', urgency_pts: 35, stakeholder_pts: 25, consequence_pts: 20, intent_pts: 10 }] }) };"
             "  },"
             "};"
@@ -426,6 +427,11 @@ def test_web_index_html_csp_and_action_wiring():
             "  if (!prevented) throw new Error('expected preventDefault on anchor switch-view');"
             "  if (elements['view-workers'].classList.contains('hidden')) throw new Error('expected view-workers visible');"
             "  if (!elements['view-overview'].classList.contains('hidden')) throw new Error('expected view-overview hidden');"
+            "  if (!elements['nav-mobile-workers'].className.includes('bg-slate-800')) throw new Error('expected mobile workers active');"
+            "  if (!elements['nav-mobile-overview'].className.includes('bg-slate-900')) throw new Error('expected mobile overview inactive');"
+            "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'recommend-workers'}), preventDefault(){} });"
+            "  await flush(); await flush();"
+            "  if (!elements['mission-feedback'].innerHTML.includes('No active workers available')) throw new Error('expected empty recommend cautions rendered');"
             "  docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'set-priority-filter','data-filter':'top3'}), preventDefault(){} });"
             "  if (!elements['pf-top3'].className.includes('bg-slate-800')) throw new Error('expected pf-top3 active');"
             "  listeners['priority-search:input'][0]({ target: { value: 'missing-id' } });"
@@ -477,3 +483,64 @@ def test_web_index_html_csp_and_action_wiring():
             timeout=15,
         )
         assert proc.returncode == 0, f"index.html DOM smoke check failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
+
+
+def test_dashboard_backed_bridge_routes_against_memory(tmp_path, monkeypatch):
+    """Regression test: kept web console endpoints work end-to-end against real AJAMemory."""
+    from fastapi.testclient import TestClient
+
+    import aja.api.bridge as bridge
+    from aja.memory.secretary import AJAMemory
+
+    monkeypatch.setenv("AJA_MOCK_EMBEDDINGS", "1")
+    monkeypatch.setenv("AJA_API_TOKEN", "test-dashboard-token")
+    monkeypatch.setattr(bridge, "API_TOKEN", "test-dashboard-token")
+    monkeypatch.setattr(bridge._get_app_context(), "api_token", "test-dashboard-token")
+
+    mem = AJAMemory(db_path=str(tmp_path / "lancedb"))
+    monkeypatch.setattr(bridge, "get_aja_memory", lambda: mem)
+
+    headers = {"Authorization": "Bearer test-dashboard-token"}
+    client = TestClient(bridge.app, raise_server_exceptions=True)
+
+    # 1. Seed defaults and verify worker recommender matches active workers
+    seed = client.post("/workers/seed", headers=headers)
+    assert seed.status_code == 200
+    assert seed.json()["seeded"] == 2
+
+    rec = client.post(
+        "/workers/recommend",
+        json={"objective": "Fix bug and add unit tests", "require_tests": True},
+        headers=headers,
+    )
+    assert rec.status_code == 200
+    rec_body = rec.json()
+    assert rec_body["recommended"], f"Expected seeded active workers to match, got: {rec_body}"
+
+    # 2. Priority engine & /memory/tasks filtering (including include_archived=False and ?status=pending)
+    created = client.post(
+        "/memory/tasks",
+        json={"title": "Urgent recruiter follow-up", "priority": "urgent"},
+        headers=headers,
+    )
+    assert created.status_code == 200
+    task_id = created.json()["task"]["task_id"]
+
+    engine = client.get("/priority/engine", headers=headers)
+    assert engine.status_code == 200
+    assert any(t["task_id"] == task_id for t in engine.json()["all_scored"])
+
+    pending = client.get("/memory/tasks?status=pending", headers=headers)
+    assert pending.status_code == 200
+    assert any(t["task_id"] == task_id for t in pending.json()["tasks"])
+
+    archived = client.post(f"/memory/tasks/{task_id}/archive", headers=headers)
+    assert archived.status_code == 200
+
+    default_list = client.get("/memory/tasks", headers=headers)
+    assert default_list.status_code == 200
+    assert all(t["task_id"] != task_id for t in default_list.json()["tasks"])
+
+    with_archived = client.get("/memory/tasks?include_archived=true", headers=headers)
+    assert with_archived.status_code == 200
+    assert any(t["task_id"] == task_id for t in with_archived.json()["tasks"])

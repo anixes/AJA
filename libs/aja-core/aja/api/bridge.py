@@ -1165,8 +1165,10 @@ async def list_memory_tasks(
 ):
     statuses = [item.strip().lower() for item in status.split(",")] if status else None
     tasks = await asyncio.to_thread(
-        get_aja_memory().list_tasks, statuses, include_archived, limit
+        get_aja_memory().list_tasks, None, statuses, limit
     )
+    if not include_archived:
+        tasks = [t for t in tasks if (t.get("status") or "").lower() != "archived"]
     return {"tasks": tasks}
 
 
