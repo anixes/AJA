@@ -13,8 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aja import copilot_auth
-from aja.copilot_auth import (
+from aja_copilot import auth as copilot_auth
+from aja_copilot.auth import (
     _export_token_enabled,
     _restrict_file_acl,
     copilot_device_code_login,
@@ -124,7 +124,7 @@ def test_restrict_file_acl_never_raises(caplog, tmp_path, monkeypatch):
         raise OSError("icacls exploded")
 
     monkeypatch.setattr(copilot_auth.subprocess, "run", boom)
-    with caplog.at_level(logging.WARNING, logger="aja.copilot_auth"):
+    with caplog.at_level(logging.WARNING, logger="aja_copilot.auth"):
         _restrict_file_acl(tmp_path / "missing.env")
 
 

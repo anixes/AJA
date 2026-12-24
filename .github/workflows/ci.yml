@@ -22,10 +22,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: "pip"
@@ -34,7 +34,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/bin/
@@ -56,7 +56,7 @@ jobs:
         run: rm -f dist/aja_native-*.whl
 
       - name: Upload Built Wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: aja-wheels-${{ matrix.os }}
           path: dist/*.whl
@@ -69,16 +69,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install minimal dependencies
-        run: pip install pytest anyio pydantic python-dotenv filelock lancedb pyarrow openai aiohttp platformdirs ruff
+        run: pip install pytest pytest-timeout anyio pydantic python-dotenv filelock lancedb pyarrow openai aiohttp platformdirs ruff
 
       - name: Ruff critical lint gate
         run: ruff check --select F,B,C4,E7,SIM --ignore F401,B008,SIM108 libs/aja-core packages/aja-copilot/src
@@ -103,16 +103,21 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
 
+      - name: Set up Node.js (for web proxy integration tests)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
       - name: Download compiled wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: aja-wheels-${{ matrix.os }}
           path: dist
@@ -122,8 +127,13 @@ jobs:
         run: |
           WHEEL=$(ls dist/aja-*.whl | grep -v aja_native | head -n 1)
           pip install ./packages/aja-copilot "${WHEEL}[all]"
-          pip install pytest anyio psutil
+          pip install pytest pytest-timeout anyio psutil
           python -c "import shutil, pathlib, aja.aja_native as n; src = pathlib.Path(n.__file__); dst = pathlib.Path('libs/aja-core/aja') / src.name; shutil.copy2(src, dst); print('Synced native ext:', dst)"
+
+      - name: Install Web Proxy Dependencies & Typecheck
+        run: |
+          npm --prefix web install --no-audit --no-fund
+          npm --prefix web run lint
 
       - name: Diagnostic Verification (doctor checks)
         run: aja doctor --ci

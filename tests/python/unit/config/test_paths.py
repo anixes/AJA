@@ -24,6 +24,9 @@ def test_models_dir_resolves_env_or_default(monkeypatch):
     monkeypatch.delenv("AJA_MODELS_DIR", raising=False)
     AJAPaths.reset_cache()
     default_dir = AJAPaths.get_models_dir()
+    import platformdirs
+
+    assert default_dir == Path(platformdirs.user_data_dir("AJA", "Anixes")) / "models"
     assert "models" in str(default_dir).lower()
     assert not str(default_dir).upper().startswith("E:")
 

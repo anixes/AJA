@@ -10,8 +10,8 @@ import types
 
 import pytest
 
-from aja import copilot_auth
-from aja.copilot_auth import (
+from aja_copilot import auth as copilot_auth
+from aja_copilot.auth import (
     copilot_device_code_login,
     invalidate_copilot_cache,
     migrate_token_to_keyring,

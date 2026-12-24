@@ -87,18 +87,11 @@ class CopilotAdapter(OpenAICompatAdapter):
     def _resolve_copilot_key(self, raw_key: str) -> str:
         """Resolve COPILOT_GITHUB_TOKEN / keyring into an exchange API token."""
         try:
-            try:
-                from aja_copilot.auth import (
-                    copilot_request_headers,
-                    get_copilot_api_token,
-                    resolve_copilot_token,
-                )
-            except ImportError:
-                from aja.copilot_auth import (
-                    copilot_request_headers,
-                    get_copilot_api_token,
-                    resolve_copilot_token,
-                )
+            from .auth import (
+                copilot_request_headers,
+                get_copilot_api_token,
+                resolve_copilot_token,
+            )
 
             raw_token = raw_key if raw_key and raw_key != "no-key-required" else ""
             if not raw_token:
@@ -117,18 +110,11 @@ class CopilotAdapter(OpenAICompatAdapter):
     def _refresh_copilot_auth(self) -> bool:
         """Invalidate cached copilot credentials and rebuild the client."""
         try:
-            try:
-                from aja_copilot.auth import (
-                    get_copilot_api_token,
-                    invalidate_copilot_cache,
-                    resolve_copilot_token,
-                )
-            except ImportError:
-                from aja.copilot_auth import (
-                    get_copilot_api_token,
-                    invalidate_copilot_cache,
-                    resolve_copilot_token,
-                )
+            from .auth import (
+                get_copilot_api_token,
+                invalidate_copilot_cache,
+                resolve_copilot_token,
+            )
 
             invalidate_copilot_cache()
             raw_token, _ = resolve_copilot_token()

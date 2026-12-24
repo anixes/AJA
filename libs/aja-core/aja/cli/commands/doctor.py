@@ -181,6 +181,9 @@ def _print_startup_checks(results):
     console.print(table)
 
 
+CI_CRITICAL_CHECKS = {"Native Engine", "Memory Manager", "Config Validation"}
+
+
 def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False, fix_mode: bool = False):
     """System health checks, diagnostics, and auto-repair."""
     repaired_items: List[Dict[str, str]] = []
@@ -189,19 +192,54 @@ def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False, fix_mode: bool =
 
     from aja.utils.diagnostics import run_diagnostics
     from aja.doctor.checks import run_all_checks
-    from aja.utils.startup_checks import run_startup_checks
+    from aja.utils.startup_checks import CheckResult, run_startup_checks
 
     diag_checks = run_diagnostics()
     preflight_report = run_all_checks()
     startup_checks = run_startup_checks()
 
+    if ci_mode:
+        # On keyless CI runners, missing cloud provider API keys are expected
+        # and should not emit status="failed" while exiting 0.
+        effective_startup = [
+            (
+                CheckResult(
+                    name=r.name,
+                    severity="warning",
+                    detail=f"{r.detail} (non-blocking in --ci mode)",
+                )
+                if r.severity == "error" and r.name.startswith("Model Key (")
+                else r
+            )
+            for r in startup_checks
+        ]
+    else:
+        effective_startup = startup_checks
+
+    critical_failures = [
+        name
+        for name, status, msg in diag_checks
+        if not status and name in CI_CRITICAL_CHECKS
+    ]
+    non_critical_failures = [
+        name
+        for name, status, msg in diag_checks
+        if not status and name not in CI_CRITICAL_CHECKS
+    ]
+    non_key_startup_errors = [r.name for r in effective_startup if r.severity == "error"]
     all_diag_passed = all(status for name, status, msg in diag_checks)
-    all_startup_passed = all(r.severity != "error" for r in startup_checks)
-    overall_ok = all_diag_passed and all_startup_passed
+    all_startup_passed = all(r.severity != "error" for r in effective_startup)
+
+    if ci_mode:
+        ci_should_fail = bool(critical_failures or non_key_startup_errors)
+        status_str = "failed" if ci_should_fail else ("warning" if non_critical_failures else "ok")
+    else:
+        ci_should_fail = False
+        status_str = "ok" if (all_diag_passed and all_startup_passed) else "failed"
 
     if agent_mode:
         output = {
-            "status": "ok" if overall_ok else "failed",
+            "status": status_str,
             "fix_mode": fix_mode,
             "repaired": repaired_items,
             "checks": [
@@ -211,19 +249,12 @@ def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False, fix_mode: bool =
             "preflight": preflight_report,
             "startup": [
                 {"name": r.name, "severity": r.severity, "detail": r.detail}
-                for r in startup_checks
+                for r in effective_startup
             ],
         }
         print(json.dumps(output, indent=2), flush=True)
-        if ci_mode:
-            critical_checks = {"Native Engine", "Memory Manager", "Config Validation"}
-            critical_failures = [
-                name
-                for name, status, msg in diag_checks
-                if not status and name in critical_checks
-            ]
-            if critical_failures:
-                sys.exit(1)
+        if ci_mode and ci_should_fail:
+            sys.exit(1)
         return
 
     # Human Mode Rendering
@@ -250,21 +281,18 @@ def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False, fix_mode: bool =
         pass
 
     # Startup configuration validation
-    _print_startup_checks(startup_checks)
+    _print_startup_checks(effective_startup)
 
     if ci_mode:
-        critical_checks = {"Native Engine", "Memory Manager", "Config Validation"}
-        failures = [name for name, status, msg in diag_checks if not status]
-        critical_failures = [f for f in failures if f in critical_checks]
-
-        if critical_failures:
+        blocking_failures = critical_failures + non_key_startup_errors
+        if blocking_failures:
             console.print(
-                f"[bold red]CI Mode: Diagnostics failed for: {', '.join(critical_failures)}[/bold red]"
+                f"[bold red]CI Mode: Diagnostics failed for: {', '.join(blocking_failures)}[/bold red]"
             )
             sys.exit(1)
-        elif failures:
+        elif non_critical_failures:
             console.print(
-                f"[bold yellow]CI Mode: Warnings for: {', '.join(failures)} (non-blocking)[/bold yellow]"
+                f"[bold yellow]CI Mode: Warnings for: {', '.join(non_critical_failures)} (non-blocking)[/bold yellow]"
             )
         else:
             console.print("[bold green]CI Mode: All diagnostics passed.[/bold green]")

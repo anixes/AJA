@@ -92,8 +92,8 @@ def test_anthropic_build_body_uses_translated_tools():
 
 @pytest.fixture()
 def clean_copilot_state(monkeypatch):
-    import aja.copilot_auth as ca
-    import aja_copilot.auth as aca
+    import aja_copilot.auth as ca
+    aca = ca
 
     monkeypatch.setattr(aca, "_keyring_get", lambda: None)
     monkeypatch.setattr(aca, "_keyring_set", lambda _tok: False)

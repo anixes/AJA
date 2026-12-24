@@ -179,3 +179,98 @@ def test_main_halts_on_startup_errors_for_operational_commands(monkeypatch):
 
     assert exc_info.value.code == 1
 
+
+def test_cmd_doctor_ci_mode_keyless_model_key_is_non_blocking(capsys, monkeypatch):
+    """Keyless CI runners should not emit status='failed' for missing Model Key errors."""
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
+    monkeypatch.setattr(
+        "aja.utils.startup_checks.run_startup_checks",
+        lambda: [
+            CheckResult(
+                name="Model Key (planner)",
+                severity="error",
+                detail="gate:qwen requires GATE_API_KEY but none are set.",
+            )
+        ],
+    )
+
+    cmd_doctor(ci_mode=True, agent_mode=True, fix_mode=False)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    assert payload["startup"][0]["severity"] == "warning"
+    assert "non-blocking in --ci mode" in payload["startup"][0]["detail"]
+
+
+def test_cmd_doctor_ci_mode_non_critical_diag_failure_is_warning(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "aja.utils.diagnostics.run_diagnostics",
+        lambda: [("Native Engine", True, "OK"), ("System Resources", False, "low disk")],
+    )
+    monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
+    monkeypatch.setattr(
+        "aja.utils.startup_checks.run_startup_checks",
+        lambda: [CheckResult(name="Data Dir Writability", severity="ok", detail="ok")],
+    )
+
+    cmd_doctor(ci_mode=True, agent_mode=True, fix_mode=False)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "warning"
+
+
+def test_cmd_doctor_ci_mode_critical_failure_exits_nonzero(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "aja.utils.diagnostics.run_diagnostics",
+        lambda: [("Native Engine", False, "missing ext")],
+    )
+    monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
+    monkeypatch.setattr(
+        "aja.utils.startup_checks.run_startup_checks",
+        lambda: [CheckResult(name="Data Dir Writability", severity="ok", detail="ok")],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_doctor(ci_mode=True, agent_mode=True, fix_mode=False)
+
+    assert exc_info.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+
+
+def test_cmd_doctor_ci_mode_non_key_startup_error_exits_nonzero(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "aja.utils.diagnostics.run_diagnostics",
+        lambda: [("Native Engine", True, "OK")],
+    )
+    monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
+    monkeypatch.setattr(
+        "aja.utils.startup_checks.run_startup_checks",
+        lambda: [CheckResult(name="Data Dir Writability", severity="error", detail="read-only")],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_doctor(ci_mode=True, agent_mode=True, fix_mode=False)
+
+    assert exc_info.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+    assert payload["startup"][0]["severity"] == "error"
+
+
+def test_cmd_doctor_agent_mode_non_ci_keeps_missing_key_error(capsys, monkeypatch):
+    """Non-CI agent diagnostics must still report missing API keys as failed/error."""
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
+    monkeypatch.setattr(
+        "aja.utils.startup_checks.run_startup_checks",
+        lambda: [CheckResult(name="Model Key (planner)", severity="error", detail="missing key")],
+    )
+
+    cmd_doctor(ci_mode=False, agent_mode=True, fix_mode=False)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+    assert payload["startup"][0]["severity"] == "error"
+

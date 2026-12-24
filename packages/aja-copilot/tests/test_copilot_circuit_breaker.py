@@ -116,7 +116,7 @@ class TestAuthCircuitBreakerTripping:
         """Verify that non-auth errors (500, ValueError) do not affect circuit state."""
         import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+        from aja_copilot.adapter import CopilotAdapter
 
         adapter = CopilotAdapter(api_key="test-token")
         adapter.circuit_breaker = circuit_breaker
@@ -138,7 +138,7 @@ class TestAuthCircuitBreakerTripping:
         """Verify HTTP 401 from AsyncOpenAI client is NOT swallowed and trips the circuit breaker."""
         import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+        from aja_copilot.adapter import CopilotAdapter
 
         adapter = CopilotAdapter(api_key="expired-token")
         adapter.circuit_breaker = circuit_breaker

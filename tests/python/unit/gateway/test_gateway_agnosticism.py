@@ -12,7 +12,7 @@ import inspect
 import pytest
 from aja.orchestration.gateway import LLMGateway
 from aja.orchestration.providers import get_adapter_class
-from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+from aja_copilot.adapter import CopilotAdapter
 
 
 def test_gateway_no_vendor_model_heuristics():

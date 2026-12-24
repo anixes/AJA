@@ -592,7 +592,12 @@ class CopilotModelProvider(BaseModelProvider):
         messages: List[Dict[str, str]], 
         tools: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
-        from aja.copilot_auth import resolve_copilot_token, get_copilot_api_token, copilot_request_headers, copilot_device_code_login
+        from aja_copilot.auth import (
+            resolve_copilot_token,
+            get_copilot_api_token,
+            copilot_request_headers,
+            copilot_device_code_login,
+        )
         
         raw_token = self.config.get("api_key")
         if not raw_token:
@@ -602,7 +607,7 @@ class CopilotModelProvider(BaseModelProvider):
         api_token = None
         if raw_token:
             try:
-                from aja.copilot_auth import exchange_copilot_token
+                from aja_copilot.auth import exchange_copilot_token
                 api_token, _ = exchange_copilot_token(raw_token)
             except Exception:
                 api_token = raw_token
@@ -613,7 +618,7 @@ class CopilotModelProvider(BaseModelProvider):
             if not raw_token:
                 raise ValueError("Copilot authentication failed. Please provide a valid GitHub token.")
             try:
-                from aja.copilot_auth import exchange_copilot_token
+                from aja_copilot.auth import exchange_copilot_token
                 api_token, _ = exchange_copilot_token(raw_token)
             except Exception:
                 api_token = raw_token

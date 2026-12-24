@@ -106,7 +106,6 @@ class _FakeSession:
 
 def test_copilot_image_prompt_routes_to_responses_api(monkeypatch):
     """Images must use the Responses API even for gpt-4o-mini (chat-completions rejects them)."""
-    import aja.copilot_auth  # noqa: F401 - snapshot real symbols before patching aja_copilot.auth
     import aja_copilot.auth as copilot_auth
     from aja.orchestration.gateway import LLMGateway
 

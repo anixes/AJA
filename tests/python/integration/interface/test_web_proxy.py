@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -137,6 +138,9 @@ def proxy_env():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
         server.should_exit = True
         uv_thread.join(timeout=5)
 
@@ -155,6 +159,11 @@ def test_web_proxy_static_rest_sse_ws_and_502(proxy_env):
                 assert "window.location.hash" in html
                 assert "new URLSearchParams(window.location.search)" not in html
                 assert "onclick=\"prefillChatInput('${m.cmd}')\"" not in html
+                assert not re.search(
+                    r"""(?<=[\s"'<])on[a-z]+\s*=\s*["'`]""",
+                    html,
+                    re.IGNORECASE,
+                )
                 assert 'data-action="prefill-slash"' in html
                 assert "encodeURIComponent(taskId)" in html
                 assert "encodeURIComponent(selectedPlanId)" in html
@@ -287,6 +296,9 @@ def test_web_proxy_ws_pending_queue_overflow_closes():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
         for conn in accepted:
             try:
                 conn.close()
@@ -294,3 +306,101 @@ def test_web_proxy_ws_pending_queue_overflow_closes():
                 pass
         stall_sock.close()
         accept_thread.join(timeout=5)
+
+
+def test_web_index_html_csp_and_action_wiring():
+    """Verify web/public/index.html has zero inline event handlers and consistent data-action wiring."""
+    html_path = WEB_DIR / "public" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    inline_hits = re.findall(
+        r"""(?<=[\s"'<])on[a-z]+\s*=\s*["'`]""",
+        html,
+        flags=re.IGNORECASE,
+    )
+    assert not inline_hits, f"Found disallowed inline event handlers in index.html: {inline_hits}"
+
+    used_actions = set(re.findall(r'data-action="([^"]+)"', html))
+    handled_actions = set(re.findall(r"action\s*===\s*'([^']+)'", html))
+    assert used_actions, "Expected data-action bindings in index.html"
+    missing = used_actions - handled_actions
+    assert not missing, f"Unhandled data-action values in index.html: {sorted(missing)}"
+
+    # Confirm JS listeners bind to existing DOM ids
+    for element_id in ("priority-search", "htn-plan-select", "chat-input", "chat-form"):
+        assert f'id="{element_id}"' in html, f"Missing element id={element_id} referenced by event listeners"
+
+    # Parse and syntax-check the inline script with Node.js (hermetic, no browser download)
+    node = shutil.which("node")
+    if node:
+        match = re.search(r"<script>\s*(.*?)\s*</script>", html, flags=re.DOTALL)
+        assert match, "Expected inline <script> block in index.html"
+        script_src = match.group(1)
+        check_js = (
+            "const fs = require('node:fs');"
+            "const vm = require('node:vm');"
+            "const src = fs.readFileSync(0, 'utf8');"
+            "new vm.Script(src, { filename: 'index.html' });"
+            # Minimal DOM stub to execute top-level bindings and click delegation
+            "const listeners = {};"
+            "const elements = {};"
+            "const makeEl = (id) => ({ id, value: '', textContent: '', innerHTML: '', tagName: 'BUTTON',"
+            "  className: '', style: {}, parentElement: null,"
+            "  classList: { _s: new Set(), add(c){this._s.add(c);}, remove(c){this._s.delete(c);}, toggle(c, f){ if(f===undefined){this._s.has(c)?this._s.delete(c):this._s.add(c);} else if(f){this._s.add(c);} else {this._s.delete(c);} }, contains(c){return this._s.has(c);} },"
+            "  addEventListener(t, fn){ (listeners[id+':'+t] ||= []).push(fn); },"
+            "  getAttribute(k){ return this._attrs ? this._attrs[k] : null; },"
+            "  querySelector(){ return null; }, focus(){}, scrollTop: 0, scrollHeight: 0, checked: false });"
+            "['nav-overview','nav-htn','nav-chat','nav-workers','view-overview','view-htn','view-chat','view-workers',"
+            " 'mission-modal','modal-objective','modal-dryrun','new-task-form','pf-all','pf-top3','priority-search',"
+            " 'htn-plan-select','chat-input','chat-form','chat-messages','slash-palette','stat-agents','stat-batons',"
+            " 'stat-plans','stat-alerts','bar-planner','bar-worker','approval-box','priority-list','batons-list',"
+            " 'htn-tree-container','htn-metrics-bar','htn-node-inspector','inspector-node-type','overview-htn-summary',"
+            " 'chat-kanban-sidebar','workers-list','events-list','overview-events-list'].forEach(id => elements[id] = makeEl(id));"
+            "const docListeners = {};"
+            "class ElementStub { constructor(tag, attrs){ this.tagName = tag; this._attrs = attrs || {}; } closest(){ return this; } getAttribute(k){ return this._attrs[k] ?? null; } }"
+            "const ctx = {"
+            "  console, URLSearchParams, Element: ElementStub, Date, Number, String, Promise, Object, Array,"
+            "  localStorage: { _m: {}, getItem(k){return this._m[k]??null;}, setItem(k,v){this._m[k]=String(v);} },"
+            "  window: { location: { hash: '', pathname: '/', search: '' }, history: { replaceState(){} } },"
+            "  document: { getElementById(id){ return elements[id] || null; }, addEventListener(t, fn){ (docListeners[t] ||= []).push(fn); } },"
+            "  fetch: async (url) => ({ ok: true, status: 200, json: async () => ({ plans: [], tasks: [], workers: [], events: [], batons: [], history: [], top3: [], all_scored: [] }) }),"
+            "};"
+            "vm.runInNewContext(src, ctx, { filename: 'index.html' });"
+            "if (!docListeners.click || !docListeners.click.length) throw new Error('missing click listener');"
+            "if (!listeners['priority-search:input']) throw new Error('missing priority-search input listener');"
+            "if (!listeners['htn-plan-select:change']) throw new Error('missing htn-plan-select change listener');"
+            "if (!listeners['chat-input:input']) throw new Error('missing chat-input input listener');"
+            "if (!listeners['chat-form:submit']) throw new Error('missing chat-form submit listener');"
+            # Dispatch switch-view click on an <a> tag and verify preventDefault + view toggling
+            "let prevented = false;"
+            "docListeners.click[0]({ target: new ElementStub('A', {'data-action':'switch-view','data-view':'htn'}), preventDefault(){ prevented = true; } });"
+            "if (!prevented) throw new Error('expected preventDefault on anchor switch-view');"
+            "if (elements['view-htn'].classList.contains('hidden')) throw new Error('expected view-htn visible');"
+            "if (!elements['view-overview'].classList.contains('hidden')) throw new Error('expected view-overview hidden');"
+            # Dispatch set-priority-filter click
+            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'set-priority-filter','data-filter':'top3'}), preventDefault(){} });"
+            "if (!elements['pf-top3'].className.includes('bg-slate-800')) throw new Error('expected pf-top3 active');"
+            # Dispatch open/close mission modal
+            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'open-mission-modal'}), preventDefault(){} });"
+            "if (elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal open');"
+            "docListeners.click[0]({ target: new ElementStub('BUTTON', {'data-action':'close-mission-modal'}), preventDefault(){} });"
+            "if (!elements['mission-modal'].classList.contains('hidden')) throw new Error('expected mission-modal closed');"
+            # Dispatch chat-input slash autocomplete
+            "listeners['chat-input:input'][0]({ target: { value: '/sw' } });"
+            "if (elements['slash-palette'].classList.contains('hidden')) throw new Error('expected slash palette visible');"
+            "if (!elements['slash-palette'].innerHTML.includes('data-action=\"prefill-slash\"')) throw new Error('expected prefill-slash item');"
+            # Dispatch prefill-slash click and confirm chat input updated + palette hidden
+            "docListeners.click[0]({ target: new ElementStub('DIV', {'data-action':'prefill-slash','data-cmd':'/swarm '}), preventDefault(){} });"
+            "if (elements['chat-input'].value !== '/swarm ') throw new Error('expected chat-input prefilled with /swarm ');"
+            "if (!elements['slash-palette'].classList.contains('hidden')) throw new Error('expected slash palette hidden after prefill');"
+            # Dispatch priority-search input and htn-plan-select change handlers
+            "listeners['priority-search:input'][0]({ target: { value: 'task-1' } });"
+            "listeners['htn-plan-select:change'][0]({ target: { value: 'plan-demo' } });"
+            # Dispatch chat-form submit and ensure preventDefault is called
+            "let formPrevented = false;"
+            "elements['chat-input'].value = '';"
+            "listeners['chat-form:submit'][0]({ preventDefault(){ formPrevented = true; } });"
+            "if (!formPrevented) throw new Error('expected preventDefault on chat-form submit');"
+        )
+        proc = subprocess.run([node, "-e", check_js], input=script_src, text=True, capture_output=True, timeout=15)
+        assert proc.returncode == 0, f"index.html DOM smoke check failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"

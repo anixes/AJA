@@ -61,7 +61,7 @@ class AJAPaths:
         cfg = cls._load_config().get("paths", {}).get("models_dir")
         if cfg:
             return Path(cfg)
-        base = Path(platformdirs.user_data_dir("aja")) / "models"
+        base = Path(platformdirs.user_data_dir("AJA", "Anixes")) / "models"
         return base
 
     @classmethod

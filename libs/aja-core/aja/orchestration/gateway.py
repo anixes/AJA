@@ -193,7 +193,7 @@ class LLMGateway:
         if self.provider == "google":
             self.api_key = google_api_key(raw_key)
         elif self.provider == "copilot":
-            from aja.copilot_auth import (
+            from aja_copilot.auth import (
                 copilot_request_headers,
                 get_copilot_api_token,
                 resolve_copilot_token,
@@ -565,7 +565,7 @@ class LLMGateway:
                     return None
                 if self.provider == "copilot":
                     try:
-                        from aja.copilot_auth import (
+                        from aja_copilot.auth import (
                             get_copilot_api_token,
                             invalidate_copilot_cache,
                             resolve_copilot_token,

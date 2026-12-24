@@ -7,7 +7,7 @@ Unit Test: Copilot Token In-Memory Memoization & Invalidation
 import os
 import pytest
 from unittest.mock import patch, MagicMock
-from aja.copilot_auth import (
+from aja_copilot.auth import (
     resolve_copilot_token,
     invalidate_copilot_cache,
 )

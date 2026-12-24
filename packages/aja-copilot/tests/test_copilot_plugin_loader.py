@@ -31,7 +31,7 @@ class TestGetAdapterClassCopilot:
 
     def test_get_adapter_class_copilot_returns_copilot_adapter(self):
         """Test that get_adapter_class('copilot') returns the CopilotAdapter class."""
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+        from aja_copilot.adapter import CopilotAdapter
 
         result = get_adapter_class("copilot")
         assert result is CopilotAdapter
@@ -51,7 +51,7 @@ class TestGetAdapterClassCopilot:
 
     def test_get_adapter_class_copilot_case_insensitive(self):
         """Test that provider name lookup is case-insensitive."""
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+        from aja_copilot.adapter import CopilotAdapter
 
         result_lower = get_adapter_class("copilot")
         result_upper = get_adapter_class("COPILOT")
@@ -168,7 +168,7 @@ class TestEntryPointsDiscovery:
     @patch("aja.orchestration.providers.entry_points")
     def test_entry_point_discovery_for_copilot(self, mock_entry_points):
         """Test that CopilotAdapter can be discovered via entry points."""
-        from aja.orchestration.providers.copilot_adapter import CopilotAdapter
+        from aja_copilot.adapter import CopilotAdapter
 
         # Create a mock entry point that resolves to CopilotAdapter
         mock_ep = MagicMock()

@@ -42,29 +42,29 @@
   <header class="border-b border-slate-800 bg-[#0b0f17]/95 backdrop-blur sticky top-0 z-30">
     <div class="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
       <!-- Zone 1: Single text element wordmark -->
-      <a href="#overview" onclick="switchView('overview'); return false;" class="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+      <a href="#overview" data-action="switch-view" data-view="overview" class="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
         AJA Runtime
       </a>
 
       <!-- Zone 2: 4 concise single-line navigation links -->
       <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-400">
-        <a href="#overview" id="nav-overview" onclick="switchView('overview'); return false;" class="text-white underline underline-offset-8 decoration-indigo-500 decoration-2 transition-colors whitespace-nowrap shrink-0">
+        <a href="#overview" id="nav-overview" data-action="switch-view" data-view="overview" class="text-white underline underline-offset-8 decoration-indigo-500 decoration-2 transition-colors whitespace-nowrap shrink-0">
           Priority Desk
         </a>
-        <a href="#htn" id="nav-htn" onclick="switchView('htn'); return false;" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
+        <a href="#htn" id="nav-htn" data-action="switch-view" data-view="htn" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
           HTN Plan Tree
         </a>
-        <a href="#chat" id="nav-chat" onclick="switchView('chat'); return false;" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
+        <a href="#chat" id="nav-chat" data-action="switch-view" data-view="chat" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
           AJA Chat &amp; Kanban
         </a>
-        <a href="#workers" id="nav-workers" onclick="switchView('workers'); return false;" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
+        <a href="#workers" id="nav-workers" data-action="switch-view" data-view="workers" class="hover:text-white transition-colors whitespace-nowrap shrink-0">
           Workers &amp; Journal
         </a>
       </nav>
 
       <!-- Zone 3: 1 primary action -->
       <div class="flex items-center shrink-0">
-        <button onclick="openMissionModal()" class="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-md transition-colors whitespace-nowrap shrink-0">
+        <button data-action="open-mission-modal" class="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-md transition-colors whitespace-nowrap shrink-0">
           New Swarm Mission
         </button>
       </div>
@@ -90,7 +90,7 @@
         <span>HTN Plans: <strong id="stat-plans" class="text-white">1</strong></span>
         <span aria-hidden="true">·</span>
         <span>OITL Alerts: <strong id="stat-alerts" class="text-amber-400">2</strong></span>
-        <button onclick="refreshAll()" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-4 whitespace-nowrap shrink-0">
+        <button data-action="refresh-all" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-4 whitespace-nowrap shrink-0">
           Sync State
         </button>
       </div>
@@ -99,10 +99,10 @@
 
   <!-- Mobile View Selector -->
   <div class="md:hidden border-b border-slate-800 px-6 py-2 flex gap-2 overflow-x-auto bg-[#0b0f17]">
-    <button onclick="switchView('overview')" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">Priority Desk</button>
-    <button onclick="switchView('htn')" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">HTN Plan Tree</button>
-    <button onclick="switchView('chat')" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">AJA Chat &amp; Kanban</button>
-    <button onclick="switchView('workers')" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">Workers &amp; Journal</button>
+    <button data-action="switch-view" data-view="overview" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">Priority Desk</button>
+    <button data-action="switch-view" data-view="htn" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">HTN Plan Tree</button>
+    <button data-action="switch-view" data-view="chat" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">AJA Chat &amp; Kanban</button>
+    <button data-action="switch-view" data-view="workers" class="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-slate-400 whitespace-nowrap shrink-0">Workers &amp; Journal</button>
   </div>
 
   <!-- Main 1440px Viewport Container -->
@@ -135,13 +135,13 @@
               class="flex-1 bg-[#0b0f17] border border-slate-800 rounded-md px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
             />
             <button
-              onclick="recommendWorkers()"
+              data-action="recommend-workers"
               class="px-4 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0"
             >
               Rank Workers
             </button>
             <button
-              onclick="launchSwarmMission()"
+              data-action="launch-swarm-mission"
               class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0"
             >
               Dispatch Mission
@@ -163,18 +163,17 @@
                 <input
                   id="priority-search"
                   type="text"
-                  oninput="handlePrioritySearch(this.value)"
                   placeholder="Filter by title or ID..."
                   aria-label="Filter active tasks by title or ID"
                   class="w-48 sm:w-56 bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 mono"
                 />
               </div>
               <div class="flex items-center gap-1 p-1 bg-[#0b0f17] border border-slate-800 rounded-md">
-                <button onclick="setPriorityFilter('all')" id="pf-all" class="px-2.5 py-1 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">All Active</button>
-                <button onclick="setPriorityFilter('top3')" id="pf-top3" class="px-2.5 py-1 text-xs font-medium rounded text-slate-400 hover:text-white whitespace-nowrap shrink-0">Top 3 Focus</button>
+                <button data-action="set-priority-filter" data-filter="all" id="pf-all" class="px-2.5 py-1 text-xs font-medium rounded bg-slate-800 text-white whitespace-nowrap shrink-0">All Active</button>
+                <button data-action="set-priority-filter" data-filter="top3" id="pf-top3" class="px-2.5 py-1 text-xs font-medium rounded text-slate-400 hover:text-white whitespace-nowrap shrink-0">Top 3 Focus</button>
               </div>
               <button
-                onclick="toggleNewTaskForm()"
+                data-action="toggle-new-task-form"
                 class="px-3.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0"
               >
                 Add Task
@@ -195,8 +194,8 @@
               <input id="task-due" type="date" class="bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-xs text-slate-300 mono" />
             </div>
             <div class="flex items-center justify-end gap-2">
-              <button onclick="toggleNewTaskForm()" class="px-3 py-1.5 rounded-md bg-slate-800 text-slate-300 text-xs font-medium whitespace-nowrap shrink-0">Cancel</button>
-              <button onclick="createTask()" class="px-4 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium whitespace-nowrap shrink-0">Save Task</button>
+              <button data-action="toggle-new-task-form" class="px-3 py-1.5 rounded-md bg-slate-800 text-slate-300 text-xs font-medium whitespace-nowrap shrink-0">Cancel</button>
+              <button data-action="create-task" class="px-4 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium whitespace-nowrap shrink-0">Save Task</button>
             </div>
           </div>
 
@@ -211,7 +210,7 @@
               <h2 class="text-base font-semibold text-white">03. Active Arrow Batons &amp; Delegation Briefs</h2>
               <p class="text-xs text-slate-400 mt-0.5">Zero-copy state handovers with auto-generated Definitions of Done.</p>
             </div>
-            <button onclick="switchView('htn')" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
+            <button data-action="switch-view" data-view="htn" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
               Inspect HTN Plan Tree →
             </button>
           </div>
@@ -234,7 +233,7 @@
         <section class="border border-slate-800 rounded-lg bg-[#111827] p-6">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-base font-semibold text-white">Active HTN Plan DAG</h2>
-            <button onclick="switchView('htn')" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
+            <button data-action="switch-view" data-view="htn" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap shrink-0">
               Open Full DAG
             </button>
           </div>
@@ -264,11 +263,11 @@
             <p class="text-xs text-slate-400 mt-0.5">Hierarchical Task Network decomposition: Root Mission → Methods → Durable Leaf Activities with OITL governance.</p>
           </div>
           <div class="flex flex-wrap items-center gap-3">
-            <select id="htn-plan-select" onchange="selectHTNPlan(this.value)" class="bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-xs text-white mono"></select>
-            <button onclick="stepHTNPlan()" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0">
+            <select id="htn-plan-select" class="bg-[#0b0f17] border border-slate-800 rounded-md px-3 py-2 text-xs text-white mono"></select>
+            <button data-action="step-htn-plan" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition whitespace-nowrap shrink-0">
               Step Next Activity
             </button>
-            <button onclick="resetHTNPlan()" class="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
+            <button data-action="reset-htn-plan" class="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
               Reset Replay
             </button>
           </div>
@@ -286,7 +285,7 @@
             <input id="htn-new-dryrun" type="checkbox" class="rounded border-slate-700 bg-slate-900 text-indigo-600" />
             <span>Dry-Run Mode</span>
           </label>
-          <button onclick="createHTNPlanFromInput()" class="px-4 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
+          <button data-action="create-htn-plan" class="px-4 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium border border-slate-700 transition whitespace-nowrap shrink-0">
             Generate HTN DAG
           </button>
         </div>
@@ -327,7 +326,7 @@
             <h2 class="text-base font-semibold text-white">AJA Conversational Assistant &amp; Slash Command Terminal</h2>
             <p class="text-xs text-slate-400 mt-0.5">Type natural language or slash commands (`/swarm`, `/todo`, `/doing`, `/done`, `/kanban`, `/doctor`, `/status`, `/models`)</p>
           </div>
-          <button onclick="sendQuickSlash('/clear')" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium whitespace-nowrap shrink-0">
+          <button data-action="quick-slash" data-cmd="/clear" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium whitespace-nowrap shrink-0">
             Clear History
           </button>
         </div>
@@ -335,13 +334,13 @@
         <!-- Quick Slash Command Buttons -->
         <div class="px-6 py-2.5 border-b border-slate-800/80 bg-[#0b0f17] flex items-center gap-2 overflow-x-auto">
           <span class="text-[11px] text-slate-500 mono shrink-0">Quick Commands:</span>
-          <button onclick="sendQuickSlash('/kanban')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/kanban</button>
-          <button onclick="sendQuickSlash('/doctor')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/doctor</button>
-          <button onclick="sendQuickSlash('/status')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/status</button>
-          <button onclick="sendQuickSlash('/models')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/models</button>
-          <button onclick="prefillChatInput('/swarm ')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-indigo-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/swarm &lt;objective&gt;</button>
-          <button onclick="prefillChatInput('/todo ')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/todo &lt;title&gt;</button>
-          <button onclick="sendQuickSlash('/help')" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/help</button>
+          <button data-action="quick-slash" data-cmd="/kanban" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/kanban</button>
+          <button data-action="quick-slash" data-cmd="/doctor" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/doctor</button>
+          <button data-action="quick-slash" data-cmd="/status" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/status</button>
+          <button data-action="quick-slash" data-cmd="/models" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/models</button>
+          <button data-action="prefill-slash" data-cmd="/swarm " class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-indigo-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/swarm &lt;objective&gt;</button>
+          <button data-action="prefill-slash" data-cmd="/todo " class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/todo &lt;title&gt;</button>
+          <button data-action="quick-slash" data-cmd="/help" class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs mono whitespace-nowrap shrink-0">/help</button>
         </div>
 
         <!-- Messages Transcript -->
@@ -351,12 +350,11 @@
         <div id="slash-palette" class="hidden px-6 py-2 bg-[#0b0f17] border-t border-slate-800 text-xs mono space-y-1 max-h-40 overflow-y-auto"></div>
 
         <!-- Input Bar -->
-        <form onsubmit="submitChatMessage(event)" class="p-4 border-t border-slate-800 bg-[#0b0f17] flex items-center gap-3">
+        <form id="chat-form" class="p-4 border-t border-slate-800 bg-[#0b0f17] flex items-center gap-3">
           <span class="text-indigo-400 font-semibold mono text-xs shrink-0">User &gt;</span>
           <input
             id="chat-input"
             type="text"
-            oninput="handleChatInputKey(this.value)"
             placeholder="Ask AJA anything or type '/' for commands (e.g. /todo Verify Arrow IPC schema)..."
             class="flex-1 bg-[#111827] border border-slate-800 rounded-md px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
           />
@@ -399,7 +397,7 @@
                 <option value="copilot:gpt-4o-mini">copilot:gpt-4o-mini</option>
               </select>
             </div>
-            <button onclick="saveModelAssignment()" class="w-full py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium border border-slate-700 transition">
+            <button data-action="save-model-assignment" class="w-full py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium border border-slate-700 transition">
               Update Models
             </button>
           </div>
@@ -417,7 +415,7 @@
             <h2 class="text-base font-semibold text-white">Swarm Worker Capability Registry</h2>
             <p class="text-xs text-slate-400 mt-0.5">Registered autonomous workers, reliability scores, and execution capabilities.</p>
           </div>
-          <button onclick="seedWorkers()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium whitespace-nowrap shrink-0">
+          <button data-action="seed-workers" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium whitespace-nowrap shrink-0">
             Reset Defaults
           </button>
         </div>
@@ -443,7 +441,7 @@
     <div class="w-full max-w-lg border border-slate-800 rounded-lg bg-[#111827] p-6 space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="text-base font-semibold text-white">Launch Autonomous Swarm Mission</h3>
-        <button onclick="closeMissionModal()" class="text-slate-400 hover:text-white text-xs mono">Close</button>
+        <button data-action="close-mission-modal" class="text-slate-400 hover:text-white text-xs mono">Close</button>
       </div>
       <p class="text-xs text-slate-400">Decomposes your objective into an HTN Plan Tree DAG, generates a Definition of Done, and dispatches an Apache Arrow baton.</p>
       <div class="space-y-3">
@@ -457,8 +455,8 @@
             <span>Run in --dry-run simulation mode</span>
           </label>
           <div class="flex gap-2">
-            <button onclick="closeMissionModal()" class="px-3.5 py-2 rounded-md bg-slate-800 text-slate-300 text-xs font-medium">Cancel</button>
-            <button onclick="submitModalMission()" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">Launch &amp; View HTN DAG</button>
+            <button data-action="close-mission-modal" class="px-3.5 py-2 rounded-md bg-slate-800 text-slate-300 text-xs font-medium">Cancel</button>
+            <button data-action="submit-modal-mission" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">Launch &amp; View HTN DAG</button>
           </div>
         </div>
       </div>
@@ -623,7 +621,7 @@
             ${hitl.command ? `<div class="mono text-slate-300 bg-[#0b0f17] p-2 rounded border border-slate-800 overflow-x-auto">$ ${escapeHtml(hitl.command)}</div>` : ''}
             <div class="flex gap-2 pt-1">
               <button data-action="approve-hitl" data-node-id="${escapeHtml(hitl.id)}" data-plan-id="${escapeHtml(hitl.plan_id || '')}" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve Node</button>
-              <button onclick="switchView('htn')" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Inspect in DAG</button>
+              <button data-action="switch-view" data-view="htn" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Inspect in DAG</button>
             </div>
           </div>
         `);
@@ -637,8 +635,8 @@
             <p class="text-slate-300">${escapeHtml(p.operatorReason || 'Requires operator confirmation.')}</p>
             <p class="text-slate-500">Rollback: ${escapeHtml(p.rollbackPath || 'N/A')}</p>
             <div class="flex gap-2 pt-1">
-              <button onclick="decideApproval('approve')" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve</button>
-              <button onclick="decideApproval('deny')" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
+              <button data-action="decide-approval" data-decision="approve" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve</button>
+              <button data-action="decide-approval" data-decision="deny" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
             </div>
           </div>
         `);
@@ -788,7 +786,7 @@
       box.innerHTML = `
         <div class="flex items-center justify-between">
           <span class="text-emerald-400 font-medium">${escapeHtml(res.message)} · Baton: <span class="mono">${escapeHtml(res.brief_file)}</span></span>
-          <button onclick="switchView('htn')" class="text-indigo-400 hover:text-indigo-300 underline">Open HTN DAG (${escapeHtml(res.plan_id)}) →</button>
+          <button data-action="switch-view" data-view="htn" class="text-indigo-400 hover:text-indigo-300 underline">Open HTN DAG (${escapeHtml(res.plan_id)}) →</button>
         </div>
         <div class="text-slate-400">Definition of Done: ${(res.definition_of_done || []).map(escapeHtml).join(' · ')}</div>
       `;
@@ -1367,8 +1365,41 @@
     document.addEventListener('click', (event) => {
       const target = event.target instanceof Element ? event.target.closest('[data-action]') : null;
       if (!target) return;
+      if (target.tagName === 'A') event.preventDefault();
       const action = target.getAttribute('data-action');
-      if (action === 'approve-hitl') {
+      if (action === 'switch-view') {
+        switchView(target.getAttribute('data-view') || 'overview');
+      } else if (action === 'open-mission-modal') {
+        openMissionModal();
+      } else if (action === 'close-mission-modal') {
+        closeMissionModal();
+      } else if (action === 'submit-modal-mission') {
+        submitModalMission();
+      } else if (action === 'refresh-all') {
+        refreshAll();
+      } else if (action === 'recommend-workers') {
+        recommendWorkers();
+      } else if (action === 'launch-swarm-mission') {
+        launchSwarmMission();
+      } else if (action === 'set-priority-filter') {
+        setPriorityFilter(target.getAttribute('data-filter') || 'all');
+      } else if (action === 'toggle-new-task-form') {
+        toggleNewTaskForm();
+      } else if (action === 'create-task') {
+        createTask();
+      } else if (action === 'step-htn-plan') {
+        stepHTNPlan();
+      } else if (action === 'reset-htn-plan') {
+        resetHTNPlan();
+      } else if (action === 'create-htn-plan') {
+        createHTNPlanFromInput();
+      } else if (action === 'save-model-assignment') {
+        saveModelAssignment();
+      } else if (action === 'seed-workers') {
+        seedWorkers();
+      } else if (action === 'decide-approval') {
+        decideApproval(target.getAttribute('data-decision') || '');
+      } else if (action === 'approve-hitl') {
         approveHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
       } else if (action === 'reject-hitl') {
         rejectHITLNode(target.getAttribute('data-node-id') || '', target.getAttribute('data-plan-id') || '');
@@ -1396,6 +1427,17 @@
         loadHTNPlans();
       }
     });
+
+    document.getElementById('priority-search')?.addEventListener('input', (event) => {
+      handlePrioritySearch(event.target.value);
+    });
+    document.getElementById('htn-plan-select')?.addEventListener('change', (event) => {
+      selectHTNPlan(event.target.value);
+    });
+    document.getElementById('chat-input')?.addEventListener('input', (event) => {
+      handleChatInputKey(event.target.value);
+    });
+    document.getElementById('chat-form')?.addEventListener('submit', submitChatMessage);
 
     refreshAll();
   </script>

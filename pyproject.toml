@@ -66,6 +66,7 @@ dev     = [
     "maturin>=1.4,<2.0",
     # Testing
     "pytest>=8.0",
+    "pytest-timeout>=2.3",
     "anyio[trio]>=4.0",
     "psutil>=5.9",
     # Linting & formatting
@@ -110,6 +111,7 @@ markers = [
     "integration: Subsystem integration and durable workflow tests",
     "planning: Task decomposition and DAG planning tests",
     "slow: Tests with extensive duration or multiple timeouts",
+    "xdist_group: Group tests onto the same pytest-xdist worker",
 ]
 addopts = "-ra --durations=10 -p tests.python.memguard_plugin --import-mode=importlib"
 # Hard per-test ceiling so a hung test cannot stall the whole CI run.
