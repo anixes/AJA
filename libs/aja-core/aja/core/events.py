@@ -61,6 +61,7 @@ class ToolFinished:
     diff_output: Optional[str] = None   # unified diff string when tool edited files
     output_path: Optional[str] = None   # file path that was modified
     call_id: Optional[str] = None
+    output: Optional[str] = None        # truncated stdout/result preview for card expansion
 
 
 @dataclass

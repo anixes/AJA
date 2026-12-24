@@ -156,8 +156,9 @@ def show_help(agent_mode: bool = False):
 
     help_text = """
 [bold cyan]Daily Use[/]
-[green]aja[/]                  → Interactive chat REPL (default)
-[green]chat[/]               → Force terminal REPL mode
+[green]aja[/]                  → Full-screen Textual TUI (default on TTY)
+[green]tui[/]                  → Force full-screen Textual TUI
+[green]chat[/]                 → Lightweight streaming REPL (SSH / pipes / minimal terminals)
 [green]serve[/]              → Headless 24/7 daemon (gateway + cron + autonomy)
 [green]run[/] <objective> [--dry-run] [--bg] → One-shot autonomous mission
 
@@ -173,6 +174,6 @@ def show_help(agent_mode: bool = False):
 
 [dim bold]Migrations (removed aliases):[/]
 [dim]  ws / daemon → aja serve · direct → aja chat[/dim]
-[dim]  live / ui / tui → aja (default REPL) · rebuild-projections → aja doctor[/dim]
+[dim]  live / ui → aja (full-screen TUI) · rebuild-projections → aja doctor[/dim]
     """
     console.print(Panel(help_text, title="AJA Command Suite", border_style="cyan"))

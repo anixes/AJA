@@ -102,7 +102,7 @@ SLASH_COMMAND_DESCRIPTIONS: Dict[str, str] = {
     "/missions": "List all active and completed missions",
     "/models": "Copilot / LLM model selector",
     "/local": "Discover and select local models (Ollama, llama.cpp, LM Studio)",
-    "/tui": "Mission Control curses dashboard",
+    "/tui": "Legacy curses mission monitor (use 'aja' for the full-screen TUI)",
     "/swarm": "Multi-agent swarm mission",
     "/goal": "Persistent direct mission",
     "/schedule": "Schedule recurring background task",
@@ -142,7 +142,7 @@ _HELP_TEXT = """\
 - `/pc <goal>` — autonomous multi-step execution loop
 - `/tasks`     — active mission tasks
 - `/kanban` /missions /live — full-screen mission dashboard
-- `/tui`       — Mission Control curses dashboard
+- `/tui`       — Legacy curses mission monitor (use `aja` for the full-screen TUI)
 - `/models [planner worker]` — Copilot model selector
 - `/swarm <objective>` — multi-agent swarm mission
 - `/goal <objective>`  — persistent direct mission
@@ -548,7 +548,7 @@ class TerminalREPL:
         table.add_row("/agent [name]", "Switch active specialist role (coder, researcher, sysadmin, generalist)")
         table.add_row("/status", "Active batons and system metrics")
         table.add_row("/kanban · /missions · /live", "Full-screen mission dashboard")
-        table.add_row("/tui", "Mission Control curses dashboard")
+        table.add_row("/tui", "Legacy curses mission monitor (use 'aja' for the full-screen TUI)")
         table.add_row("/models [planner worker]", "Copilot / LLM model selector")
         table.add_row("/swarm <objective>", "Multi-agent swarm mission")
         table.add_row("/goal <objective>", "Persistent direct mission")

@@ -4,16 +4,13 @@ AJA CLI Command: models
 Interactive Copilot model selector for Swarm Planner / Single Agent Worker.
 """
 
-import json
 import logging
-import os
-import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from rich.prompt import Prompt
 
 from aja.config import AJA_PLANNER_MODEL, AJA_WORKER_MODEL, CONFIG_PATH, DATA_DIR
+from aja.interface.tui_widgets.model_catalog import CURATED_MODELS, persist_active_model
 
 logger = logging.getLogger(__name__)
 
@@ -36,25 +33,13 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
         console.print(
             f"[bold cyan]Engine: Single Agent (Worker):[/] {AJA_WORKER_MODEL}"
         )
-        choices_map = {
-            "1": "copilot:gpt-4o",
-            "2": "copilot:gpt-4o-mini",
-            "3": "copilot:gpt-5.4-mini",
-            "4": "copilot:gpt-5-mini",
-            "5": "copilot:gpt-5.4",
-            "6": "copilot:gpt-5.2",
-            "7": "copilot:gpt-5.3-codex",
-            "8": "copilot:gpt-5.5",
-            "9": "copilot:claude-haiku-4.5",
-            "10": "copilot:claude-sonnet-4.5",
-            "11": "copilot:claude-sonnet-4.6",
-            "12": "copilot:claude-opus-4.7",
-            "13": "copilot:claude-opus-4.8",
-            "14": "copilot:gemini-3.5-flash",
-            "15": "Local Models (Scan Ollama, llama.cpp, LM Studio)",
-            "16": "Custom / Type your own",
-            "17": "Cancel",
-        }
+        choices_map = {str(idx): mid for idx, (mid, _) in enumerate(CURATED_MODELS, start=1)}
+        local_idx = str(len(CURATED_MODELS) + 1)
+        custom_idx = str(len(CURATED_MODELS) + 2)
+        cancel_idx = str(len(CURATED_MODELS) + 3)
+        choices_map[local_idx] = "Local Models (Scan Ollama, llama.cpp, LM Studio)"
+        choices_map[custom_idx] = "Custom / Type your own"
+        choices_map[cancel_idx] = "Cancel"
 
         console.print("[bold]Select new models:[/bold]")
         for k, v in choices_map.items():
@@ -63,76 +48,22 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
         p_choice = Prompt.ask(
             "\nSelect [bold cyan]Active Model[/] option",
             choices=list(choices_map.keys()),
-            default="17",
+            default=cancel_idx,
         )
 
-        if p_choice == "17":
+        if p_choice == cancel_idx:
             return
-        elif p_choice == "15":
+        elif p_choice == local_idx:
             from aja.cli.commands.local_cmd import cmd_local
 
             cmd_local(console=console)
             return
-        elif p_choice == "16":
+        elif p_choice == custom_idx:
             p_model = Prompt.ask("Enter model (e.g. copilot:gpt-4o)")
         else:
             p_model = choices_map[p_choice]
 
-    def _atomic_write_model_config(target_path: Path, model_name: str) -> None:
-        cfg_data = {}
-        if target_path.exists():
-            try:
-                with open(target_path, encoding="utf-8") as f:
-                    cfg_data = json.load(f)
-            except Exception as read_err:
-                logger.debug("Failed reading existing config at %s: %s", target_path, read_err)
-
-        if "swarm_settings" not in cfg_data:
-            cfg_data["swarm_settings"] = {}
-
-        cfg_data["swarm_settings"]["active_model"] = model_name
-        # Clean out legacy zombie role keys if present, preserving any other keys like vision
-        if "models" in cfg_data.get("swarm_settings", {}):
-            models_dict = cfg_data["swarm_settings"].get("models")
-            if isinstance(models_dict, dict):
-                for k in ("planner", "worker", "critic"):
-                    models_dict.pop(k, None)
-                if not models_dict:
-                    cfg_data["swarm_settings"].pop("models", None)
-            else:
-                cfg_data["swarm_settings"].pop("models", None)
-
-        tmp_path = target_path.with_suffix(".tmp")
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(cfg_data, f, indent=4)
-
-        # Retry replace for Windows file locks
-        for attempt in range(5):
-            try:
-                os.replace(tmp_path, target_path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-
-    cfg_path = CONFIG_PATH or (DATA_DIR / "aja.json")
-    _atomic_write_model_config(cfg_path, p_model)
-
-    # If cfg_path is local workspace, synchronize DATA_DIR / aja.json
-    data_cfg = DATA_DIR / "aja.json"
-    if cfg_path.resolve() != data_cfg.resolve():
-        try:
-            _atomic_write_model_config(data_cfg, p_model)
-        except Exception as e:
-            logger.warning("Failed to synchronize global config at %s: %s", data_cfg, e)
-
-    import aja.config
-
-    aja.config.AJA_ACTIVE_MODEL = p_model
-    aja.config.AJA_PLANNER_MODEL = p_model
-    aja.config.AJA_WORKER_MODEL = p_model
+    persist_active_model(p_model, config_path=CONFIG_PATH, data_dir=DATA_DIR)
 
     console.print("[green]✔ Successfully updated models![/green]")
     console.print(f"[bold cyan]Engine: Active Model:[/] {p_model}")

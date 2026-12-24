@@ -526,6 +526,122 @@ class ConversationCore:
         while len(history) > max_msgs:
             history.pop(0)
 
+    @staticmethod
+    def _extract_tool_field(result: Any, keys: tuple[str, ...]) -> Any:
+        if result is None:
+            return None
+        if isinstance(result, dict):
+            for k in keys:
+                val = result.get(k)
+                if val:
+                    return val
+            return None
+        for k in keys:
+            val = getattr(result, k, None)
+            if val:
+                return val
+        return None
+
+    @staticmethod
+    def _extract_tool_output(result: Any, limit: int = 1500) -> Optional[str]:
+        if result is None:
+            return None
+
+        def _fmt_value(val: Any) -> Optional[str]:
+            if val is None:
+                return None
+            if isinstance(val, str):
+                stripped = val.strip()
+                return stripped or None
+            if isinstance(val, (dict, list, tuple)) and not val:
+                return None
+            try:
+                text_val = json.dumps(val, ensure_ascii=False, default=str).strip()
+            except Exception:
+                text_val = str(val).strip()
+            return text_val or None
+
+        if isinstance(result, str):
+            text = result.strip()
+        elif isinstance(result, dict):
+            parts: List[str] = []
+            for key in ("output", "stdout", "result", "data", "content", "message"):
+                formatted = _fmt_value(result.get(key))
+                if formatted:
+                    parts.append(formatted)
+                    break
+            stderr_fmt = _fmt_value(result.get("stderr"))
+            if stderr_fmt:
+                parts.append(f"[stderr]\n{stderr_fmt}")
+            err_fmt = _fmt_value(result.get("error"))
+            if err_fmt and not parts:
+                parts.append(err_fmt)
+            text = "\n".join(parts).strip()
+        else:
+            parts = []
+            for attr in ("output", "stdout", "result", "data", "content"):
+                formatted = _fmt_value(getattr(result, attr, None))
+                if formatted:
+                    parts.append(formatted)
+                    break
+            stderr_fmt = _fmt_value(getattr(result, "stderr", None))
+            if stderr_fmt:
+                parts.append(f"[stderr]\n{stderr_fmt}")
+            err_fmt = _fmt_value(getattr(result, "error", None))
+            if err_fmt and not parts:
+                parts.append(err_fmt)
+            text = "\n".join(parts).strip()
+        if not text:
+            return None
+        if len(text) > limit:
+            return text[:limit] + "\n... [truncated]"
+        return text
+
+    async def clear_session(self, chat_id: str) -> None:
+        """Clear rolling history for a session."""
+        await _maybe_await(self._sessions.save(chat_id, {"history": [], "tasks": []}))
+
+    async def compact_session(self, chat_id: str, keep_recent: int = 6) -> int:
+        """Compact a session's history by summarizing older messages into one note.
+
+        Returns the number of messages removed.
+        """
+        state = await _maybe_await(self._sessions.load(chat_id))
+        history = [dict(m) for m in state.get("history", [])]
+        if len(history) <= keep_recent:
+            return 0
+        older = history[:-keep_recent]
+        recent = history[-keep_recent:]
+        summary_lines = []
+        for msg in older[-12:]:
+            role = msg.get("role", "message")
+            content = str(msg.get("content") or "").replace("\n", " ").strip()
+            if content:
+                summary_lines.append(f"- {role}: {content[:140]}")
+        summary = (
+            f"[Compacted context: {len(older)} earlier messages summarized]\n"
+            + "\n".join(summary_lines)
+        )
+        new_history = [{"role": "system", "content": summary}] + recent
+        new_state = dict(state)
+        new_state["history"] = new_history
+        await _maybe_await(self._sessions.save(chat_id, new_state))
+        return len(older)
+
+    def list_sessions(self) -> List[Dict[str, Any]]:
+        """Delegate session listing when supported by the backing store."""
+        lister = getattr(self._sessions, "list_sessions", None)
+        if callable(lister):
+            return list(lister())
+        return []
+
+    def delete_session(self, chat_id: str) -> bool:
+        """Delegate session deletion when supported by the backing store."""
+        deleter = getattr(self._sessions, "delete_session", None)
+        if callable(deleter):
+            return bool(deleter(chat_id))
+        return False
+
     # ------------------------------------------------------------------ #
     # Stage 4: PLAN
     # ------------------------------------------------------------------ #
@@ -638,12 +754,32 @@ class ConversationCore:
                 dur_ms = (time.perf_counter() - t0) * 1000.0
                 for idx, r in enumerate(results or []):
                     r_call_id = getattr(r, "call_id", None) or call_id_map.get(idx)
+                    r_output = self._extract_tool_output(r)
+                    r_data = r.get("data") if isinstance(r, dict) else getattr(r, "data", None)
+                    r_diff = self._extract_tool_field(r, ("diff_output", "diff"))
+                    if r_diff is None and isinstance(r_data, dict):
+                        r_diff = self._extract_tool_field(r_data, ("diff_output", "diff"))
+                    r_path = self._extract_tool_field(r, ("output_path", "path", "file_path"))
+                    if r_path is None:
+                        r_env = r.get("env_state") if isinstance(r, dict) else getattr(r, "env_state", None)
+                        if isinstance(r_env, dict):
+                            mod_files = r_env.get("modified_files")
+                            if isinstance(mod_files, list) and mod_files:
+                                r_path = next((str(p) for p in mod_files if p), None)
+                    if r_path is None and isinstance(r_data, dict):
+                        r_path = self._extract_tool_field(r_data, ("output_path", "path", "file_path"))
+                    r_dur = getattr(r, "duration_ms", None)
+                    if not r_dur:
+                        r_dur = round(dur_ms / max(1, len(results or [])), 2)
                     queue.put_nowait(
                         ToolFinished(
                             name=getattr(r, "tool", getattr(r, "name", "?")),
                             success=bool(getattr(r, "success", True)),
-                            duration_ms=round(dur_ms / max(1, len(results or [])), 2),
+                            duration_ms=float(r_dur),
+                            diff_output=r_diff if isinstance(r_diff, str) else None,
+                            output_path=str(r_path) if r_path else None,
                             call_id=r_call_id,
+                            output=r_output,
                         )
                     )
                 return results
@@ -652,8 +788,9 @@ class ConversationCore:
 
         def _on_command(cmd, result):
             success = result.get("status") == "success" if isinstance(result, dict) else True
+            out_preview = self._extract_tool_output(result)
             queue.put_nowait(ToolStarted(name="shell", args_summary=cmd[:200]))
-            queue.put_nowait(ToolFinished(name="shell", success=bool(success)))
+            queue.put_nowait(ToolFinished(name="shell", success=bool(success), output=out_preview))
 
         def _on_thinking(text: str, title: Optional[str] = None):
             if text and text.strip():
@@ -776,7 +913,30 @@ class ConversationCore:
                 chunk = "".join(words[i : i + chunk_size])
                 yield Delta(text=chunk)
         session["history"].extend(history[len(session["history"]) :])
-        yield Final(text=final_text, artifacts={"turns": res.get("turns"), "status": res.get("status")})
+
+        usage_obj = None
+        if isinstance(res, dict):
+            raw_usage = res.get("token_usage") or (
+                (res.get("attribution") or {}).get("token_usage")
+                if isinstance(res.get("attribution"), dict)
+                else None
+            )
+            if isinstance(raw_usage, dict):
+                prompt_tok = int(raw_usage.get("prompt_tokens") or 0)
+                completion_tok = int(raw_usage.get("completion_tokens") or 0)
+                total_tok = int(raw_usage.get("total_tokens") or (prompt_tok + completion_tok))
+                if total_tok > 0:
+                    usage_dict = dict(raw_usage)
+                    usage_dict.setdefault("prompt_tokens", prompt_tok)
+                    usage_dict.setdefault("completion_tokens", completion_tok)
+                    usage_dict["total_tokens"] = total_tok
+                    usage_obj = SimpleNamespace(**usage_dict)
+
+        yield Final(
+            text=final_text,
+            artifacts={"turns": res.get("turns"), "status": res.get("status")},
+            usage=usage_obj,
+        )
 
     async def _exec_reminder(self, intent, session, messages):
         job = None

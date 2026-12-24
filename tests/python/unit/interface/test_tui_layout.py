@@ -62,52 +62,53 @@ def test_welcome_banner_no_broken_borders():
 
 
 def test_tui_app_css_docking_contract():
-    """Verify HeaderBar has dock: top and StatusBar has dock: bottom."""
-    app = AJATuiApp()
-    assert "dock: top" in app.CSS or "HeaderBar" in app.CSS
-    assert "dock: bottom" in app.CSS or "StatusBar" in app.CSS
+    """Verify HeaderBar has dock: top and StatusBar has dock: bottom (borderless 1-row)."""
+    assert "dock: top" in HeaderBar.DEFAULT_CSS
+    assert "border: none;" in HeaderBar.DEFAULT_CSS
+    assert "height: 1;" in HeaderBar.DEFAULT_CSS
+    assert "dock: bottom" in StatusBar.DEFAULT_CSS
+    assert "border: none;" in StatusBar.DEFAULT_CSS
+    assert "height: 1;" in StatusBar.DEFAULT_CSS
 
 
 def test_zero_state_hero_contracts():
-    """Verify ZeroStateHero instantiation, compose, and TCSS layout contract."""
+    """Verify compact OpenCode-style ZeroStateHero instantiation, compose, and layout contract."""
     from rich.markup import render
 
-    hero = ZeroStateHero(model_name="qwen3-8-flash-free", workspace_path="~/code", git_branch="main")
+    hero = ZeroStateHero(
+        model_name="copilot:gpt-4o-mini",
+        workspace_path="~/code",
+        git_branch="master",
+        recent_sessions=[{"id": "s1", "title": "Fix header clipping"}],
+    )
     assert hero is not None
     assert "A J A   O S" in hero.header_text
-    assert "border: round #1e293b;" in ZeroStateHero.DEFAULT_CSS
     assert "background: transparent;" in ZeroStateHero.DEFAULT_CSS
-    assert "max-width: 86;" in ZeroStateHero.DEFAULT_CSS
-    children = list(hero.compose())
-    assert len(children) >= 4
+    assert "min-height: 20" not in ZeroStateHero.DEFAULT_CSS
+    # No giant bordered matrix
+    assert "KEYBOARD WORKSPACE MATRIX" not in getattr(hero, "shortcuts_text", "")
+    # No premature truncation of copilot:gpt-4o-mini
+    status_plain = render(hero.capsules_text).plain
+    assert "copilot:gpt-4o-mini" in status_plain
+    assert "~/code" in status_plain
+    assert "master" in status_plain
+    assert "Generalist" in status_plain
 
-    # 1. Verify [BUILD] and [PLAN] mode names render properly and are NOT consumed by Rich markup
-    rendered_shortcuts = render(hero.shortcuts_text).plain
-    assert "[BUILD]" in rendered_shortcuts
-    assert "[PLAN]" in rendered_shortcuts
+    # Verify hints render cleanly without broken Rich markup
+    hints_plain = render(hero.hints_text).plain
+    assert "Tab" in hints_plain
+    assert "Ctrl+X" in hints_plain
+    assert len(hints_plain) <= 80
 
-    # 2. Verify all lines in shortcuts matrix fit within 80 characters (no wrapping)
-    for line in hero.shortcuts_text.splitlines():
-        plain_len = len(render(line).plain)
-        assert plain_len <= 80, f"Line too long ({plain_len} chars): '{render(line).plain}'"
-
-    # 3. Verify workspace info pills contain specialist, model, workspace, git branch, and context status
-    assert "Specialist:" in hero.capsules_text
-    assert "Model:" in hero.capsules_text
-    assert "qwen3-8-flash-free" in hero.capsules_text
-    assert "~/code" in hero.capsules_text
-    assert "main" in hero.capsules_text
-    assert "Context:" in hero.capsules_text
-
-    for line in hero.capsules_text.splitlines():
-        plain_len = len(render(line).plain)
-        assert plain_len <= 85, f"Capsule line too long ({plain_len} chars): '{render(line).plain}'"
-
-    # 4. Verify in-place updates via set_agent and set_model
+    # Verify in-place updates via set_agent and set_model
     hero.set_agent("SysAdmin")
     assert "SysAdmin" in hero.capsules_text
-    hero.set_model("glm-5.3-flash")
-    assert "glm-5.3-flash" in hero.capsules_text
+    hero.set_model("copilot:claude-sonnet-4.6")
+    assert "copilot:claude-sonnet-4.6" in hero.capsules_text
+
+    # Verify hiding git branch outside repo
+    hero_nogit = ZeroStateHero(model_name="copilot:gpt-4o-mini", workspace_path="~", git_branch="")
+    assert "main" not in render(hero_nogit.capsules_text).plain
 
 
 def test_abyssal_oceanic_palette_and_gutters_contracts():
