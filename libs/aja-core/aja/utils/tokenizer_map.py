@@ -8,6 +8,7 @@ estimation strategy so context-window decisions stay honest across
 cloud + local dual-model setups.
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
 # chars-per-token heuristics per family (empirical midpoints; ±15% typical).
@@ -79,6 +80,82 @@ def estimate_tokens(text: str, provider: str = "", model: str = "") -> int:
     return max(1, round(len(text) / chars_per_tok))
 
 
+def _native_count_batch(texts: List[str]) -> Optional[List[int]]:
+    """Exact cl100k batch counts via the Rust extension; None when unavailable."""
+    try:
+        from aja import aja_native
+
+        if aja_native is not None and hasattr(aja_native, "count_tokens_batch"):
+            return [int(c) for c in aja_native.count_tokens_batch(texts)]
+    except Exception:
+        pass
+    return None
+
+
+def _message_text_parts(msg: Dict[str, Any]) -> List[str]:
+    """Collect text segments of a chat message (role, content, tool/function calls)."""
+    parts: List[str] = []
+    role = msg.get("role")
+    if isinstance(role, str) and role:
+        parts.append(role)
+
+    content = msg.get("content", "")
+    if isinstance(content, str):
+        if content:
+            parts.append(content)
+    elif isinstance(content, (list, tuple)):
+        # Multimodal/content-block shapes: extract text blocks only so image
+        # data URLs are never tokenized.
+        text_blocks: List[str] = []
+        for b in content:
+            if isinstance(b, dict):
+                t = b.get("text", "")
+                if isinstance(t, str) and t:
+                    text_blocks.append(t)
+            elif isinstance(b, str) and b:
+                text_blocks.append(b)
+        if text_blocks:
+            parts.append(" ".join(text_blocks))
+    elif isinstance(content, dict):
+        t = content.get("text", "")
+        if isinstance(t, str) and t:
+            parts.append(t)
+    elif content is not None:
+        s = str(content)
+        if s:
+            parts.append(s)
+
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            name = fn.get("name", "")
+            args = fn.get("arguments", "")
+            if isinstance(name, str) and name:
+                parts.append(name)
+            if isinstance(args, str) and args:
+                parts.append(args)
+            elif args:
+                parts.append(json.dumps(args, default=str))
+
+    function_call = msg.get("function_call")
+    if isinstance(function_call, dict):
+        name = function_call.get("name", "")
+        args = function_call.get("arguments", "")
+        if isinstance(name, str) and name:
+            parts.append(name)
+        if isinstance(args, str) and args:
+            parts.append(args)
+        elif args:
+            parts.append(json.dumps(args, default=str))
+    elif isinstance(function_call, str) and function_call:
+        parts.append(function_call)
+
+    return parts
+
+
 def estimate_messages_tokens(
     messages: List[Dict[str, Any]],
     provider: str = "",
@@ -86,19 +163,29 @@ def estimate_messages_tokens(
     overhead_per_message: int = 4,
 ) -> int:
     """
-    Estimates total tokens for a chat message list, including per-message
-    framing overhead (role markers etc.).
+    Estimates total tokens for a chat message list, including role, content
+    (skipping non-text multimodal blocks), tool_calls, function_call, and
+    per-message framing overhead.
+
+    For the cl100k family, uses a single batched ``aja_native.count_tokens_batch``
+    call across all message text segments.
     """
-    total = 0
+    if not messages:
+        return 0
+
+    family = tokenizer_family(provider, model)
+    all_parts: List[str] = []
     for msg in messages:
-        content = msg.get("content", "")
-        if not isinstance(content, str):
-            # Multimodal/content-block shapes: stringify text blocks only.
-            try:
-                content = " ".join(
-                    b.get("text", "") for b in content if isinstance(b, dict)
-                )
-            except TypeError:
-                content = str(content)
-        total += estimate_tokens(content, provider, model) + overhead_per_message
-    return total
+        all_parts.extend(_message_text_parts(msg))
+
+    total = overhead_per_message * len(messages)
+    if not all_parts:
+        return total
+
+    if family == "cl100k":
+        batch = _native_count_batch(all_parts)
+        if batch is not None:
+            return total + sum(batch)
+
+    chars_per_tok = _FAMILY_CHARS_PER_TOKEN[family]
+    return total + sum(max(1, round(len(part) / chars_per_tok)) for part in all_parts)

@@ -336,66 +336,68 @@ def test_env_schema_1_writes_v1_and_reads_back_legacy(manager, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 8. Worker native guard fallback (agents/worker.py defect fix verification)
+# 8. Pure-pyarrow worker baton reader compatibility & corruption handling
 # ---------------------------------------------------------------------------
 
-def test_worker_guard_survives_native_panic(tmp_path, monkeypatch):
+def test_worker_ipc_reader_handles_variants_and_truncation(tmp_path):
     """
-    The hardened Rust reader raises pyo3 PanicException (BaseException) on
-    malformed-but-parseable Arrow worker batons; agents/worker.py's guard must
-    recover through the pure-pyarrow reader instead of crashing.
+    Worker baton IPC reads go strictly through pyarrow:
+    - large_string single-column payload variants read cleanly
+    - legacy 6-column worker batons (from older Rust writers) remain readable
+    - truncated/corrupted files raise a clean typed RuntimeError
     """
-    import aja.aja_native as native
+    from aja.runtime.handover import read_baton_ipc, write_baton_ipc
 
-    # Schema-variant file: valid Arrow that makes the native reader panic
+    # 1. Schema-variant file: large_string payload column
     schema = pa.schema([("payload", pa.large_string())])
     good_worker_json = json.dumps({"id": "w-guard", "task": "recover", "status": "pending"})
     batch = pa.RecordBatch.from_arrays(
         [pa.array([good_worker_json], type=pa.large_string())], schema=schema
     )
     variant = tmp_path / "variant.arrow"
-    with pa.OSFile(str(variant), "wb") as sink:
-        with pa.ipc.new_file(sink, schema) as writer:
-            writer.write_batch(batch)
+    with pa.OSFile(str(variant), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
+        writer.write_batch(batch)
 
-    # Sanity: native really does fail on schema-variant input
-    panicked = False
-    try:
-        native.read_baton_ipc(str(variant))
-    except BaseException as exc:
-        panicked = True
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            raise
-    assert panicked, "expected native reader to fail on this input"
+    recovered = read_baton_ipc(variant, mmap=False)
+    assert recovered["id"] == "w-guard"
+    assert recovered["task"] == "recover"
 
-    # Truncated file: native raises ValueError; fallback must engage cleanly too
+    # 2. Legacy 6-column worker baton compatibility
+    legacy_schema = pa.schema([
+        ("objective", pa.string()),
+        ("status", pa.string()),
+        ("stage", pa.string()),
+        ("worker_stdout", pa.string()),
+        ("error", pa.string()),
+        ("payload", pa.string()),
+    ])
+    legacy_batch = pa.RecordBatch.from_arrays(
+        [
+            pa.array(["scan logs"]),
+            pa.array(["completed"]),
+            pa.array(["worker_complete"]),
+            pa.array(["ok"]),
+            pa.array([""]),
+            pa.array([json.dumps({"id": "w-legacy"})]),
+        ],
+        schema=legacy_schema,
+    )
+    legacy = tmp_path / "legacy.arrow"
+    with pa.OSFile(str(legacy), "wb") as sink, pa.ipc.new_file(sink, legacy_schema) as writer:
+        writer.write_batch(legacy_batch)
+
+    legacy_data = read_baton_ipc(legacy, mmap=False)
+    assert legacy_data["id"] == "w-legacy"
+    assert legacy_data["objective"] == "scan logs"
+    assert legacy_data["status"] == "completed"
+    assert legacy_data["worker_stdout"] == "ok"
+
+    # 3. Truncated file: clean typed RuntimeError
     solid = tmp_path / "solid.arrow"
-    from aja.runtime.handover import write_baton_ipc
     write_baton_ipc(solid, {"id": "w-trunc", "task": "truncate-me"})
     trunc = tmp_path / "trunc.arrow"
     raw = solid.read_bytes()
     trunc.write_bytes(raw[: len(raw) // 2])
 
-    # Schema-variant file: native PANICS, pure-pyarrow fallback RECOVERS it.
-    recovered = _simulate_worker_arrow_read(variant)
-    assert recovered["task"] == "recover"
-
-    # Truncated file: unrecoverable by any reader, but the failure must be a
-    # clean typed RuntimeError — never a process-killing Rust PanicException.
-    with pytest.raises(RuntimeError) as excinfo:
-        _simulate_worker_arrow_read(trunc)
-    assert "Panic" not in type(excinfo.value).__name__
-
-
-def _simulate_worker_arrow_read(path):
-    """Replicates agents/worker.py's guarded native->python arrow read."""
-    try:
-        from aja import aja_native
-        if aja_native is None:
-            raise ImportError
-        return json.loads(aja_native.read_baton_ipc(str(path)))
-    except BaseException as exc:
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            raise
-        from aja.runtime.handover import read_baton_ipc
-        return read_baton_ipc(path, use_native=False)
+    with pytest.raises(RuntimeError):
+        read_baton_ipc(trunc, mmap=False)

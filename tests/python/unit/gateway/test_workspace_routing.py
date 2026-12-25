@@ -28,7 +28,6 @@ def _make_event(text: str) -> MessageEvent:
 def _make_gateway(reg: WorkspaceRegistry, intent: str = "CHAT"):
     gw = UnifiedGateway.__new__(UnifiedGateway)
     gw.model_id = "copilot:gpt-4o-mini"
-    gw.trajectory_manager = None
     gw.context_threshold = 4000
     gw.memory = MagicMock()
     gw.aja_memory = MagicMock()

@@ -10,13 +10,6 @@ import string
 import time
 import threading
 import contextlib
-try:
-    from aja import aja_native
-except ImportError:
-    try:
-        import aja_native
-    except ImportError:
-        aja_native = None
 from pathlib import Path
 from typing import Dict, Any, Optional
 from aja.config import PROJECT_ROOT, DATA_DIR
@@ -91,33 +84,30 @@ def _get_cached_baton(code: str) -> Optional[Any]:
 
 def write_baton_ipc(path: Path, baton_data: Dict[str, Any]) -> None:
     """
-    Write a worker baton through the runtime-owned native IPC boundary.
+    Write a worker baton as an Apache Arrow IPC file using pyarrow.
 
-    This keeps orchestration code from importing aja_native directly while
-    preserving the legacy JSON-payload Arrow schema used by worker batons.
+    Preserves the single-column JSON-payload Arrow schema used by worker batons.
     """
     try:
-        if aja_native and hasattr(aja_native, "write_baton_ipc"):
-            aja_native.write_baton_ipc(str(path), WorkerBatonPayload(baton_data).to_json())
-        else:
-            import pyarrow as pa
-            payload_json = WorkerBatonPayload(baton_data).to_json()
-            schema = pa.schema([("payload", pa.string())])
-            batch = pa.RecordBatch.from_arrays([pa.array([payload_json], type=pa.string())], schema=schema)
-            with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
-                writer.write_batch(batch)
+        import pyarrow as pa
+        payload_json = WorkerBatonPayload(baton_data).to_json()
+        schema = pa.schema([("payload", pa.string())])
+        batch = pa.RecordBatch.from_arrays([pa.array([payload_json], type=pa.string())], schema=schema)
+        with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
+            writer.write_batch(batch)
     except Exception as e:
         logger.exception("Failed to write worker baton IPC state to %s", path)
         raise RuntimeError(f"Failed to write worker baton IPC state: {path}") from e
 
 
-def read_baton_ipc(path: Path, use_native: bool = True, mmap: bool = False) -> Dict[str, Any]:
+def read_baton_ipc(path: Path, mmap: bool = False) -> Dict[str, Any]:
     """
-    Read a worker baton through the runtime-owned native IPC boundary.
+    Read a worker baton from an Apache Arrow IPC file using pyarrow.
 
-    Pass ``use_native=False`` to force the pure-pyarrow recovery path
-    (used by agents/worker.py when the native reader fails or panics).
-    Pass ``mmap=False`` (default) to release OS file handles immediately (Windows lock-safe).
+    Supports Columnar Baton Schema v2, single-column ``payload`` schemas
+    (``string`` and ``large_string``), and legacy multi-column batons carrying
+    a ``payload`` column. Pass ``mmap=False`` (default) to release OS file
+    handles immediately (Windows lock-safe).
     """
     try:
         import pyarrow as pa
@@ -143,9 +133,6 @@ def read_baton_ipc(path: Path, use_native: bool = True, mmap: bool = False) -> D
         if list(table.schema.names) == ["payload"]:
             raw_json = table.column("payload")[0].as_py()
             return WorkerBatonPayload.from_json(raw_json).data
-
-        if use_native and aja_native and hasattr(aja_native, "read_baton_ipc"):
-            return WorkerBatonPayload.from_json(aja_native.read_baton_ipc(str(path))).data
 
         if "payload" in table.schema.names:
             raw_json = table.column("payload")[0].as_py()
@@ -173,8 +160,9 @@ class HandoverManager:
 
 class BatonManager(HandoverManager):
     """
-    Specialized manager for high-performance 'Baton' handoffs using Rust-backed Apache Arrow Tables.
-    Leverages native Rust speed for O(1) state serialization and zero-copy access.
+    Specialized manager for mission 'Baton' handoffs using PyArrow IPC tables.
+    Uses Columnar Baton Schema v2 by default with memory-mapped reads when
+    enabled and lock-safe OSFile reads on Windows.
     """
 
     def __init__(self):

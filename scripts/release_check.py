@@ -73,12 +73,6 @@ class ReleaseChecker:
         else:
             print_success("No outer aja install detected.")
 
-        res = self.run_cmd([sys.executable, "-m", "pip", "show", "aja-native"], check=False, capture=True)
-        if res.returncode == 0:
-            self.report_warn("Package 'aja-native' is already installed in the outer environment.")
-        else:
-            print_success("No outer aja-native install detected.")
-
     def phase_stale_artifact_detection(self):
         print_header("PHASE: Stale Artifact Detection")
         dist_dir = self.root_dir / "dist"
@@ -128,10 +122,10 @@ class ReleaseChecker:
         print_header("PHASE: Clean Wheel Install Test")
         
         # Ensure it's not installed
-        self.run_cmd([str(self.venv_pip), "uninstall", "-y", "aja", "aja-native"], check=False)
+        self.run_cmd([str(self.venv_pip), "uninstall", "-y", "aja"], check=False)
         
         wheels = list((self.root_dir / "dist").glob("aja-*.whl"))
-        wheel_path = [w for w in wheels if "aja_native" not in w.name][0]
+        wheel_path = wheels[0]
         
         print_step(f"Installing wheel: {wheel_path.name}")
         self.run_cmd([str(self.venv_pip), "install", "./packages/aja-copilot", f"{str(wheel_path)}[all]"])

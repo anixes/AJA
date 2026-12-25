@@ -59,3 +59,106 @@ class TestEstimation:
         msgs = [{"role": "user", "content": [{"type": "text", "text": "x" * 700}]}]
         total = estimate_messages_tokens(msgs, "ollama", "qwen2.5-7b")
         assert total > 100
+
+    def test_multimodal_skips_image_data_url(self):
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe this"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 50000}},
+                ],
+            }
+        ]
+        total = estimate_messages_tokens(msgs, "openai", "gpt-4o")
+        assert total < 50
+
+    def test_tool_calls_and_function_call_counted(self):
+        base = estimate_messages_tokens([{"role": "assistant", "content": ""}], "openai", "gpt-4o")
+        with_tc = estimate_messages_tokens(
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"function": {"name": "read_file", "arguments": '{"path": "a/b/c/file.py"}'}}
+                    ],
+                }
+            ],
+            "openai",
+            "gpt-4o",
+        )
+        with_fc = estimate_messages_tokens(
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "function_call": {"name": "run_shell_command", "arguments": '{"cmd": "git status"}'},
+                }
+            ],
+            "openai",
+            "gpt-4o",
+        )
+        assert with_tc > base
+        assert with_fc > base
+
+    def test_cl100k_empty_messages_and_special_tokens(self):
+        assert estimate_messages_tokens([], "openai", "gpt-4o") == 0
+        try:
+            from aja import aja_native  # noqa: F401
+            if aja_native is None:
+                pytest.skip("aja_native unavailable")
+        except Exception:
+            pytest.skip("aja_native unavailable")
+        # Special token text counted as ordinary tokens (> 1)
+        assert estimate_tokens("<|endoftext|>", "openai", "gpt-4o") > 1
+
+    def test_cl100k_batch_failure_falls_back_to_heuristic(self, monkeypatch):
+        from aja import aja_native
+
+        if aja_native is None:
+            pytest.skip("aja_native unavailable")
+
+        def _boom(_texts):
+            raise RuntimeError("simulated native failure")
+
+        monkeypatch.setattr(aja_native, "count_tokens_batch", _boom)
+        msgs = [{"role": "user", "content": "x" * 390}]
+        # 4 overhead + round(4/3.9)=1 (role) + round(390/3.9)=100 (content) = 105
+        assert estimate_messages_tokens(msgs, "openai", "gpt-4o") == 105
+
+    def test_lone_surrogate_falls_back_gracefully(self):
+        assert estimate_tokens("hi \ud800 bye", "openai", "gpt-4o") > 0
+        assert estimate_messages_tokens(
+            [{"role": "user", "content": "hi \ud800 bye"}], "openai", "gpt-4o"
+        ) > 4
+
+
+class TestAnalyzeTrajectory:
+    def test_under_threshold_no_compression(self):
+        from aja.gateway.orchestrator import _analyze_trajectory
+
+        msgs = [{"role": "user", "content": f"msg {i}"} for i in range(6)]
+        res = _analyze_trajectory(msgs, limit=4000, head=2, tail=2, model_id="openai:gpt-4o")
+        assert res["should_compress"] is False
+        assert res["compress_start"] == 0
+        assert res["compress_end"] == 0
+        assert res["total_tokens"] > 0
+
+    def test_over_threshold_too_few_messages(self):
+        from aja.gateway.orchestrator import _analyze_trajectory
+
+        msgs = [{"role": "user", "content": "hello " * 200}] * 4
+        res = _analyze_trajectory(msgs, limit=50, head=2, tail=2, model_id="openai:gpt-4o")
+        assert res["total_tokens"] > 50
+        assert res["should_compress"] is False
+
+    def test_over_threshold_triggers_window_and_multi_colon_model(self):
+        from aja.gateway.orchestrator import _analyze_trajectory
+
+        msgs = [{"role": "user", "content": "hello " * 100}] * 7
+        res = _analyze_trajectory(msgs, limit=50, head=2, tail=2, model_id="ollama:qwen2.5:7b")
+        assert res["total_tokens"] > 50
+        assert res["should_compress"] is True
+        assert res["compress_start"] == 2
+        assert res["compress_end"] == 5

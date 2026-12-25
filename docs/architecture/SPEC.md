@@ -25,9 +25,9 @@ Upgrade AJA into a "premium" high-performance orchestration framework—compleme
 - **Tech**: LanceDB, Apache Arrow, Columnar Store
 - **Action**: Replaced legacy LanceDB/Arrow with a unified **Unified Arrow Memory** (LanceDB). Provides O(1) semantic search and zero-copy structured data retrieval.
 
-### Phase 6: Native Performance Core [DONE]
-- **Tech**: Rust, PyO3, Arrow-IPC
-- **Action**: Offloaded performance bottlenecks (Token Analysis, Baton Serialization) to a native Rust module (`aja-native`). Bypasses Python's GIL for 10x faster swarm state transitions.
+### Phase 6: Native Tokenizer Core [DONE]
+- **Tech**: Rust, PyO3, `tiktoken-rs` (offline vendored `cl100k_base`)
+- **Action**: Kept `packages/aja-native` as a lean GIL-free offline `cl100k_base` tokenizer (`count_tokens`, `count_tokens_batch` using `encode_ordinary` and `PyBackedStr`). Baton Arrow IPC and trajectory window math live in Python (`pyarrow` + `aja/utils/tokenizer_map.py`).
 
 ### Phase 7: AJA Gateway (Premium Telegram Secretary) [DONE]
 - **Tech**: asyncio, python-telegram-bot, WebSockets, Secretary Memory
@@ -72,7 +72,7 @@ Upgrade AJA into a "premium" high-performance orchestration framework—compleme
 - [x] **Power 7**: Multi-Run Consensus ensures 99.9% plan validity for complex missions.
 
 ## 4. Hardware Optimization (The High-Efficiency Target)
-The architecture is specifically tuned for resource-constrained environments. By using **Columnar State Slicing** (Arrow) and **Native Token Counting** (Rust), we maintain elite reasoning speeds even during complex multi-step missions on consumer-grade hardware.
+The architecture is specifically tuned for resource-constrained environments. By using **Columnar State Slicing** (`pyarrow`) and **Native Token Counting** (`packages/aja-native` offline `cl100k_base`), we maintain fast context accounting even during complex multi-step missions on consumer-grade hardware.
 
 ## 5. Architectural Decoupling: The "Brain, Muscle, Voice" Model
 To ensure maximum scalability and user experience, the system is decoupled into three distinct layers:

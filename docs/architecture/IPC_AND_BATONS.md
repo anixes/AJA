@@ -8,16 +8,16 @@ A Baton (`MissionBatonPayload`) is a strictly defined, serializable snapshot of 
 - The multi-turn conversation history.
 - The `trace_id` for observability lineage.
 
-## 2. Apache Arrow and PyO3 Integration
-Moving massive context windows between worker processes via standard JSON over sockets is prohibitively slow and incurs heavy memory duplication.
+## 2. Apache Arrow (`pyarrow`) Integration
+Moving large context windows between worker processes via plain JSON files incurs repeated parsing and memory duplication.
 
-To solve this, AJA uses **Apache Arrow** via a Rust/PyO3 integration (`aja-native`).
-- `BatonManager.capture()` (`aja/runtime/handover.py`) sends the Python dictionary through the native boundary.
-- Rust serializes the state into an Arrow Table and writes it to disk (`.arrow`).
-- Crucially, it also caches the Arrow Buffer in RAM (`_IN_MEMORY_BATONS`).
-- When a worker needs the state, `BatonManager.pickup()` utilizes `pyarrow.memory_map()`.
+To solve this, AJA uses **Apache Arrow IPC** directly via `pyarrow` (`aja/runtime/handover.py` and `aja/runtime/baton_state.py`):
+- `BatonManager.capture()` serializes mission state into Columnar Baton Schema v2 (or legacy v1 via `AJA_BATON_SCHEMA=1`) and writes an `.arrow` file on disk.
+- It also caches the Arrow buffer in RAM (`_IN_MEMORY_BATONS`).
+- Worker batons use single-column `payload` Arrow IPC files written and read strictly through `pyarrow` (`write_baton_ipc` / `read_baton_ipc`), with backward-compatible reading of legacy 6-column batons and `large_string` variants.
+- When reading on POSIX, `BatonManager.pickup()` can use `pyarrow.memory_map()`; on Windows (and in worker subprocesses), `mmap=False` uses `pa.OSFile` so OS file handles are released immediately.
 
-**Result**: Zero-copy, O(1) state retrieval. The worker reads the exact memory pages written by the orchestrator without duplicating the massive JSON history string in RAM.
+`packages/aja-native` no longer ships Arrow or baton IPC — it is strictly the offline `cl100k_base` tokenizer (`count_tokens` / `count_tokens_batch`).
 
 ## 3. State Ownership
 Once a baton is captured, it represents an immutable snapshot of time. If a worker modifies its local state, it must `capture()` a *new* baton to hand back to the orchestrator.

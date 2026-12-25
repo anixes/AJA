@@ -291,7 +291,7 @@ aja/
 │           └── observability/    # TraceContextManager & telemetry
 ├── packages/
 │   ├── aja-copilot/              # GitHub Copilot provider adapter & auth lifecycle
-│   └── aja-native/               # Rust acceleration layer (PyO3 + Arrow)
+│   └── aja-native/               # Offline Rust cl100k_base tokenizer (PyO3 + tiktoken-rs)
 ├── docker/                       # VPS Dockerfile, compose, and .env.vps.example
 ├── examples/                     # Copy-pasteable capability walkthroughs
 ├── tests/python/                 # Pytest unit, integration, and regression suites

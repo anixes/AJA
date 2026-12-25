@@ -72,7 +72,7 @@ libs/aja-core/aja/
 |------|---------|
 | `libs/aja-core/` | Core Python runtime, TUI/REPL, gateway, scheduler, and security policies. |
 | `packages/aja-copilot/` | GitHub Copilot provider adapter, device-code auth, token lifecycle, and tests. |
-| `packages/aja-native/` | Rust PyO3 native extension for Arrow serialization and token utilities. |
+| `packages/aja-native/` | Lean Rust PyO3 extension providing the offline `cl100k_base` tokenizer (`count_tokens`, `count_tokens_batch`). |
 | `docker/` | Production VPS Dockerfile, Compose manifest, `aja.vps.json`, and `.env.vps.example`. |
 | `web/` | Thin browser proxy/UI client. |
 | `tests/python/` | Unit, integration, regression, and E2E pytest suites. |

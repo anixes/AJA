@@ -6,11 +6,6 @@ from pathlib import Path
 
 from aja.config import PROJECT_ROOT
 
-try:
-    from aja import aja_native
-except ImportError:
-    aja_native = None
-
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
@@ -61,12 +56,7 @@ async def work(baton_path: str):
             else:
                 baton = dict(raw_state)
         except Exception:
-            try:
-                baton = read_baton_ipc(path, use_native=False, mmap=False)
-            except Exception:
-                if aja_native is None:
-                    raise
-                baton = json.loads(aja_native.read_baton_ipc(str(path)))
+            baton = read_baton_ipc(path, mmap=False)
     else:
         baton = json.loads(path.read_text(encoding="utf-8"))
     print(f"Worker {baton['id']} started. Task: {baton['task']}")

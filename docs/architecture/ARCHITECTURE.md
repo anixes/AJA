@@ -122,12 +122,12 @@ AJA enforces defense-in-depth across every layer of execution:
 AJA is built as a hybrid runtime to maximize both performance and developer velocity.
 
 ### What Python Owns (`libs/aja-core`)
-Python owns high-level I/O operations, orchestration logic, the `asyncio` event loop, shell semantics (via `subprocess`), and the event journal.
-- **Rationale**: Python provides rapid iteration capabilities for API integrations, client adapters, complex async scheduling (`aja/scheduler/cron_scheduler.py`), and event-sourcing infrastructure.
+Python owns high-level I/O operations, orchestration logic, the `asyncio` event loop, shell semantics (via `subprocess`), Apache Arrow baton IPC (via `pyarrow`, Columnar Baton Schema v2), trajectory window management (`aja/gateway/orchestrator.py` + `aja/utils/tokenizer_map.py`), and the event journal.
+- **Rationale**: Python + `pyarrow` provide fast zero-copy IPC reads, clean schema evolution, and rapid iteration across async scheduling (`aja/scheduler/cron_scheduler.py`), client adapters, and event-sourcing infrastructure.
 
-### What Rust Owns (`libs/aja-native`)
-Rust owns state serialization (Apache Arrow), PyO3 IPC boundaries, high-throughput memory mapping, and trajectory compression.
-- **Rationale**: Moving massive LLM multi-turn conversation memory between processes causes unacceptable latency in Python due to serialization/deserialization overhead and the GIL. By leveraging Rust and Arrow (`aja/runtime/handover.py`), AJA achieves zero-copy, O(1) state transfer overhead.
+### What Rust Owns (`packages/aja-native`)
+Rust owns the lean offline `cl100k_base` BPE tokenizer (`count_tokens` and `count_tokens_batch`) built on `tiktoken-rs` with a SHA-256-verified vendored blob.
+- **Rationale**: Tokenization is pure CPU work that benefits from compiled Rust and GIL-free execution (`py.detach`). Both functions use `encode_ordinary` so untrusted strings (e.g., `<|endoftext|>`) cannot spoof token counts. Arrow IPC, JSON handling, and trajectory window math live in Python so the native extension stays tiny and free of duplicate schemas.
 
 ---
 

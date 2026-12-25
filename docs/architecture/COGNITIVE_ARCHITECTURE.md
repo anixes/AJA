@@ -17,7 +17,7 @@ AJA's cognitive layer is built on five core pillars:
 4. **Universal Stateless MCP Dynamic Mesh**:
    - Native client conforming to the stateless Model Context Protocol (MCP) standard with runtime `tools/list` dynamic discovery and `maxTokenBudget` context protection.
 5. **AIOS & Replay-Authoritative Execution Kernel**:
-   - Host operating system kernel abstraction providing priority scheduling (`URGENT`, `NORMAL`, `BACKGROUND`), coroutine-isolated `WorkspaceContext`, and zero-copy Apache Arrow memory batons (`aja_native`).
+   - Host operating system kernel abstraction providing priority scheduling (`URGENT`, `NORMAL`, `BACKGROUND`), coroutine-isolated `WorkspaceContext`, and zero-copy Apache Arrow memory batons (`pyarrow`).
 
 ---
 

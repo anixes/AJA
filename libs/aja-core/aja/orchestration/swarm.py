@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 from aja.orchestration.gateway import LLMGateway
 from aja.orchestration.registry import WorkerRegistry
 from aja.orchestration.verification_engine import run_verification
-from aja.runtime.handover import read_baton_ipc, write_baton_ipc
+from aja.runtime.handover import read_baton_ipc
 from aja.utils.health_check import get_resource_telemetry
 
 PYTHON = sys.executable

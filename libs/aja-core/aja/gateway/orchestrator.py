@@ -8,14 +8,8 @@ import logging
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
-try:
-    from aja import aja_native
-except ImportError:
-    try:
-        import aja_native
-    except ImportError:
-        aja_native = None
 from aja.config import PROJECT_ROOT, DATA_DIR, TELEGRAM_ALLOWED_USER_ID, AJA_PLANNER_MODEL
 from aja.utils.redact import redact_secrets
 from aja.runtime.memory import MemoryTree
@@ -49,6 +43,29 @@ _current_responder: "contextvars.ContextVar" = contextvars.ContextVar(
 )
 
 
+def _analyze_trajectory(
+    messages: List[Dict[str, Any]],
+    limit: int,
+    head: int = 2,
+    tail: int = 2,
+    model_id: str = "",
+) -> Dict[str, Any]:
+    """Compute message token count and compression window in a single pass."""
+    from aja.utils.tokenizer_map import estimate_messages_tokens
+
+    provider, sep, model_name = (model_id or "").partition(":")
+    if not sep:
+        provider, model_name = "", model_id or ""
+    total_tokens = estimate_messages_tokens(messages, provider=provider, model=model_name)
+    should_compress = total_tokens > limit and len(messages) > (head + tail)
+    return {
+        "total_tokens": total_tokens,
+        "should_compress": should_compress,
+        "compress_start": head if should_compress else 0,
+        "compress_end": len(messages) - tail if should_compress else 0,
+    }
+
+
 class UnifiedGateway:
     """
     The main integration hub for AJA.
@@ -71,12 +88,8 @@ class UnifiedGateway:
         self.acp_bridge = ACPBridge()
         self.active_sub_agents: Dict[str, ACPClient] = {}
 
-        # AJA Native Trajectory Engine
-        if aja_native and hasattr(aja_native, "PyTrajectoryManager"):
-            self.trajectory_manager = aja_native.PyTrajectoryManager(self.model_id)
-        else:
-            self.trajectory_manager = None
-        self.context_threshold = 4000  # Tokens
+        # Trajectory compression threshold (tokens)
+        self.context_threshold = 4000
 
         # AJA Gateway Components
         self.gateway_state = GatewayState()
@@ -151,18 +164,12 @@ class UnifiedGateway:
         return "\n".join(lines)
 
     async def initialize(self, semantic_db_path: str = str(DATA_DIR / "memory.lancedb")):
-        """Initializes the AJA native Rust semantic store."""
+        """Ensures the LanceDB semantic store directory exists."""
         try:
-            if aja_native and hasattr(aja_native, "init_semantic"):
-                aja_native.init_semantic(semantic_db_path)
-            logger.info(
-                "AJA: Native Semantic Memory initialized at %s", semantic_db_path
-            )
+            await asyncio.to_thread(Path(semantic_db_path).mkdir, parents=True, exist_ok=True)
+            logger.info("AJA: Semantic Memory directory ready at %s", semantic_db_path)
         except Exception as e:
-            logger.warning(
-                "AJA: Native memory init skipped (%s). Using LanceDB/Arrow fallback.",
-                e,
-            )
+            logger.warning("AJA: Semantic memory directory init skipped (%s).", e)
 
     def capture_state(self) -> Dict[str, Any]:
         """Serializes the current AJA orchestrator state for handover."""
@@ -225,27 +232,29 @@ class UnifiedGateway:
                 for h in history_sorted
             ]
 
-        # Performance Audit: Profile token count of all messages inside a single PyO3 batch crossing
-        try:
-            texts_to_count = [msg["content"] for msg in messages if isinstance(msg.get("content"), str)]
-            if aja_native and hasattr(aja_native, "count_tokens_batch"):
-                batch_counts = aja_native.count_tokens_batch(texts_to_count)
-                logger.info(f"AJA [Batch Native]: Counted tokens for {len(texts_to_count)} turns in 1 crossing. Total: {sum(batch_counts)}")
-        except Exception as e:
-            logger.warning(f"Batch token counting skipped: {e}")
+        # Determine active model from self.model_id (dynamic property)
+        active_model = self.model_id
 
-        # Analyze trajectory with Rust core
-        if self.trajectory_manager and hasattr(self.trajectory_manager, "analyze"):
-            analysis_json = self.trajectory_manager.analyze(
-                json.dumps(messages), self.context_threshold, 2, 2
-            )
-            analysis = json.loads(analysis_json)
-        else:
-            analysis = {"should_compress": False}
+        # Single-pass trajectory analysis off the event loop (no double-tokenization)
+        analysis = await asyncio.to_thread(
+            _analyze_trajectory,
+            messages,
+            self.context_threshold,
+            2,
+            2,
+            active_model,
+        )
+        logger.info(
+            "AJA [Trajectory]: %d messages, ~%d tokens (threshold=%d, compress=%s)",
+            len(messages),
+            analysis["total_tokens"],
+            self.context_threshold,
+            analysis["should_compress"],
+        )
 
         if analysis.get("should_compress") and analysis.get("compress_end", 0) > analysis.get("compress_start", 0):
             logger.info(
-                "AJA [Native]: Trajectory pressure detected. Optimizing via Dynamic Compression..."
+                "AJA [Trajectory]: Pressure detected. Optimizing via Dynamic Compression..."
             )
             messages = await asyncio.to_thread(
                 self.compress_trajectory,
@@ -253,9 +262,6 @@ class UnifiedGateway:
                 analysis["compress_start"],
                 analysis["compress_end"],
             )
-
-        # Determine active model from self.model_id (dynamic property)
-        active_model = self.model_id
 
         if image_url:
             from aja.models.local_manager import LocalModelManager

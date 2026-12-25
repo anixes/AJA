@@ -14,7 +14,6 @@ def _make_bare_gateway(monkeypatch):
     """UnifiedGateway without the heavy __init__ (LanceDB, adapters, etc.)."""
     gw = UnifiedGateway.__new__(UnifiedGateway)
     gw.model_id = "copilot:gpt-4o-mini"
-    gw.trajectory_manager = None
     gw.context_threshold = 4000
     gw.memory = MagicMock()
     gw.memory.add_activity = MagicMock()

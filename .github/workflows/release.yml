@@ -30,6 +30,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v5
@@ -42,6 +44,12 @@ jobs:
             packages/aja-native/target/
           key: cargo-${{ matrix.os }}-${{ hashFiles('packages/aja-native/Cargo.toml', 'packages/aja-native/Cargo.lock') }}
           restore-keys: cargo-${{ matrix.os }}-
+
+      - name: Test Rust Tokenizer Extension
+        run: cargo test --manifest-path packages/aja-native/Cargo.toml
+
+      - name: Lint Rust Tokenizer Extension (Clippy)
+        run: cargo clippy --manifest-path packages/aja-native/Cargo.toml --all-targets -- -D warnings
 
       - name: Install Maturin
         run: pip install maturin
@@ -90,7 +98,7 @@ jobs:
       - name: Install Unified Package & Dev Dependencies
         shell: bash
         run: |
-          WHEEL=$(ls dist/aja-*.whl | grep -v aja_native | head -n 1)
+          WHEEL=$(ls dist/aja-*.whl | head -n 1)
           pip install ./packages/aja-copilot "${WHEEL}[all]"
           pip install pytest pytest-timeout anyio psutil
           python -c "import shutil, pathlib, aja.aja_native as n; src = pathlib.Path(n.__file__); dst = pathlib.Path('libs/aja-core/aja') / src.name; shutil.copy2(src, dst); print('Synced native ext:', dst)"

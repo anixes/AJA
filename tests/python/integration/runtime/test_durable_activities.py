@@ -114,19 +114,17 @@ def test_baton_handover_durable_replay(tmp_path):
     
     baton_manager = BatonManager()
     
-    # Mock aja_native.write_baton to avoid C-level errors in tests
-    with patch("aja.runtime.handover.aja_native") as mock_native:
-        # 1. Live Run: capture and pickup
-        ctx = ActivityContext(is_replay=False, emitter=emitter)
-        set_activity_context(ctx)
-        
-        orchestrator_state = {"objective": "Task objectives", "run_id": "run-abc", "history": [], "metadata": {}}
-        code = baton_manager.capture("Perform scan", orchestrator_state)
-        assert len(code) == 6
-        
-        state = baton_manager.pickup(code)
-        assert state is not None
-        assert state["objective"] == "Perform scan"
+    # 1. Live Run: capture and pickup
+    ctx = ActivityContext(is_replay=False, emitter=emitter)
+    set_activity_context(ctx)
+
+    orchestrator_state = {"objective": "Task objectives", "run_id": "run-abc", "history": [], "metadata": {}}
+    code = baton_manager.capture("Perform scan", orchestrator_state)
+    assert len(code) == 6
+
+    state = baton_manager.pickup(code)
+    assert state is not None
+    assert state["objective"] == "Perform scan"
         
     # Verify both capture and pickup were recorded
     events = []

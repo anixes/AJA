@@ -154,8 +154,6 @@ def test_unified_gateway_chat_history():
     async def scenario():
         from aja.gateway.orchestrator import UnifiedGateway
         gw = UnifiedGateway()
-        gw.trajectory_manager = MagicMock()
-        gw.trajectory_manager.analyze.return_value = '{"should_compress": false, "compress_start": 0, "compress_end": 0}'
         
         chat_history = [
             {"role": "user", "text": "hello bot"},

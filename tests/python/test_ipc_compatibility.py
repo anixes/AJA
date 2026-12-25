@@ -1,15 +1,13 @@
 import os
 import uuid
-import pytest
 from pathlib import Path
 
 from aja.runtime.handover import write_baton_ipc, read_baton_ipc
 
 def test_cross_layer_ipc_compatibility(tmp_path: Path):
     """
-    Test explicitly that the Python WorkerBatonPayload can be safely 
-    written and read through the native Rust IPC boundary.
-    This guarantees Arrow 58.0.0 (Rust) and the current PyArrow align.
+    Test that WorkerBatonPayload round-trips cleanly through the PyArrow IPC
+    worker baton boundary (write_baton_ipc / read_baton_ipc).
     """
     ipc_file = tmp_path / f"test_worker_baton_{uuid.uuid4().hex}.arrow"
     
@@ -24,20 +22,13 @@ def test_cross_layer_ipc_compatibility(tmp_path: Path):
         }
     }
     
-    # 1. Write through native IPC
-    try:
-        write_baton_ipc(ipc_file, test_data)
-    except Exception as e:
-        pytest.fail(f"Failed to write IPC baton: {e}")
-        
+    # 1. Write through PyArrow IPC
+    write_baton_ipc(ipc_file, test_data)
     assert ipc_file.exists(), "IPC baton file was not created on disk."
     
-    # 2. Read through native IPC
-    try:
-        recovered_data = read_baton_ipc(ipc_file)
-    except Exception as e:
-        pytest.fail(f"Failed to read IPC baton: {e}")
-        
+    # 2. Read through PyArrow IPC
+    recovered_data = read_baton_ipc(ipc_file)
+
     # 3. Verify fidelity
     assert recovered_data["agent_id"] == "agent_alpha"
     assert recovered_data["objective"] == "Scan local system logs"
