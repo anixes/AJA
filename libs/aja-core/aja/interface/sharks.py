@@ -123,12 +123,23 @@ class BrailleThinkingSpinner(Static):
 
     FRAMES = BRAILLE_SPINNER_FRAMES
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(self, label: str = "Thinking...", **kwargs) -> None:
         super().__init__("", **kwargs)
+        self._label = label
         self._frame = 0
         self._t0 = time.monotonic()
         self._stopped = False
         self._timer = None
+
+    def set_label(self, label: str) -> None:
+        """Update the displayed status phase text without resetting elapsed time."""
+        self._label = label
+        if not self._stopped and self.is_attached:
+            elapsed = time.monotonic() - self._t0
+            frame = self.FRAMES[self._frame]
+            self.update(
+                f"[bold #38bdf8]{frame}[/] [dim #94a3b8]{self._label}[/] [dim #64748b]({elapsed:.1f}s)[/]"
+            )
 
     def on_mount(self) -> None:
         self._t0 = time.monotonic()
@@ -142,7 +153,7 @@ class BrailleThinkingSpinner(Static):
         self._frame = (self._frame + 1) % len(self.FRAMES)
         elapsed = time.monotonic() - self._t0
         self.update(
-            f"[bold #38bdf8]{frame}[/] [dim #94a3b8]Thinking...[/] [dim #64748b]({elapsed:.1f}s)[/]"
+            f"[bold #38bdf8]{frame}[/] [dim #94a3b8]{self._label}[/] [dim #64748b]({elapsed:.1f}s)[/]"
         )
 
     def stop_spinning(self) -> None:

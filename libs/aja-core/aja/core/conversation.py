@@ -289,7 +289,11 @@ class ConversationCore:
     # Entry point
     # ------------------------------------------------------------------ #
 
-    async def handle(self, msg: InboundMessage) -> AsyncIterator[CoreEvent]:
+    async def handle(
+        self,
+        msg: InboundMessage,
+        status_callback: Optional[Callable[[str], Any]] = None,
+    ) -> AsyncIterator[CoreEvent]:
         """Single entry point. Yields typed events (CoreEvent subclasses)."""
         text = (msg.text or "").strip()
         image_attachments = [
@@ -318,13 +322,20 @@ class ConversationCore:
         intent = self._stage_classify(session, text)
         try:
             # Stage 3: GROUND runs before Stage 4: PLAN
-            messages = await self._stage_ground(session, text)
+            messages = await self._stage_ground(session, text, status_callback=status_callback)
             if intent.type == "MISSION":
+                if status_callback is not None:
+                    status_callback("Planning mission...")
                 intent.mission_id = await self._stage_plan(
                     intent.type, text, recall_context=session.get("_recall_block", "")
                 )
             final_text = ""
             history_len_before = len(session["history"])
+            if status_callback is not None:
+                if intent.type == "CHAT":
+                    status_callback("Calling model...")
+                elif intent.type == "MISSION":
+                    status_callback("Executing mission...")
             async for ev in self._stage_execute(intent, session, messages):
                 if isinstance(ev, Final):
                     final_text = ev.text
@@ -443,18 +454,28 @@ class ConversationCore:
             logger.debug("VectorMemory unavailable in ConversationCore: %s", e)
             return None
 
-    async def _stage_ground(self, session: dict, text: str) -> List[Dict[str, str]]:
+    async def _stage_ground(
+        self,
+        session: dict,
+        text: str,
+        status_callback: Optional[Callable[[str], Any]] = None,
+    ) -> List[Dict[str, str]]:
         history: List[Dict[str, str]] = session["history"]
         self._compress_history(history)
 
         messages: List[Dict[str, str]] = []
         if self._recall_enabled:
-            block = await self._recall_block(text)
-            if block:
-                # The recall block rides the system role into the LLM prompt
-                # (run_direct_loop builds its prompt from session_history).
-                session["_recall_block"] = block
-                messages.append({"role": "system", "content": block})
+            from aja.gateway.recall import is_trivial_greeting
+
+            if not is_trivial_greeting(text):
+                if status_callback is not None:
+                    status_callback("Recalling memory...")
+                block = await self._recall_block(text)
+                if block:
+                    # The recall block rides the system role into the LLM prompt
+                    # (run_direct_loop builds its prompt from session_history).
+                    session["_recall_block"] = block
+                    messages.append({"role": "system", "content": block})
 
         working_history = list(history)
         working_history.append({"role": "user", "content": text})
@@ -1176,19 +1197,22 @@ class ConversationCore:
                 if user_text and assistant_text:
                     break
 
-        if self._vector_grounding_enabled and (user_text or assistant_text):
-            task = asyncio.create_task(
-                self._index_turn_to_vector_memory(
-                    chat_id=chat_id,
-                    user_text=user_text,
-                    assistant_text=assistant_text,
-                    metadata=metadata or {},
+        if self._vector_grounding_enabled and user_text and assistant_text:
+            from aja.gateway.recall import is_trivial_greeting
+
+            if not is_trivial_greeting(user_text):
+                task = asyncio.create_task(
+                    self._index_turn_to_vector_memory(
+                        chat_id=chat_id,
+                        user_text=user_text,
+                        assistant_text=assistant_text,
+                        metadata=metadata or {},
+                    )
                 )
-            )
-            self._pending_indexing_tasks.add(task)
-            task.add_done_callback(self._pending_indexing_tasks.discard)
-            if self._sync_indexing:
-                await task
+                self._pending_indexing_tasks.add(task)
+                task.add_done_callback(self._pending_indexing_tasks.discard)
+                if self._sync_indexing:
+                    await task
 
     async def _index_turn_to_vector_memory(
         self,

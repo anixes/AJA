@@ -3,6 +3,8 @@ and mission journals, formatted for injection as a system-role context block."""
 
 import json
 import logging
+import re
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,6 +12,25 @@ logger = logging.getLogger(__name__)
 
 _RECALL_EVENT_TYPES = ("TOOL_COMPLETED", "MISSION_COMPLETED")
 _MAX_CONTEXT_CHARS = 2000
+
+_TRIVIAL_GREETING_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|yo+|sup|hola|howdy|"
+    r"good\s+(?:morning|afternoon|evening|night)|"
+    r"thanks?|thank\s+you|thx|ty|"
+    r"ok(?:ay)?|cool|nice|great|got\s+it|"
+    r"bye|goodbye|cya|see\s+ya|"
+    r"ping|test)"
+    r"[\s!?.…,:;'\"]*$",
+    re.IGNORECASE,
+)
+
+
+def is_trivial_greeting(text: str) -> bool:
+    """Return True for short conversational greetings/acks that need no memory recall."""
+    cleaned = (text or "").strip()
+    if not cleaned or len(cleaned) > 40:
+        return False
+    return bool(_TRIVIAL_GREETING_RE.match(cleaned))
 
 
 def semantic_recall(query_text: str, vector_memory=None, top_k: int = 5,
@@ -118,6 +139,8 @@ def hybrid_recall(query_text: str, vector_memory=None, top_k: int = 5,
     in the shape :func:`format_recall_context` expects. Blocking; callers
     offload to a thread.
     """
+    if is_trivial_greeting(query_text):
+        return [], []
     semantic = semantic_recall(
         query_text, vector_memory=vector_memory, top_k=top_k, min_score=min_score
     )
@@ -231,12 +254,37 @@ def _time_recall_journal_scan(cutoff: datetime, journal_dir=None) -> list[dict]:
     return hits
 
 
+def _lancedb_events_may_be_fresh(cutoff: datetime) -> bool:
+    """Fast mtime pre-check so stale or missing aja_runtime_events.lance avoids importing/scanning LanceDB."""
+    sec = sys.modules.get("aja.memory.secretary")
+    if sec is not None and getattr(sec, "_instance", None) is not None:
+        return True
+    try:
+        from aja.config import DATA_DIR
+
+        table_dir = Path(DATA_DIR) / "lancedb" / "aja_runtime_events.lance"
+    except Exception:
+        return False
+    if not table_dir.is_dir():
+        return False
+    try:
+        latest_mtime = table_dir.stat().st_mtime
+        versions_dir = table_dir / "_versions"
+        if versions_dir.is_dir():
+            latest_mtime = max(latest_mtime, versions_dir.stat().st_mtime)
+        return datetime.fromtimestamp(latest_mtime, tz=timezone.utc) >= (
+            cutoff - timedelta(minutes=5)
+        )
+    except OSError:
+        return False
+
+
 def time_recall(hours_back: int = 24, journal_dir=None) -> list[dict]:
     """Returns recall-relevant runtime events (TOOL_COMPLETED/MISSION_COMPLETED
     within the last N hours) as [{event_type, timestamp, summary}] sorted
     newest-first. Primary source is the LanceDB ``aja_runtime_events`` table;
     falls back to a JSONL mission-journal scan when the table is missing,
-    empty, or the query fails. Blocking; callers offload.
+    empty, stale, or the query fails. Blocking; callers offload.
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours_back)
 
@@ -245,11 +293,13 @@ def time_recall(hours_back: int = 24, journal_dir=None) -> list[dict]:
     if journal_dir is not None:
         hits = _time_recall_journal_scan(cutoff, journal_dir)
     else:
-        try:
-            hits = _time_recall_lancedb(cutoff)
-        except Exception as e:
-            logger.debug("time_recall LanceDB path unavailable (%s); using JSONL scan", e)
-            hits = []
+        hits = []
+        if _lancedb_events_may_be_fresh(cutoff):
+            try:
+                hits = _time_recall_lancedb(cutoff)
+            except Exception as e:
+                logger.debug("time_recall LanceDB path unavailable (%s); using JSONL scan", e)
+                hits = []
         if not hits:
             hits = _time_recall_journal_scan(cutoff, journal_dir)
 

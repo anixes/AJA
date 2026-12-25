@@ -7,10 +7,6 @@ Lightweight dispatcher routing commands to aja.cli components.
 
 import sys
 from pathlib import Path
-from dotenv import load_dotenv
-
-# Load environment secrets
-load_dotenv(override=True)
 
 from aja.config import PROJECT_ROOT, CONFIG_PATH, DATA_DIR
 from aja.cli.registry import registry

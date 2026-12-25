@@ -14,25 +14,8 @@ import platformdirs
 from aja.config_schema import AJAConfig
 from aja.paths import AJAPaths
 
-# Load environment variables from .env file (override stale OS variables)
-load_dotenv(override=True)
-
-# Normalize Telegram env aliases across components
-bot_token = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN")
-if bot_token:
-    os.environ.setdefault("TELEGRAM_BOT_TOKEN", bot_token)
-    os.environ.setdefault("TELEGRAM_TOKEN", bot_token)
-
-# One-way sync: ALLOWED_USER_ID can default destination CHAT_ID,
-# but an untrusted notification CHAT_ID must NEVER grant authorization into ALLOWED_USER_ID!
-allowed_user = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
-if allowed_user and not os.environ.get("TELEGRAM_CHAT_ID"):
-    primary_chat = allowed_user.split(",")[0].strip()
-    os.environ.setdefault("TELEGRAM_CHAT_ID", primary_chat)
-
-logger = logging.getLogger(__name__)
-
-
+# Load environment variables from .env file cleanly without clobbering explicit process env vars.
+# Resolve PROJECT_ROOT first so launching from outside the repo (e.g. ~) still falls back to repo .env.
 def find_project_root() -> Path:
     """
     Finds the AJA project root.
@@ -50,7 +33,38 @@ def find_project_root() -> Path:
     return Path(platformdirs.user_data_dir("AJA", "Anixes"))
 
 
+def _load_env_files(project_root: Path) -> None:
+    """Load cwd .env (if present) and fall back to PROJECT_ROOT/.env without overriding env vars."""
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env.is_file():
+        load_dotenv(dotenv_path=cwd_env, override=False)
+
+    repo_env = project_root / ".env"
+    try:
+        distinct = not cwd_env.is_file() or repo_env.resolve() != cwd_env.resolve()
+    except OSError:
+        distinct = repo_env != cwd_env
+    if distinct and repo_env.is_file():
+        load_dotenv(dotenv_path=repo_env, override=False)
+
+
 PROJECT_ROOT = find_project_root()
+_load_env_files(PROJECT_ROOT)
+
+# Normalize Telegram env aliases across components
+bot_token = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN")
+if bot_token:
+    os.environ.setdefault("TELEGRAM_BOT_TOKEN", bot_token)
+    os.environ.setdefault("TELEGRAM_TOKEN", bot_token)
+
+# One-way sync: ALLOWED_USER_ID can default destination CHAT_ID,
+# but an untrusted notification CHAT_ID must NEVER grant authorization into ALLOWED_USER_ID!
+allowed_user = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
+if allowed_user and not os.environ.get("TELEGRAM_CHAT_ID"):
+    primary_chat = allowed_user.split(",")[0].strip()
+    os.environ.setdefault("TELEGRAM_CHAT_ID", primary_chat)
+
+logger = logging.getLogger(__name__)
 AJA_DIVERSITY_BETA = True
 
 

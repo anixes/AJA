@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -170,10 +171,11 @@ def invalidate_copilot_cache() -> None:
     next resolution re-reads the original source instead of permanently
     destroying the operator's credentials.
     """
-    global _CACHED_RAW_TOKEN, _jwt_cache
+    global _CACHED_RAW_TOKEN, _jwt_cache, _exchange_failure_cache
     with _auth_lock:
         _CACHED_RAW_TOKEN = None
         _jwt_cache.clear()
+        _exchange_failure_cache.clear()
         for key in list(_ENV_TOKENS_WRITTEN):
             os.environ.pop(key, None)
         _ENV_TOKENS_WRITTEN.clear()
@@ -431,8 +433,22 @@ def copilot_device_code_login(
 
 
 _jwt_cache: dict[str, tuple[str, float]] = {}
+_exchange_failure_cache: dict[str, tuple[float, str]] = {}
 _JWT_REFRESH_MARGIN_SECONDS = 120
+_EXCHANGE_FAIL_TTL_AUTH_SECONDS = 60.0
+_EXCHANGE_FAIL_TTL_TRANSIENT_SECONDS = 15.0
 _TOKEN_EXCHANGE_URL = "https://api.github.com/copilot_internal/v2/token"
+_HTTP_AUTH_FAIL_RE = re.compile(
+    r"(?:error\s+code[:\s]+|status(?:\s+code)?[:\s]+|http(?:\s+error)?\s+)(?:401|403)\b",
+    re.IGNORECASE,
+)
+
+
+def is_copilot_api_token(token: str) -> bool:
+    """Return True if token already looks like an exchanged Copilot API token."""
+    if not token:
+        return False
+    return "tid=" in token and ("exp=" in token or "proxy-ep=" in token or ";" in token)
 
 
 def _token_fingerprint(raw_token: str) -> str:
@@ -446,7 +462,10 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
 
     Singleflight: concurrent callers for the same raw token share one
     exchange — the first refreshes the JWT cache, the rest reuse it.
+    Failed exchanges (especially HTTP 401/403) are negatively cached for a
+    short TTL to avoid repeated stalls and rate-limit hammering.
     """
+    import urllib.error
     import urllib.request
 
     fp = _token_fingerprint(raw_token)
@@ -457,6 +476,13 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
             api_token, expires_at = cached
             if time.time() < expires_at - _JWT_REFRESH_MARGIN_SECONDS:
                 return api_token, expires_at
+
+        failed = _exchange_failure_cache.get(fp)
+        if failed:
+            fail_until, fail_msg = failed
+            if time.monotonic() < fail_until:
+                raise ValueError(f"Copilot token exchange cached failure: {fail_msg}")
+            _exchange_failure_cache.pop(fp, None)
 
         req = urllib.request.Request(
             _TOKEN_EXCHANGE_URL,
@@ -478,21 +504,41 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
                 sanitized_msg = redact_text(str(exc))
             except Exception:
                 sanitized_msg = "[REDACTED error details]"
+            is_auth_fail = (
+                isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403)
+            ) or bool(_HTTP_AUTH_FAIL_RE.search(sanitized_msg))
+            ttl = (
+                _EXCHANGE_FAIL_TTL_AUTH_SECONDS
+                if is_auth_fail
+                else _EXCHANGE_FAIL_TTL_TRANSIENT_SECONDS
+            )
+            _exchange_failure_cache[fp] = (time.monotonic() + ttl, sanitized_msg)
+            if is_auth_fail:
+                logger.warning(
+                    "Copilot token exchange denied (cached for %.0fs): %s",
+                    ttl,
+                    sanitized_msg,
+                )
             raise ValueError(f"Copilot token exchange failed: {sanitized_msg}") from exc
 
         api_token = data.get("token", "")
         expires_at = data.get("expires_at", 0)
         if not api_token:
+            _exchange_failure_cache[fp] = (
+                time.monotonic() + _EXCHANGE_FAIL_TTL_TRANSIENT_SECONDS,
+                "empty token response",
+            )
             raise ValueError("Copilot token exchange returned empty token")
 
+        _exchange_failure_cache.pop(fp, None)
         expires_at = float(expires_at) if expires_at else time.time() + 1800
         _jwt_cache[fp] = (api_token, expires_at)
         return api_token, expires_at
 
 
 def get_copilot_api_token(raw_token: str) -> str:
-    """Exchange token with fallback."""
-    if not raw_token:
+    """Exchange token with fallback (short-circuits already-exchanged API tokens)."""
+    if not raw_token or is_copilot_api_token(raw_token):
         return raw_token
     try:
         api_token, _ = exchange_copilot_token(raw_token)

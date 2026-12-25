@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -306,6 +307,39 @@ class LocalModelManager:
         {"name": "qwen2.5-coder:7b", "engine": "ollama", "description": "Compact coding agent model (4.7 GB)"},
         {"name": "deepseek-r1:8b", "engine": "ollama", "description": "Powerful reasoning and planning model (4.9 GB)"},
     ]
+
+    _probe_cache_lock = threading.Lock()
+    _vision_probe_cache: Dict[str, Tuple[float, Optional[Dict[str, Any]]]] = {}
+    _VISION_PROBE_NEG_TTL: float = 30.0
+    _VISION_PROBE_POS_TTL: float = 10.0
+
+    @classmethod
+    def clear_probe_cache(cls) -> None:
+        """Clear cached local endpoint probe results."""
+        with cls._probe_cache_lock:
+            cls._vision_probe_cache.clear()
+
+    @classmethod
+    def _fetch_json_cached(
+        cls,
+        url: str,
+        timeout: float = 0.5,
+        positive_ttl: float = _VISION_PROBE_POS_TTL,
+        negative_ttl: float = _VISION_PROBE_NEG_TTL,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch JSON with short positive/negative TTL caching to avoid repeated refused-TCP stalls."""
+        now = time.monotonic()
+        with cls._probe_cache_lock:
+            entry = cls._vision_probe_cache.get(url)
+            if entry is not None:
+                expires_at, cached_val = entry
+                if now < expires_at:
+                    return cached_val
+        result = cls._fetch_json(url, timeout=timeout)
+        ttl = positive_ttl if result is not None else negative_ttl
+        with cls._probe_cache_lock:
+            cls._vision_probe_cache[url] = (time.monotonic() + ttl, result)
+        return result
 
     @classmethod
     def _fetch_json(cls, url: str, timeout: float = 1.0) -> Optional[Dict[str, Any]]:
@@ -738,8 +772,10 @@ class LocalModelManager:
                 time.sleep(0.5)
                 res = cls._fetch_json(f"{endpoint}/v1/models", timeout=0.5)
                 if res and "data" in res:
+                    cls.clear_probe_cache()
                     return True, f"Successfully started llama-server with '{model_path.name}' on port {port} (GPU layers: {ngl})."
 
+            cls.clear_probe_cache()
             return True, f"Launched llama-server process (verifying initialization on port {port})."
         except Exception as e:
             return False, f"Failed to launch llama-server: {e}"
@@ -751,14 +787,17 @@ class LocalModelManager:
             if os.name == "nt":
                 res = subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], capture_output=True, text=True)
                 if res.returncode == 0:
+                    cls.clear_probe_cache()
                     return True, "Successfully stopped llama-server process."
                 status = cls.probe_engines().get("llama_cpp")
                 if not status or not status.running:
+                    cls.clear_probe_cache()
                     return False, "No active llama-server.exe process found."
                 return False, f"Could not terminate process: {res.stderr.strip()}"
             else:
                 res = subprocess.run(["pkill", "-f", "llama-server"], capture_output=True, text=True)
                 if res.returncode == 0:
+                    cls.clear_probe_cache()
                     return True, "Successfully stopped llama-server process."
                 return False, "No running llama-server process found."
         except Exception as e:
@@ -912,9 +951,9 @@ class LocalModelManager:
         Return the URI of the active vision model.
         Prioritizes a running local vision engine (port 8080), then configured vision model.
         """
-        # 1. Check if llama-server is currently running on port 8080
+        # 1. Check if llama-server is currently running on port 8080 (cached to avoid repeated TCP stalls)
         endpoint = cls.DEFAULT_ENDPOINTS["llama_cpp"].rstrip("/")
-        llama_data = cls._fetch_json(f"{endpoint}/v1/models", timeout=0.5)
+        llama_data = cls._fetch_json_cached(f"{endpoint}/v1/models", timeout=0.5)
         if llama_data and "data" in llama_data:
             for item in llama_data["data"]:
                 m_id = item.get("id", "")

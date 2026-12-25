@@ -277,17 +277,18 @@ class DirectSession:
         # Recall injection: prepend recalled context as a system message for this turn
         recall_msg = None
         try:
-            from aja.gateway.recall import hybrid_recall, format_recall_context
+            from aja.gateway.recall import hybrid_recall, format_recall_context, is_trivial_greeting
 
-            sem, tmp = hybrid_recall(
-                processed_objective,
-                vector_memory=getattr(self.engine, "vector_memory", None),
-                temporal_hours=24,
-            )
-            recall_context = format_recall_context(sem, tmp)
-            if recall_context:
-                recall_msg = {"role": "system", "content": recall_context}
-                self.session_history.insert(0, recall_msg)
+            if not is_trivial_greeting(processed_objective):
+                sem, tmp = hybrid_recall(
+                    processed_objective,
+                    vector_memory=getattr(self.engine, "vector_memory", None),
+                    temporal_hours=24,
+                )
+                recall_context = format_recall_context(sem, tmp)
+                if recall_context:
+                    recall_msg = {"role": "system", "content": recall_context}
+                    self.session_history.insert(0, recall_msg)
         except Exception:
             pass
 

@@ -189,6 +189,7 @@ class LLMGateway:
             raw_key = ""
 
         self.extra_headers = dict(extra_headers or {})
+        self._copilot_token_exchanged = False
 
         if self.provider == "google":
             self.api_key = google_api_key(raw_key)
@@ -206,6 +207,9 @@ class LLMGateway:
             if raw_token:
                 exchanged = get_copilot_api_token(raw_token)
                 self.api_key = exchanged or raw_token
+                # Mark exchanged (including negative-cached fallback) so CopilotAdapter
+                # does not perform a duplicate token exchange on construction.
+                self._copilot_token_exchanged = True
             else:
                 self.api_key = "no-key-required"
 
@@ -406,6 +410,9 @@ class LLMGateway:
         if adapter_cls is None:
             return None
         if self.provider not in self._adapters:
+            extra_kw: Dict[str, Any] = {}
+            if self.provider == "copilot" and getattr(self, "_copilot_token_exchanged", False):
+                extra_kw["token_is_exchanged"] = True
             try:
                 self._adapters[self.provider] = adapter_cls(
                     provider=self.provider,
@@ -414,6 +421,7 @@ class LLMGateway:
                     session_getter=self._get_session,
                     client_getter=self._get_openai_client,
                     backoff_sleep_func=_backoff_sleep,
+                    **extra_kw,
                 )
             except TypeError:
                 try:
@@ -422,6 +430,7 @@ class LLMGateway:
                         api_key=self.api_key,
                         base_url=self.base_url or "",
                         session_getter=self._get_session,
+                        **extra_kw,
                     )
                 except TypeError:
                     try:
@@ -473,6 +482,17 @@ class LLMGateway:
                     }
                 return llm_resp.content or None
             except Exception as e:
+                exc_name = type(e).__name__
+                if exc_name in ("TOSAcknowledgmentRequiredError", "CircuitBreakerOpenError"):
+                    # Keep the adapter intact so circuit breaker state is preserved across calls.
+                    logger.error(
+                        "[Gateway Facade] %s error (%s): %s",
+                        self.provider,
+                        exc_name,
+                        redact_secrets(str(e)),
+                    )
+                    raise
+
                 failed_adapter = self._adapters.pop(self.provider, None)
                 if failed_adapter is not None:
                     close = getattr(failed_adapter, "close", None)
@@ -485,12 +505,17 @@ class LLMGateway:
                     or getattr(e, "status", None)
                     or getattr(getattr(e, "response", None), "status_code", None)
                 )
-                if self.provider != "copilot" and (
-                    status_code in (401, 403)
-                    or any(re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS)
+                if status_code in (401, 403) or any(
+                    re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS
                 ):
+                    if self.provider == "copilot":
+                        logger.error(
+                            "[Gateway Facade] Copilot authentication/authorization failed (%s): %s",
+                            status_code or "auth",
+                            redact_secrets(str(e)),
+                        )
                     raise AuthenticationError(
-                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {e}",
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(e))}",
                         model=model,
                         status_code=status_code or 401,
                         cause=e,
@@ -541,12 +566,11 @@ class LLMGateway:
                 status_code = getattr(exc, "status_code", None) or getattr(
                     getattr(exc, "response", None), "status_code", None
                 )
-                if self.provider != "copilot" and (
-                    status_code in (401, 403)
-                    or any(re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS)
+                if status_code in (401, 403) or any(
+                    re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS
                 ):
                     raise AuthenticationError(
-                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {exc}",
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(exc))}",
                         model=model,
                         status_code=status_code or 401,
                         cause=exc,
@@ -611,17 +635,31 @@ class LLMGateway:
                     yield chunk
                 return
             except Exception as e:
+                exc_name = type(e).__name__
+                if exc_name in ("TOSAcknowledgmentRequiredError", "CircuitBreakerOpenError"):
+                    logger.error(
+                        "[Gateway Facade] %s stream error (%s): %s",
+                        self.provider,
+                        exc_name,
+                        redact_secrets(str(e)),
+                    )
+                    raise
                 status_code = (
                     getattr(e, "status_code", None)
                     or getattr(e, "status", None)
                     or getattr(getattr(e, "response", None), "status_code", None)
                 )
-                if self.provider != "copilot" and (
-                    status_code in (401, 403)
-                    or any(re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS)
+                if status_code in (401, 403) or any(
+                    re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS
                 ):
+                    if self.provider == "copilot":
+                        logger.error(
+                            "[Gateway Facade] Copilot stream authentication failed (%s): %s",
+                            status_code or "auth",
+                            redact_secrets(str(e)),
+                        )
                     raise AuthenticationError(
-                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {e}",
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(e))}",
                         model=model,
                         status_code=status_code or 401,
                         cause=e,
@@ -656,12 +694,11 @@ class LLMGateway:
             status_code = getattr(exc, "status_code", None) or getattr(
                 getattr(exc, "response", None), "status_code", None
             )
-            if self.provider != "copilot" and (
-                status_code in (401, 403)
-                or any(re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS)
+            if status_code in (401, 403) or any(
+                re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS
             ):
                 raise AuthenticationError(
-                    f"Authentication failed for {self.provider} ({status_code or 'auth'}): {exc}",
+                    f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(exc))}",
                     model=model,
                     status_code=status_code or 401,
                     cause=exc,

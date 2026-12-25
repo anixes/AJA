@@ -35,6 +35,7 @@ import os
 import random
 import re
 import threading
+import time
 import warnings
 from collections import OrderedDict
 from typing import List, Optional
@@ -111,7 +112,14 @@ _CONFIG_MODEL: Optional[str] = None
 # Process-wide service singleton + text-keyed vector cache.
 _SERVICE: Optional["EmbeddingService"] = None
 _CACHE_LOCK = threading.Lock()
+_MODEL_LOAD_LOCK = threading.RLock()
 _VECTOR_CACHE: "OrderedDict[str, List[float]]" = OrderedDict()
+
+# Short-TTL cache for llama.cpp availability probes to avoid repeated refused-TCP stalls.
+_LLAMA_PROBE_LOCK = threading.Lock()
+_LLAMA_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
+_LLAMA_PROBE_NEG_TTL = 30.0
+_LLAMA_PROBE_POS_TTL = 10.0
 
 
 def _read_config_backend() -> str:
@@ -186,6 +194,14 @@ def _fastembed_available() -> bool:
 
 def _llama_cpp_available() -> bool:
     url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")
+    now = time.monotonic()
+    with _LLAMA_PROBE_LOCK:
+        entry = _LLAMA_PROBE_CACHE.get(url)
+        if entry is not None:
+            expires_at, available = entry
+            if now < expires_at:
+                return available
+    available = False
     try:
         req = urllib.request.Request(
             url,
@@ -194,9 +210,13 @@ def _llama_cpp_available() -> bool:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=0.5) as resp:
-            return resp.status == 200
+            available = resp.status == 200
     except Exception:
-        return False
+        available = False
+    ttl = _LLAMA_PROBE_POS_TTL if available else _LLAMA_PROBE_NEG_TTL
+    with _LLAMA_PROBE_LOCK:
+        _LLAMA_PROBE_CACHE[url] = (time.monotonic() + ttl, available)
+    return available
 
 
 def get_active_backend() -> str:
@@ -291,6 +311,7 @@ def _check_fastembed_cache(model_name: str, cache_dir: Optional[str] = None) -> 
     if env_cache:
         candidates.append(Path(env_cache))
 
+    candidates.append(AJAPaths.get_models_dir() / "fastembed_cache")
     candidates.append(Path.home() / ".cache" / "fastembed")
     candidates.append(Path(tempfile.gettempdir()) / "fastembed_cache")
     local_app_data = os.environ.get("LOCALAPPDATA")
@@ -410,6 +431,8 @@ def _reset_for_tests() -> None:
     _SERVICE = None
     with _CACHE_LOCK:
         _VECTOR_CACHE.clear()
+    with _LLAMA_PROBE_LOCK:
+        _LLAMA_PROBE_CACHE.clear()
 
 
 def _raise_onnx_unavailable() -> None:
@@ -457,7 +480,7 @@ class EmbeddingService:
         backend = get_active_backend()
         if backend == "mock":
             return "mock-bag-of-words"
-        self._load_model()
+        self._load_model(backend=backend)
         model_key = get_active_model()
         spec = EMBEDDING_MODELS[model_key]
         if backend == "onnx" and _ONNX_MODEL is not None:
@@ -518,9 +541,9 @@ class EmbeddingService:
                 missing.append(i)
 
         if missing:
-            self._load_model()
-            batch_texts = [texts[i] for i in missing]
             backend = get_active_backend()
+            self._load_model(backend=backend)
+            batch_texts = [texts[i] for i in missing]
             active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
             if _ONNX_MODEL is not None and not self._model_name:
                 import numpy as np
@@ -555,101 +578,107 @@ class EmbeddingService:
 
         return [vec for vec in results if vec is not None]
 
-    def _load_model(self) -> None:
+    def _load_model(self, backend: Optional[str] = None) -> None:
         global _SENTENCE_MODEL, _ONNX_MODEL, _MODEL_LOADED
         if self._model_name and self._local_model is not None:
             return
         if not self._model_name and _MODEL_LOADED:
             return
 
-        if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
+        with _MODEL_LOAD_LOCK:
+            if self._model_name and self._local_model is not None:
+                return
+            if not self._model_name and _MODEL_LOADED:
+                return
+
+            if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
+                if not self._model_name:
+                    _MODEL_LOADED = True
+                return
+
+            resolved_backend = (backend or get_active_backend()).strip().lower()
+            model_key = self._model_name if self._model_name else get_active_model()
+            spec = EMBEDDING_MODELS.get(model_key, {"st": model_key, "fastembed": model_key, "dim": 384})
+
+            try:
+                if resolved_backend == "onnx" and not self._model_name:
+                    try:
+                        # fastembed with MiniLM weights => vector-compatible with the
+                        # sentence-transformers path (same model, same 384-dim output).
+                        from fastembed import TextEmbedding
+                    except ImportError:
+                        # Explicit selection must fail loudly rather than silently
+                        # degrade vectors (which would corrupt LanceDB similarity).
+                        if os.environ.get("AJA_EMBEDDING_BACKEND") == "onnx" or _read_config_backend() == "onnx":
+                            _raise_onnx_unavailable()
+                        raise
+                    if not is_model_cached(model_key, backend=resolved_backend) and is_offline():
+                        raise OnnxBackendUnavailable(
+                            f"Embedding model '{model_key}' ({spec['fastembed']}) weights are not cached locally "
+                            f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
+                            f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
+                            f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
+                            f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
+                        )
+                    cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or str(
+                        AJAPaths.get_models_dir() / "fastembed_cache"
+                    )
+                    logger.info("Loading ONNX embedding model (%s) via fastembed (cache=%s)...", spec["fastembed"], cache_dir)
+                    _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
+                elif resolved_backend == "sentence_transformers" or self._model_name:
+                    if not is_model_cached(model_key, backend=resolved_backend) and is_offline():
+                        raise OnnxBackendUnavailable(
+                            f"Embedding model '{model_key}' ({spec['st']}) weights are not cached locally "
+                            f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
+                            f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
+                            f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
+                            f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
+                        )
+                    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+                    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        try:
+                            import huggingface_hub.utils
+
+                            huggingface_hub.utils.disable_progress_bars()
+                        except Exception:
+                            pass
+                        from sentence_transformers import SentenceTransformer
+
+                        logger.info("Loading sentence-transformers model (%s)...", spec["st"])
+                        # Always prefer local cache to run 100% offline without phoning home
+                        try:
+                            st_inst = SentenceTransformer(spec["st"], local_files_only=True)
+                        except TypeError:
+                            st_inst = SentenceTransformer(spec["st"])
+                        except Exception:
+                            st_inst = SentenceTransformer(spec["st"])
+
+                        if self._model_name:
+                            self._local_model = st_inst
+                        else:
+                            _SENTENCE_MODEL = st_inst
+                elif resolved_backend == "llama_cpp":
+                    _MODEL_LOADED = True
+                    return
+                else:  # explicit "mock" selection without the env flag
+                    _MODEL_LOADED = True
+                    return
+            except OnnxBackendUnavailable:
+                raise
+            except Exception as e:
+                # Fail loudly: silent mock fallback would write garbage vectors
+                # into persistent LanceDB tables and corrupt similarity search.
+                raise OnnxBackendUnavailable(
+                    f"Embedding backend '{resolved_backend}' failed to load "
+                    f"({type(e).__name__}: {e}). Install a real backend with "
+                    f"'pip install fastembed' (lightweight ONNX) or "
+                    f"'pip install sentence-transformers' (torch), or force the "
+                    f"test mock with AJA_MOCK_EMBEDDINGS=1."
+                ) from e
             if not self._model_name:
                 _MODEL_LOADED = True
-            return
-
-        backend = get_active_backend()
-        model_key = self._model_name if self._model_name else get_active_model()
-        spec = EMBEDDING_MODELS.get(model_key, {"st": model_key, "fastembed": model_key, "dim": 384})
-
-        try:
-            if backend == "onnx" and not self._model_name:
-                try:
-                    # fastembed with MiniLM weights => vector-compatible with the
-                    # sentence-transformers path (same model, same 384-dim output).
-                    from fastembed import TextEmbedding
-                except ImportError:
-                    # Explicit selection must fail loudly rather than silently
-                    # degrade vectors (which would corrupt LanceDB similarity).
-                    if os.environ.get("AJA_EMBEDDING_BACKEND") == "onnx" or _read_config_backend() == "onnx":
-                        _raise_onnx_unavailable()
-                    raise
-                if not is_model_cached(model_key, backend=backend) and is_offline():
-                    raise OnnxBackendUnavailable(
-                        f"Embedding model '{model_key}' ({spec['fastembed']}) weights are not cached locally "
-                        f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
-                        f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
-                        f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
-                        f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
-                    )
-                cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or str(
-                    AJAPaths.get_models_dir() / "fastembed_cache"
-                )
-                logger.info("Loading ONNX embedding model (%s) via fastembed (cache=%s)...", spec["fastembed"], cache_dir)
-                _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
-            elif backend == "sentence_transformers" or self._model_name:
-                if not is_model_cached(model_key, backend=backend) and is_offline():
-                    raise OnnxBackendUnavailable(
-                        f"Embedding model '{model_key}' ({spec['st']}) weights are not cached locally "
-                        f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
-                        f"To fix: 1) Run online to cache weights ('python -m aja setup --models'), "
-                        f"2) Place weights in {AJAPaths.get_models_dir() / model_key}, or "
-                        f"3) Enable mock embeddings with AJA_MOCK_EMBEDDINGS=1."
-                    )
-                os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-                os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    try:
-                        import huggingface_hub.utils
-
-                        huggingface_hub.utils.disable_progress_bars()
-                    except Exception:
-                        pass
-                    from sentence_transformers import SentenceTransformer
-
-                    logger.info("Loading sentence-transformers model (%s)...", spec["st"])
-                    # Always prefer local cache to run 100% offline without phoning home
-                    try:
-                        st_inst = SentenceTransformer(spec["st"], local_files_only=True)
-                    except TypeError:
-                        st_inst = SentenceTransformer(spec["st"])
-                    except Exception:
-                        st_inst = SentenceTransformer(spec["st"])
-
-                    if self._model_name:
-                        self._local_model = st_inst
-                    else:
-                        _SENTENCE_MODEL = st_inst
-            elif backend == "llama_cpp":
-                _MODEL_LOADED = True
-                return
-            else:  # explicit "mock" selection without the env flag
-                _MODEL_LOADED = True
-                return
-        except OnnxBackendUnavailable:
-            raise
-        except Exception as e:
-            # Fail loudly: silent mock fallback would write garbage vectors
-            # into persistent LanceDB tables and corrupt similarity search.
-            raise OnnxBackendUnavailable(
-                f"Embedding backend '{backend}' failed to load "
-                f"({type(e).__name__}: {e}). Install a real backend with "
-                f"'pip install fastembed' (lightweight ONNX) or "
-                f"'pip install sentence-transformers' (torch), or force the "
-                f"test mock with AJA_MOCK_EMBEDDINGS=1."
-            ) from e
-        if not self._model_name:
-            _MODEL_LOADED = True
 
     def _compute_embed_llama_cpp(self, text: str) -> Optional[List[float]]:
         url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")
@@ -674,8 +703,8 @@ class EmbeddingService:
         return None
 
     def _compute_embed(self, text: str) -> List[float]:
-        self._load_model()
         backend = get_active_backend()
+        self._load_model(backend=backend)
         if backend == "llama_cpp":
             vec = self._compute_embed_llama_cpp(text)
             if vec is not None:

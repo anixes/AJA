@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import shlex
 import subprocess
@@ -99,6 +100,7 @@ from aja.interface.tui_widgets import (
 )
 from aja.messaging.envelope import InboundMessage
 
+logger = logging.getLogger(__name__)
 ThinkingSpinner = BrailleThinkingSpinner
 
 _SWARM_TELEMETRY_EVENTS = (
@@ -227,18 +229,37 @@ class AJATuiApp(App):
         self.ocean_indicator: Optional[Any] = None
         self._bus_subscriptions: list[tuple[str, Any]] = []
         self._active_turn_token: Any = None
+        self._core_lock = threading.Lock()
+        self._core_prewarm_started: bool = False
 
     @property
     def core(self) -> Any:
         """Lazily initialize and return ConversationCore wired to FileSessionStore."""
         if self._core is None:
-            from aja.interface.repl import TerminalREPL
+            with self._core_lock:
+                if self._core is None:
+                    from aja.interface.repl import TerminalREPL
 
-            built = TerminalREPL._build_default_core()
-            if self.session_store is not None and hasattr(built, "_sessions"):
-                built._sessions = self.session_store
-            self._core = built
+                    built = TerminalREPL._build_default_core()
+                    if self.session_store is not None and hasattr(built, "_sessions"):
+                        built._sessions = self.session_store
+                    self._core = built
         return self._core
+
+    def _prewarm_core_background(self) -> None:
+        """Non-blocking background pre-warm of ConversationCore on TUI mount."""
+        if self._core is not None or self._core_prewarm_started:
+            return
+        self._core_prewarm_started = True
+
+        def _warm() -> None:
+            try:
+                _ = self.core
+            except Exception as exc:
+                logger.debug("Background core pre-warm skipped: %s", exc)
+
+        t = threading.Thread(target=_warm, name="aja-core-prewarm", daemon=True)
+        t.start()
 
     def _agent_display(self) -> str:
         return self._active_agent.replace("_specialist", "").capitalize()
@@ -330,6 +351,8 @@ class AJATuiApp(App):
             handler = _make_handler(ev_name)
             bus.subscribe(ev_name, handler)
             self._bus_subscriptions.append((ev_name, handler))
+
+        self._prewarm_core_background()
 
     def on_unmount(self) -> None:
         self._cancel_leader()
@@ -969,7 +992,8 @@ class AJATuiApp(App):
 
         turn_token = object()
         self._active_turn_token = turn_token
-        spinner = BrailleThinkingSpinner()
+        initial_label = "Loading core..." if self._core is None else "Thinking..."
+        spinner = BrailleThinkingSpinner(label=initial_label)
         self._thinking_spinner = spinner
         aborted = True
 
@@ -977,7 +1001,33 @@ class AJATuiApp(App):
             await self.conversation_viewport.mount(spinner)
             self.conversation_viewport.scroll_end(animate=False)
 
-            async for ev in self.core.handle(inbound):
+            core = self._core
+            if core is None:
+                core = await asyncio.to_thread(lambda: self.core)
+                if self._turn_epoch != epoch:
+                    return
+                spinner.set_label("Thinking...")
+
+            handle_fn = core.handle
+            try:
+                sig = inspect.signature(handle_fn)
+                supports_status = "status_callback" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                supports_status = False
+
+            def _on_status(phase: str) -> None:
+                if self._turn_epoch == epoch and self._thinking_spinner is spinner:
+                    spinner.set_label(phase)
+
+            event_stream = (
+                handle_fn(inbound, status_callback=_on_status)
+                if supports_status
+                else handle_fn(inbound)
+            )
+            async for ev in event_stream:
                 if self._turn_epoch != epoch:
                     break
                 self._dispatch_core_event(ev)

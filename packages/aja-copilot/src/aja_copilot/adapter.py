@@ -58,8 +58,10 @@ class CopilotAdapter(OpenAICompatAdapter):
         api_key: str = "",
         base_url: str = "",
         session_getter: Any = None,
+        token_is_exchanged: bool = False,
         **kwargs,
     ):
+        self._token_is_exchanged = token_is_exchanged
         base_url = (base_url or self.BASE_URL).rstrip("/")
         super().__init__(provider="copilot", api_key=api_key, base_url=base_url, **kwargs)
         self._refresh_lock = asyncio.Lock()
@@ -85,23 +87,29 @@ class CopilotAdapter(OpenAICompatAdapter):
         return self._resolve_copilot_key(raw_token)
 
     def _resolve_copilot_key(self, raw_key: str) -> str:
-        """Resolve COPILOT_GITHUB_TOKEN / keyring into an exchange API token."""
+        """Resolve COPILOT_GITHUB_TOKEN / keyring into an exchanged API token."""
         try:
             from .auth import (
                 copilot_request_headers,
                 get_copilot_api_token,
+                is_copilot_api_token,
                 resolve_copilot_token,
             )
 
+            self.extra_headers = {
+                **copilot_request_headers(is_agent_turn=True),
+                **getattr(self, "extra_headers", {}),
+            }
+
             raw_token = raw_key if raw_key and raw_key != "no-key-required" else ""
+            if raw_token and (self._token_is_exchanged or is_copilot_api_token(raw_token)):
+                return raw_token
             if not raw_token:
                 raw_token, _ = resolve_copilot_token()
             if raw_token:
+                if is_copilot_api_token(raw_token):
+                    return raw_token
                 exchanged = get_copilot_api_token(raw_token)
-                self.extra_headers = {
-                    **copilot_request_headers(is_agent_turn=True),
-                    **getattr(self, "extra_headers", {}),
-                }
                 return exchanged or raw_token
         except Exception as exc:
             logger.debug("Copilot auth resolution failed: %s", redact_secrets(str(exc)))
