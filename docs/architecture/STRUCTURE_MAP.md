@@ -1,55 +1,82 @@
 # AJA Structure & Module Map
 
-This document outlines the codebase structure and logical module responsibilities across the AJA monorepo.
+Current module layout across the AJA monorepo.
 
 ---
 
-## 1. Core Architecture Map (`libs/aja-core/aja/`)
+## 1. Core Package (`libs/aja-core/aja/`)
 
-```
+```text
 libs/aja-core/aja/
-├── cognitive/                 # CoALA Tripartite Memory, CodeAct & Magentic-One Orchestrator
-│   ├── memory_models.py       # Domain models: Working, Semantic, Episodic, Procedural
-│   ├── memory_manager.py      # CoALA Memory Manager (LanceDB vectors, skills, facts)
-│   ├── codeact.py             # ICML 2024 CodeAct Engine (Python/Shell execution traps)
-│   ├── specialists.py         # Magentic-One Roles (SysAdmin, WebResearcher, CodeEngineer)
-│   └── orchestrator.py        # Cognitive Orchestrator loop & routing
-├── workspace/                 # Multi-Workspace Management & Isolation
-│   ├── context.py             # Coroutine-isolated WorkspaceContext via ContextVar
-│   └── manager.py             # WorkspaceRegistry (~/.aja/workspaces.json)
-├── kernel/                    # Operating System Kernel & Scheduling
-│   └── scheduler.py           # Priority Async Mission Queue (URGENT / NORMAL / BACKGROUND)
-├── orchestration/             # Swarm Execution & Tool Infrastructure
-│   ├── activity_rt.py         # Durable Activity Runtime & Replay Interceptor
-│   ├── scheduler.py           # Parallel Activity Scheduler
-│   └── tools/                 # Native Tool Registries
+├── core/                      # Unified ConversationCore & typed CoreEvent stream
+│   ├── conversation.py        # INTAKE -> CLASSIFY -> GROUND -> PLAN -> EXECUTE -> PERSIST
+│   └── events.py              # Delta, ThinkingDelta, ToolStarted, ToolFinished, ApprovalRequested, Error, Final
+├── cognitive/                 # Specialist personas & prompt building
+│   ├── prompts.py             # System prompt assembly
+│   ├── specialists.py         # generalist, coder, researcher, sysadmin roles
+│   └── temporal_graph.py      # Temporal graph helpers
+├── interface/                 # Terminal user interfaces
+│   ├── tui_app.py             # AJATuiApp (default `aja` full-screen Textual TUI)
+│   ├── tui_widgets/           # Modular TUI widgets & helpers
+│   │   ├── autocomplete.py    # Inline fuzzy `/` and git-aware `@` popup + COMMAND_REGISTRY
+│   │   ├── chrome.py          # HeaderBar, StatusBar, ZeroStateHero, SidebarPanel, badges
+│   │   ├── composer.py        # InputDock, InputTextArea, multiline + prompt history
+│   │   ├── helpers.py         # Git branch, compact paths, context windows, version
+│   │   ├── messages.py        # UserMessage, AssistantMessage (Markdown), Tool/Diff/Thinking/Approval cards
+│   │   ├── modals.py          # CommandPalette, FileMention, Agent/Model/Session selectors, HelpModal
+│   │   ├── model_catalog.py   # Shared CURATED_MODELS, credential readiness, atomic config writer
+│   │   └── sessions.py        # Atomic FileSessionStore + prompt history persistence
+│   ├── repl.py                # TerminalREPL (`aja chat` lightweight streaming REPL)
+│   ├── renderers.py           # Shared Rich event renderers
+│   ├── tokens.py              # Abyssal Oceanic colors & single-cell glyph tokens
+│   └── intent_parser.py       # Intent parsing helpers
+├── orchestration/             # Direct loop, durable activities & tools
+│   ├── direct_loop.py         # Single-agent tool loop with token_usage tracking
+│   ├── activity_rt.py         # Durable ActivityRuntime & replay interceptor
+│   ├── context_window.py      # Context budgeting helpers
+│   └── tools/                 # Tool registries & execution
 │       ├── native.py          # NativeToolRegistry
 │       ├── executor.py        # Sandboxed ToolExecutor
-│       ├── sys_tools.py       # Host & Docker inspection tools
-│       └── web_tools.py       # DuckDuckGo/Tavily search & URL scraper
-├── security/                  # Security Governance & Sandboxing
-│   ├── command_guard.py       # Ambient vs Workspace Boundary Enforcement
-│   ├── permissions.py         # PermissionEngine & Scoped Authorization
-│   └── stripper.py            # Token & command normalizer
-├── memory/                    # Persistent Storage Substrates
-│   └── workspace_pool.py      # LRU-cached LanceDB Memory Manager Pool
-├── cli/                       # Command-Line Interfaces
-│   ├── commands/              # CLI Subcommands (ws, run, chat, doctor, etc.)
-│   └── main.py                # AJA Root Entrypoint
-└── gateway/                   # Remote Messaging Gateways
-    └── orchestrator.py        # Telegram Remote Control & Multi-Workspace Gateway
+│       ├── scoped.py          # ScopedToolRegistry / ScopedToolExecutor
+│       ├── sys_tools.py       # Host & Docker inspection helpers
+│       ├── web_tools.py       # Search & URL fetch helpers
+│       └── mobile.py          # Optional mobile tool adapters
+├── runtime/                   # Journal, replay, serve daemon & execution supervisor
+│   ├── serve.py               # 24/7 daemon (`aja serve`)
+│   ├── autonomous_loop.py     # Background mission loop
+│   ├── mission_journal.py     # Append-only mission event journal
+│   ├── replay_engine.py       # Deterministic state replay
+│   ├── single_instance.py     # Process locking
+│   └── execution/             # Process governance, ConPTY/PTY supervisor
+├── security/                  # Command & permission enforcement
+│   ├── command_guard.py       # ALLOW / ASK / DENY shell classification
+│   ├── permissions.py         # Scoped tool permission checks
+│   ├── atomic_write.py        # Safe atomic file writes
+│   └── stripper.py            # Token/command normalization
+├── cli/                       # CLI entrypoint & subcommands
+│   ├── registry.py            # Dispatches `aja`, `aja tui`, `aja chat`, `aja serve`, `aja run`, etc.
+│   └── commands/              # doctor, help_cmd, local_cmd, models, run, setup, status
+├── gateway/                   # Remote messaging & approval routing
+├── scheduler/                 # Cron scheduling
+├── skills/                    # SkillStore persistence
+├── models/                    # Local model discovery (Ollama, llama.cpp, LM Studio)
+├── workspace/                 # ContextVar workspace isolation
+└── llm.py                     # Unified provider gateway & resolution
 ```
 
 ---
 
-## 2. Directory Reorganization & Package Layout
+## 2. Top-Level Monorepo Layout
 
 | Path | Purpose |
-| :--- | :--- |
-| `libs/aja-core/` | Core Python runtime, cognitive engine, kernel, and security policies. |
-| `libs/aja-native/` | Rust PyO3 native extensions for zero-copy Arrow state serialization. |
-| `tests/python/unit/` | Fast, deterministic unit tests (CoALA memory, CodeAct, security). |
-| `tests/python/integration/` | End-to-end integration tests (CLI, durability, workspace sandboxing). |
-| `scripts/vps/` | VPS deployment, systemd daemons, logrotate, and control scripts. |
-| `docs/` | Architectural specifications, cognitive models, and operator guides. |
-
+|------|---------|
+| `libs/aja-core/` | Core Python runtime, TUI/REPL, gateway, scheduler, and security policies. |
+| `packages/aja-copilot/` | GitHub Copilot provider adapter, device-code auth, token lifecycle, and tests. |
+| `packages/aja-native/` | Rust PyO3 native extension for Arrow serialization and token utilities. |
+| `docker/` | Production VPS Dockerfile, Compose manifest, `aja.vps.json`, and `.env.vps.example`. |
+| `web/` | Thin browser proxy/UI client. |
+| `tests/python/` | Unit, integration, regression, and E2E pytest suites. |
+| `tools/` | Developer utilities (including `tools/copilot_healthcheck.py`). |
+| `scripts/vps/` | VPS helper/control scripts. |
+| `examples/` | Copy-pasteable capability walkthroughs. |
+| `docs/` | Architecture specs, operator manuals, and deployment guides. |

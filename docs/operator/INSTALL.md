@@ -1,53 +1,53 @@
 # AJA Installation Guide
 
-AJA is designed as an installable systems software and durable execution runtime.
+AJA runs on Windows, macOS, and Linux, or inside Docker on a VPS.
 
 ## Prerequisites
-- **OS**: Windows, macOS, or Linux
-- **Python**: 3.11, 3.12, or 3.13
-- **Rust**: Stable toolchain (if compiling from source)
+- **OS:** Windows, macOS, or Linux
+- **Python:** 3.11 or 3.12 (CI tests on Python 3.12)
+- **Rust:** Stable toolchain (only required when compiling `packages/aja-native` from source)
 
-## Method 1: Local Pip Installation (Recommended)
-
-You can install AJA as a standard Python package.
+## Method 1: Local Editable Install (Recommended)
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/aja.git
-cd aja
+git clone https://github.com/anixes/AJA.git
+cd AJA
 
-# Install the unified package in editable mode (adds maturin compiled binary)
-# On Windows, using the "all" or "pty-win" options compiles/installs pywinpty for native ConPTY support.
+# Full install (includes aja-copilot, Discord, browser, metrics, ConPTY on Windows)
 pip install -e ".[all]"
+
+# Or minimal + GitHub Copilot adapter
+pip install -e ".[copilot]"
 ```
 
 Verify the installation:
+
 ```bash
 aja doctor
 ```
 
-## Method 2: Docker / Containerized
+> [!TIP]
+> **Windows with multiple Python installs (e.g., Python 3.12 + Anaconda):** If running `aja` raises `ModuleNotFoundError: No module named 'aja_copilot'`, check `Get-Command aja -All` and install the adapter into whichever Python owns the first `aja.exe` on `PATH`:
+> ```powershell
+> pip install --no-deps -e packages/aja-copilot
+> ```
 
-AJA provides an official Dockerfile for production environments.
+## Method 2: Docker / VPS (Recommended for 24/7)
 
 ```bash
-# Build the production image
-docker build -t aja:latest -f docker/Dockerfile .
-
-# Run AJA using Docker Compose
-docker-compose -f docker/docker-compose.yml up -d
+cp docker/.env.vps.example docker/.env   # set TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS, AJA_ACTIVE_MODEL
+docker compose -f docker/docker-compose.vps.yml build
+docker compose -f docker/docker-compose.vps.yml up -d
 ```
 
-For development with Docker, you can use `.devcontainer` or the `Dockerfile.dev`.
+See [VPS.md](VPS.md) for the full hardened VPS runbook (non-root container, zero inbound ports, healthcheck).
 
 ## Post-Installation
 
-Once installed, AJA utilizes a normalized data directory for its LanceDB vector store, configuration, and execution memory.
-By default, this is located at:
-- **Windows**: `C:\Users\<User>\AppData\Local\<Organization>\AJA`
-- **macOS**: `~/Library/Application Support/AJA`
-- **Linux**: `~/.local/share/AJA`
+AJA stores LanceDB projections, config (`aja.json`), TUI sessions, and exports in `DATA_DIR`:
 
-You can override this by setting the `AJA_DATA_DIR` environment variable.
+- **Windows:** `C:\Users\<User>\AppData\Local\Anixes\AJA` (or `<PROJECT_ROOT>\.aja` when present)
+- **macOS:** `~/Library/Application Support/AJA`
+- **Linux:** `~/.local/share/AJA`
 
-Run `aja setup` to initialize the directory and configuration.
+Override with `AJA_DATA_DIR`, then run `aja setup` to initialize configuration and `aja` to launch the full-screen TUI.

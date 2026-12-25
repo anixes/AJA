@@ -3,30 +3,27 @@
 **Your always-on personal AI assistant — on your phone, your machines, and a $0 VPS.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests: 960 passing](https://img.shields.io/badge/Tests-960_passing-brightgreen.svg)]
+[![CI](https://github.com/anixes/AJA/actions/workflows/ci.yml/badge.svg)](https://github.com/anixes/AJA/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB.svg)]
 [![Docker](https://img.shields.io/badge/Docker-ARM64%20%7C%20x64-2496ED.svg)]
 [![Telegram Bot](https://img.shields.io/badge/Telegram-Bot-26A5E4.svg)]
 
-> Chat with AJA from your phone. It researches the web, manages your calendar,
-> sets reminders, runs code on your servers, and delivers briefings every morning.
-> Free to run — cloud reasoning + local GPU execution.
+> Self-hosted personal AI operator — on your terminal, your phone (Telegram), and your VPS.
+> It researches the web, keeps local vault memory, sets reminders, inspects Docker/services,
+> edits files, and sends scheduled briefings.
 
-```
-┌─ AJA ─────────────────────────────────────────────────────────┐
-│                                                               │
-│  You   what's the current stable python version?              │
-│                                                               │
-│  ⚙ search_web "python stable release"              0.8s      │
-│    ↳ 5 results · fetching python.org/downloads     1.2s      │
-│                                                               │
-│  AJA   Python 3.13.2 is the current stable release,          │
-│        released Oct 2024. Key changes: free-threaded         │
-│        mode, incremental GC, and improved error msgs.        │
-│        └ 📄 python.org/downloads                             │
-│                                                               │
-│  ▌                                                            │
-└───────────────────────────────────────────────────────────────┘
+```text
+ ▲ AJA OS │ New session │ ~/projects/my-app │ master │ Generalist
+
+                                    ▲  A J A   O S  v0.1.0
+
+               Generalist │ copilot:gpt-4o-mini │ 128k │ ~/projects/my-app │ master
+                   Tab mode · / commands · @ files · ! shell · Ctrl+P palette · Ctrl+X leader
+
+╭────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask AJA · / commands · @ files · ! shell · Ctrl+J newline                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────╯
+  [BUILD]  │  Generalist  │ copilot:gpt-4o-mini │ 0/128k (0%)    Ctrl+P Palette │ Ctrl+X Leader
 ```
 
 ```bash
@@ -47,7 +44,7 @@ git clone https://github.com/anixes/AJA.git && cd AJA && bash scripts/quickstart
 - 💻 **Code & sysadmin work on your repos** — coverage audits, dependency checks, server triage — executed safely under a command-security guard. → [Example 04](examples/04-code-analysis.md)
 - ☁️ **Runs 24/7 on a free VPS** — scheduled monitoring pushes reports to Telegram; deploys via Docker to any ARM64/x64 host with zero inbound ports. → [Example 06](examples/06-scheduled-monitoring.md) · [VPS runbook](docs/operator/VPS.md)
 
-Every capability is backed by a working walkthrough in [examples/](examples/README.md) and an automated test suite (**960 tests**).
+Every capability is backed by a walkthrough in [examples/](examples/README.md) and verified continuously via [GitHub Actions CI](https://github.com/anixes/AJA/actions/workflows/ci.yml) on Ubuntu and Windows.
 
 ---
 
@@ -75,12 +72,41 @@ Every capability is backed by a working walkthrough in [examples/](examples/READ
 <summary>Manual setup</summary>
 
 ```bash
-python -m aja setup     # interactive configuration wizard
-python -m aja chat      # local interactive assistant loop
-python -m aja doctor    # health + config validation
+pip install -e ".[all]"          # includes aja-copilot, Discord, browser, metrics, ConPTY
+# Or minimal + Copilot:
+pip install -e ".[copilot]"
+
+aja setup                        # interactive configuration wizard
+aja                              # full-screen Textual TUI (default in interactive terminals)
+aja chat                         # lightweight streaming REPL (ideal for SSH / pipes)
+aja serve                        # 24/7 daemon (Telegram + cron + autonomy loop)
+aja doctor                       # health + config validation
 ```
 
 </details>
+
+### Interactive Terminal UI (`aja`)
+
+`aja` launches a full-screen, OpenCode-inspired Textual workspace (`aja tui` forces it; `aja chat` uses the lightweight REPL):
+
+- **Borderless 1-row chrome:** live `HeaderBar` (session title, workspace, git branch when inside a repo, agent) and responsive `StatusBar` (`[BUILD]`/`[PLAN]`, active agent, full model name, token/context meter, `LEADER` pill, hints).
+- **Composer & autocomplete:** mode-tinted border (emerald `BUILD`, amber `PLAN`), inline fuzzy `/` commands and git-aware `@` file mentions (with `#start-end` line ranges), inline `!cmd` shell execution in `Path.cwd()`, prompt history (`↑`/`↓`), and Windows-safe multiline (`Ctrl+J`, `Alt+Enter`, or `Shift+Enter`).
+- **Rich timeline & persistence:** Markdown replies, collapsible thinking blocks, expandable tool outputs, `(+N -M)` diff cards, keyboard-navigable approvals (`y`/`n`/`a`), searchable model/session/command modals, and atomic JSON session persistence (`FileSessionStore`).
+
+| Key | Action |
+|-----|--------|
+| `Tab` | Toggle `[BUILD]` / `[PLAN]` (or accept `/` / `@` completion when popup is open) |
+| `Ctrl+P` | Fuzzy command palette |
+| `Ctrl+X` then `n` / `l` | New session / list, switch, rename, delete, export sessions |
+| `Ctrl+X` then `m` / `a` | Model selector / specialist selector (`generalist`, `coder`, `researcher`, `sysadmin`) |
+| `Ctrl+X` then `b` / `d` | Toggle sidebar / expand or collapse all tool, diff, and thinking cards |
+| `Ctrl+X` then `c` / `e` / `x` / `h` | Compact session / open draft in `$EDITOR` / export Markdown / help modal |
+| `Ctrl+O` / `@` | File mention fuzzy search |
+| `Escape` / `Ctrl+C` | Cancel leader or popup, else interrupt turn (double `Ctrl+C` when idle quits) |
+| `Ctrl+Q` / `Ctrl+D` | Quit |
+
+> [!TIP]
+> **Verified GitHub Copilot models:** `copilot:gpt-4o-mini` (default, fast `/chat/completions`), `copilot:gpt-4.1` (best agentic/tool reliability, `128k`), `copilot:gpt-4o` (`128k`), and `copilot:gpt-5.4-nano` (`400k`, `/responses`). See [docs/operator/CONFIGURATION.md](docs/operator/CONFIGURATION.md).
 
 > [!NOTE]
 > On Windows, install with `pip install -e ".[all]"` for native ConPTY support (`pywinpty`). Otherwise AJA falls back to standard pipe-based streams.
@@ -118,7 +144,7 @@ Copy-pasteable walkthroughs, each completable in under 5 minutes.
 | Shell / code missions | ✅ | ✅ | ✅ | ✅ |
 | Browser automation (Playwright) | ✅ | ✅ | ✅ | ✅ |
 | Dual-model routing (cloud + local) | ✅ | ✅ | ✅ | ✅ |
-| Approval buttons for risky actions | — | ✅ | ✅ | — |
+| Approval prompts for risky actions | ✅ | ✅ | ✅ | — |
 | Multi-host fleet handover | ✅ | ✅ | ✅ | ✅ |
 
 > 🔜 Slack adapter is planned — the shared approvals engine makes it straightforward.
@@ -241,16 +267,12 @@ graph TD
 | Feature | Description |
 |---------|-------------|
 | **Bi-Temporal Graph Memory** | Dual-timeline SQLite FTS5 knowledge graph eliminating vector memory collisions |
-| **Hybrid Multimodal Memory** | LanceDB dual-vector schema (BGE-M3 1024D for text/code + EmbeddingGemma 768D for vision/audio) with Pattern A+ modality routing and RRF fallback |
-| **System-2 TTC Planner** | Test-time compute candidate branch exploration with automatic failure backtracking |
-| **Autonomous Skill Compiler** | Self-evolution engine compiling successful trajectories into executable skills |
+| **Hybrid Multimodal Memory** | LanceDB vector storage with optional ONNX/local embedding backends |
+| **Vault / Second Brain Tools** | `search_vault`, `read_memory_note`, `record_memory`, `patch_note_section`, `vault_health` |
 | **Universal MCP Mesh** | Stateless MCP client supporting dynamic tool discovery and context safety |
-| **CodeAct Action Engine** | Direct Python & Bash execution with timeout traps and output capture |
 | **Multi-Workspace Kernel** | Coroutine-isolated workspace contexts with priority async mission queue |
 | **Replay-Authoritative Orchestration** | Append-only journal is the single source of truth; all runtime state is derived |
-| **Dual-Model Routing** | Cloud planner (reasoning quality) + local GPU worker (execution cost) coexist per-role |
-| **Offline llama.cpp & GBNF** | Auto-detected GGUF models, CUDA auto-launcher, zero-RAM C++ vector embeddings, and strict GGML BNF grammar-constrained tool calling |
-| **Autonomous Verification Gate** | OpenCode 2-style self-healing loop: AST syntax validation & automated test verification preventing premature completion |
+| **Unified Active Model + Local Models** | Single `active_model` config across providers (Copilot, OpenAI, Google, OpenRouter) plus local model discovery (`/local` for Ollama, llama.cpp, LM Studio) |
 | **Zed & JetBrains ACP Protocol** | Native Agent Client Protocol (`aja acp`) JSON-RPC stdio server for in-editor AI agent control and dynamic `@` context grounding |
 
 ### Repository Structure
@@ -258,30 +280,36 @@ graph TD
 ```text
 aja/
 ├── libs/
-│   └── aja-core/               # Core Python orchestration runtime
-│       ├── aja/core/           # ConversationCore (unified chat brain)
-│       ├── aja/runtime/        # Rehydrator, journal, durable activities
-│       ├── aja/scheduler/      # Deterministic cron execution
-│       ├── aja/gateway/        # Platform adapters (Telegram, Discord)
-│       └── aja/observability/  # TraceContextManager & telemetry
+│   └── aja-core/                 # Core Python orchestration runtime
+│       └── aja/
+│           ├── core/             # ConversationCore & typed CoreEvent stream
+│           ├── cognitive/        # Prompts, specialists, temporal graph
+│           ├── interface/        # AJATuiApp (tui_app.py + tui_widgets/), TerminalREPL
+│           ├── runtime/          # Rehydrator, journal, durable activities, serve daemon
+│           ├── scheduler/        # Deterministic cron execution
+│           ├── gateway/          # Platform adapters (Telegram, Discord)
+│           └── observability/    # TraceContextManager & telemetry
 ├── packages/
-│   └── aja-native/             # Rust acceleration layer (PyO3 + Arrow)
-├── examples/                   # Copy-pasteable capability walkthroughs
-├── tests/python/               # Pytest suite (911 tests)
-├── docs/                       # Architecture specs and operator manuals
-└── pyproject.toml              # Unified maturin build manifest
+│   ├── aja-copilot/              # GitHub Copilot provider adapter & auth lifecycle
+│   └── aja-native/               # Rust acceleration layer (PyO3 + Arrow)
+├── docker/                       # VPS Dockerfile, compose, and .env.vps.example
+├── examples/                     # Copy-pasteable capability walkthroughs
+├── tests/python/                 # Pytest unit, integration, and regression suites
+├── docs/                         # Architecture specs and operator manuals
+└── pyproject.toml                # Unified maturin build manifest
 ```
 
 ### Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,copilot]"
 python -m pytest tests/python -n 8 --dist loadgroup --timeout=420
+ruff check --select F,B,C4,E7,SIM --ignore F401,B008,SIM108 libs/aja-core packages/aja-copilot/src
 ```
 
 Any change that breaks replay determinism is a failed build.
 
-Operator tooling: `aja doctor` (health + config), `aja healthcheck --quick` (container liveness), `aja tui` (dashboard).
+Operator tooling: `aja` (full-screen TUI), `aja chat` (lightweight REPL), `aja serve` (24/7 daemon), `aja doctor` (health + config), `aja healthcheck --quick` (container liveness).
 
 ---
 
