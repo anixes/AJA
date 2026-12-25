@@ -71,3 +71,27 @@ def test_handle_models_command_interactive_single_prompt(tmp_path, monkeypatch):
     assert expected_choice in prompts[0][1]
     written = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert written["swarm_settings"]["active_model"] == expected_model
+
+
+def test_handle_models_command_rejects_blank_custom_model(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "aja.json"
+    cfg_path.write_text(
+        json.dumps({"swarm_settings": {"active_model": "copilot:gpt-4.1", "fallback_chain": ["copilot:gpt-4.1", "copilot:gpt-4o-mini"]}}),
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    monkeypatch.setattr(models_cmd, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(models_cmd, "DATA_DIR", data_dir)
+
+    custom_choice = str(len(models_cmd.CURATED_MODELS) + 2)
+    answers = iter([custom_choice, "   "])
+    monkeypatch.setattr(models_cmd.Prompt, "ask", lambda *args, **kwargs: next(answers))
+
+    console = MagicMock()
+    models_cmd.handle_models_command("", console=console)
+
+    written = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert written["swarm_settings"]["active_model"] == "copilot:gpt-4.1"
+    assert written["swarm_settings"]["fallback_chain"] == ["copilot:gpt-4.1", "copilot:gpt-4o-mini"]

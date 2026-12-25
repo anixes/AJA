@@ -939,10 +939,11 @@ class ConversationViewport(VerticalScroll):
 
     def add_error_card(self, code: str, message: str) -> None:
         safe_code = escape(str(code)) if code else ""
+        safe_message = escape(str(message))
         label = rf"Error \[{safe_code}]:" if safe_code else "Error:"
         self.mount(
             Static(
-                f"[bold {COLOR_ERROR}]{GLYPH_ERROR} {label}[/bold {COLOR_ERROR}] {message}",
+                f"[bold {COLOR_ERROR}]{GLYPH_ERROR} {label}[/bold {COLOR_ERROR}] {safe_message}",
                 classes="error-card",
             )
         )

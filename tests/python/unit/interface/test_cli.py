@@ -75,15 +75,17 @@ def test_cli_mode_flags(monkeypatch):
     """Test that --agent and --human flags set AGENT_MODE appropriately."""
     # Test --agent explicitly
     monkeypatch.setattr(sys, "argv", ["main.py", "status", "--agent"])
-    with patch("aja.main.cmd_status") as mock_status:
+    with patch("aja.cli.commands.status.cmd_status") as mock_status:
         main()
         assert aja.main.AGENT_MODE is True
+        mock_status.assert_called_once_with(agent_mode=True)
         
     # Test --human explicitly
     monkeypatch.setattr(sys, "argv", ["main.py", "status", "--human"])
-    with patch("aja.main.cmd_status") as mock_status:
+    with patch("aja.cli.commands.status.cmd_status") as mock_status:
         main()
         assert aja.main.AGENT_MODE is False
+        mock_status.assert_called_once_with(agent_mode=False)
 
 def test_cli_smart_defaulting(monkeypatch):
     """Test smart defaulting based on TTY status when no mode flags are supplied."""
@@ -91,12 +93,14 @@ def test_cli_smart_defaulting(monkeypatch):
     
     # Non-TTY should default to AGENT_MODE = True
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-    with patch("aja.main.cmd_status") as mock_status:
+    with patch("aja.cli.commands.status.cmd_status") as mock_status:
         main()
         assert aja.main.AGENT_MODE is True
+        mock_status.assert_called_once_with(agent_mode=True)
         
     # TTY should default to AGENT_MODE = False
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    with patch("aja.main.cmd_status") as mock_status:
+    with patch("aja.cli.commands.status.cmd_status") as mock_status:
         main()
         assert aja.main.AGENT_MODE is False
+        mock_status.assert_called_once_with(agent_mode=False)

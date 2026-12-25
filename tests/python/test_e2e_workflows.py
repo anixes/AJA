@@ -57,34 +57,39 @@ def temp_workspace(tmp_path):
     workspace = tmp_path / "e2e_workspace"
     workspace.mkdir()
 
+    from aja.workspace.context import WorkspaceContext, workspace_scope
+
     # Store original CWD to restore later
     original_cwd = os.getcwd()
-    os.chdir(workspace)
+    try:
+        os.chdir(workspace)
+        ws_ctx = WorkspaceContext(id="e2e-temp", path=workspace, is_ephemeral=True)
 
-    # Pre-import executor so patching command_guard does not leave a stopped mock
-    # permanently bound to executor.classify_command for subsequent tests.
-    import aja.orchestration.tools.executor  # noqa: F401
+        # Pre-import executor so patching command_guard does not leave a stopped mock
+        # permanently bound to executor.classify_command for subsequent tests.
+        import aja.orchestration.tools.executor  # noqa: F401
 
-    allow_decision = {
-        "decision": "allow",
-        "level": "LOW",
-        "risk_level": "LOW",
-        "root": "",
-        "root_binary": "",
-        "args": [],
-        "needs_analysis": False,
-        "reasons": [],
-        "analysis": {},
-        "stripper_report": {},
-    }
-    with (
-        patch("aja.security.command_guard.classify_command", return_value=allow_decision),
-        patch("aja.orchestration.tools.executor.classify_command", return_value=allow_decision),
-    ):
-        yield workspace
-
-    os.chdir(original_cwd)
-    shutil.rmtree(workspace, ignore_errors=True)
+        allow_decision = {
+            "decision": "allow",
+            "level": "LOW",
+            "risk_level": "LOW",
+            "root": "",
+            "root_binary": "",
+            "args": [],
+            "needs_analysis": False,
+            "reasons": [],
+            "analysis": {},
+            "stripper_report": {},
+        }
+        with (
+            workspace_scope(ws_ctx),
+            patch("aja.security.command_guard.classify_command", return_value=allow_decision),
+            patch("aja.orchestration.tools.executor.classify_command", return_value=allow_decision),
+        ):
+            yield workspace
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 def test_autonomous_tdd_loop(temp_workspace):
@@ -291,16 +296,20 @@ def test_e2e_terminal_garbage_handling(temp_workspace):
 @pytest.fixture
 def secure_workspace(tmp_path):
     """Provides a workspace where AJA_TESTING_NO_GUARD is explicitly turned OFF for security testing."""
+    from aja.workspace.context import WorkspaceContext, workspace_scope
+
     workspace = tmp_path / "secure_workspace"
     workspace.mkdir()
 
     original_cwd = os.getcwd()
-    os.chdir(workspace)
-
-    yield workspace
-
-    os.chdir(original_cwd)
-    shutil.rmtree(workspace, ignore_errors=True)
+    try:
+        os.chdir(workspace)
+        ws_ctx = WorkspaceContext(id="e2e-secure", path=workspace, is_ephemeral=True)
+        with workspace_scope(ws_ctx):
+            yield workspace
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 def test_e2e_out_of_bounds_jailbreak(secure_workspace, tmp_path):

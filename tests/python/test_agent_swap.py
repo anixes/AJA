@@ -146,6 +146,22 @@ def test_subagent_registry_and_classes():
     assert AGENT_CLASSES["generalist"] is GeneralistAgent
 
 
+def test_sysadmin_agent_excludes_unregistered_sys_tools():
+    """SysAdminAgent.allowed_tools must match TOOL_GROUPS['sys_tools'] cleanup."""
+    from aja.orchestration.tools.scoped import TOOL_GROUPS
+
+    unregistered = {
+        "get_system_specs",
+        "get_service_status",
+        "inspect_docker_containers",
+        "get_disk_usage",
+        "get_active_ports",
+    }
+    assert not (set(SysAdminAgent.allowed_tools) & unregistered)
+    assert not (TOOL_GROUPS["sys_tools"] & unregistered)
+    assert set(SysAdminAgent.allowed_tools) == {"terminal.exec", "file.read", "file.write"}
+
+
 def test_subagents_fail_without_executor():
     """SubAgents must fail loud when executor or browser capability is uninitialized."""
     with pytest.raises(ToolNotAvailableError):

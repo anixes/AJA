@@ -26,7 +26,7 @@
   ```powershell
   & "D:\ANACONDA py\Scripts\ruff.exe" check --select F,B,C4,E7,SIM --ignore F401,B008,SIM108 libs/aja-core packages/aja-copilot/src
   ```
-- **Rust:** `cargo check` requires MSVC `link.exe` locally; wheels build cleanly in CI.
+- **Rust (`packages/aja-native`):** Lean offline `cl100k_base` tokenizer (`count_tokens`, `count_tokens_batch` using `encode_ordinary` and `PyBackedStr`; Arrow baton IPC and trajectory math live in Python `pyarrow`). MSVC `link.exe` **is** installed locally via VS 2022 Build Tools (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat`), so `cargo test`, `cargo clippy --all-targets`, and `maturin build --release` all run locally.
 - **Sandbox caveats:** `git` writes, `gh`, network/live LLM calls, and LanceDB-backed pytest runs require running outside the sandbox on Windows (`os error 5`). `.env` and keyring hold secrets — never print or commit them.
 
 ---
@@ -72,7 +72,9 @@ Decomposed monolithic `tui_app.py` (2,779 lines) into `libs/aja-core/aja/interfa
 - **No true token-by-token streaming yet:** `ConversationCore._exec_chat` emits 3-word `Delta` chunks after `run_direct_loop()` returns.
 - **No global `--auto` toggle or auto model router:** `[BUILD]` still gates risky commands via `CommandGuard`/`ApprovalGateCard` (pressing `a` allows a shell prefix for the current session). `hybrid` mode only auto-routes vision calls.
 - **Unverified in live interactive session:** end-to-end `copilot:gpt-4o-mini` / `copilot:gpt-4.1` multi-turn TUI loop across exit/relaunch, `copilot:gpt-5.4-nano` inside full `direct_loop` via `/responses`, `Ctrl+X e` `$EDITOR` suspend, and live Ollama/LM Studio scan.
-- **Minor pre-existing tech debt:** `setup.py` writes legacy `swarm_settings.models.*` keys; `tests/python/unit/interface/test_cli.py` patches `aja.main.cmd_status`; `add_error_card` escapes `code` internally while callers escape `message`; `TOOL_GROUPS["sys_tools"]` in `scoped.py` still lists 5 unregistered helpers; `test_e2e_workflows.py` uses `os.chdir(tmp_path)` without `WorkspaceContext`; `CONTEXT_HANDOVER.md` contains an older Oct 2026 PKB/Triad snapshot.
+- **Minor pre-existing tech debt (status):**
+  - *Fixed:* `setup.py` now writes `swarm_settings.active_model` + `fallback_chain` instead of legacy `swarm_settings.models.*` keys; `atomic_write_model_config` and `resolve_model_chain` keep the active model first and preserve existing fallbacks (deduplicated) without shadowing, and `atomic_write_model_config` / `persist_active_model` now reject empty/whitespace-only model names and keep trimmed names in sync with `aja.config`; `aja/cli/commands/models.py` rejects blank custom model input; `tests/python/unit/interface/test_cli.py` now patches `aja.cli.commands.status.cmd_status` and asserts call arguments; `add_error_card` escapes both `code` and `message` internally (callers pass raw strings); the 5 unregistered `sys_tools` helper names were removed from both `TOOL_GROUPS["sys_tools"]` (`scoped.py`) and `SysAdminAgent.allowed_tools` (`agents/base.py`); `test_e2e_workflows.py` fixtures now wrap `os.chdir` in `workspace_scope(WorkspaceContext(...))` with `try/finally` cleanup; `CONTEXT_HANDOVER.md` carries a superseded-snapshot banner pointing to `CONTEXT.md`.
+  - *Still open (low priority):* `libs/aja-core/aja/orchestration/tools/sys_tools.py` still defines the 5 unregistered Python helper functions (unused by `TOOL_GROUPS`/`SysAdminAgent`); `CONTEXT_HANDOVER.md` remains in the repo as historical reference; `SysAdminAgent.allowed_tools` does not yet include `inspect_host_hardware` (unlike `SysAdminSpecialist`); `resolve_model_chain` (`config_schema.py`) checks `AJA_MODEL` before `AJA_ACTIVE_MODEL`, whereas `config.py` and `resolve_active_model_string` (`llm.py`) check `AJA_ACTIVE_MODEL` before `AJA_MODEL`.
 
 ---
 

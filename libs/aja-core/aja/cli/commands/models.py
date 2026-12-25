@@ -63,6 +63,11 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
         else:
             p_model = choices_map[p_choice]
 
+    p_model = p_model.strip()
+    if not p_model:
+        console.print("[yellow]Model name cannot be empty; keeping current model.[/yellow]")
+        return
+
     persist_active_model(p_model, config_path=CONFIG_PATH, data_dir=DATA_DIR)
 
     console.print("[green]✔ Successfully updated models![/green]")

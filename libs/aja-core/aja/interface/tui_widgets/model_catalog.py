@@ -168,7 +168,19 @@ def discover_local_model_entries(active_model: str = "", timeout: float = 1.0) -
 
 
 def atomic_write_model_config(target_path: Path, model_name: str) -> None:
-    """Atomically write swarm_settings.active_model with Windows-safe retry."""
+    """Atomically write swarm_settings.active_model with Windows-safe retry.
+
+    When a non-empty swarm_settings.fallback_chain is already configured, keep
+    the newly selected active_model at the front and preserve existing fallbacks
+    (deduplicated) so switching models is never shadowed by the old chain head.
+    Raises ValueError if model_name is empty or whitespace-only.
+    """
+    from aja.config_schema import parse_model_chain
+
+    clean_model = model_name.strip() if isinstance(model_name, str) else ""
+    if not clean_model:
+        raise ValueError("model_name must be a non-empty string")
+
     cfg_data = {}
     if target_path.exists():
         try:
@@ -182,17 +194,26 @@ def atomic_write_model_config(target_path: Path, model_name: str) -> None:
     if "swarm_settings" not in cfg_data or not isinstance(cfg_data["swarm_settings"], dict):
         cfg_data["swarm_settings"] = {}
 
-    cfg_data["swarm_settings"]["active_model"] = model_name
+    swarm_settings = cfg_data["swarm_settings"]
+    swarm_settings["active_model"] = clean_model
+
+    existing_chain = parse_model_chain(swarm_settings.get("fallback_chain"))
+    if existing_chain:
+        swarm_settings["fallback_chain"] = [
+            clean_model,
+            *[m for m in existing_chain if m != clean_model],
+        ]
+
     # Clean out legacy zombie role keys if present, preserving other keys like vision
-    if "models" in cfg_data["swarm_settings"]:
-        models_dict = cfg_data["swarm_settings"].get("models")
+    if "models" in swarm_settings:
+        models_dict = swarm_settings.get("models")
         if isinstance(models_dict, dict):
             for k in ("planner", "worker", "critic"):
                 models_dict.pop(k, None)
             if not models_dict:
-                cfg_data["swarm_settings"].pop("models", None)
+                swarm_settings.pop("models", None)
         else:
-            cfg_data["swarm_settings"].pop("models", None)
+            swarm_settings.pop("models", None)
 
     tmp_path = target_path.with_suffix(".tmp")
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,20 +239,24 @@ def persist_active_model(
     """Persist model_name to CONFIG_PATH (and global DATA_DIR/aja.json) and update aja.config."""
     import aja.config as aja_cfg
 
+    clean_model = model_name.strip() if isinstance(model_name, str) else ""
+    if not clean_model:
+        raise ValueError("model_name must be a non-empty string")
+
     effective_data_dir = Path(data_dir) if data_dir is not None else aja_cfg.DATA_DIR
     cfg_path = Path(config_path) if config_path is not None else (aja_cfg.CONFIG_PATH or (effective_data_dir / "aja.json"))
-    atomic_write_model_config(cfg_path, model_name)
+    atomic_write_model_config(cfg_path, clean_model)
 
     data_cfg = effective_data_dir / "aja.json"
     if cfg_path.resolve() != data_cfg.resolve():
         try:
-            atomic_write_model_config(data_cfg, model_name)
+            atomic_write_model_config(data_cfg, clean_model)
         except Exception as exc:
             logger.warning("Failed to synchronize global config at %s: %s", data_cfg, exc)
 
-    aja_cfg.AJA_ACTIVE_MODEL = model_name
-    aja_cfg.AJA_PLANNER_MODEL = model_name
-    aja_cfg.AJA_WORKER_MODEL = model_name
+    aja_cfg.AJA_ACTIVE_MODEL = clean_model
+    aja_cfg.AJA_PLANNER_MODEL = clean_model
+    aja_cfg.AJA_WORKER_MODEL = clean_model
 
 
 __all__ = [

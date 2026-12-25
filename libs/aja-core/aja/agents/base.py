@@ -91,11 +91,6 @@ class SysAdminAgent(SubAgent):
     name = "agent.sysadmin"
     max_steps = 15
     allowed_tools = [
-        "get_system_specs",
-        "get_service_status",
-        "inspect_docker_containers",
-        "get_disk_usage",
-        "get_active_ports",
         "terminal.exec",
         "file.read",
         "file.write",

@@ -512,7 +512,7 @@ class AJATuiApp(App):
                     f"[dim]{GLYPH_BULLET} Session history is already compact.[/]"
                 )
         except Exception as exc:
-            self.conversation_viewport.add_error_card("COMPACT_FAILED", escape(str(exc)))
+            self.conversation_viewport.add_error_card("COMPACT_FAILED", str(exc))
 
     def action_export_session(self) -> None:
         if self.session_store is None:
@@ -526,7 +526,7 @@ class AJATuiApp(App):
             with contextlib.suppress(Exception):
                 self.notify(f"Exported to {dest.name}", severity="information")
         except Exception as exc:
-            self.conversation_viewport.add_error_card("EXPORT_FAILED", escape(str(exc)))
+            self.conversation_viewport.add_error_card("EXPORT_FAILED", str(exc))
 
     def action_external_editor(self) -> None:
         """Open the current composer draft in $VISUAL / $EDITOR (suspends TUI)."""
@@ -990,7 +990,7 @@ class AJATuiApp(App):
             aborted = True
             if getattr(self, "_active_turn_token", None) is turn_token:
                 self.conversation_viewport.add_error_card(
-                    "TURN_ERROR", f"{escape(type(e).__name__)}: {escape(str(e))}"
+                    "TURN_ERROR", f"{type(e).__name__}: {e}"
                 )
         finally:
             spinner.stop_spinning()
@@ -1167,7 +1167,7 @@ class AJATuiApp(App):
 
         elif isinstance(ev, Error):
             self._dismiss_thinking_spinner()
-            self.conversation_viewport.add_error_card(str(ev.code), escape(str(ev.message)))
+            self.conversation_viewport.add_error_card(str(ev.code), str(ev.message))
 
         elif isinstance(ev, ApprovalRequested):
             card = ApprovalGateCard(reason=ev.reason, approval_id=ev.approval_id)

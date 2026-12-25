@@ -123,16 +123,13 @@ def cmd_setup():
     )
 
     console.print(
-        "\n[dim]The Swarm Planner orchestrates high-level tasks, while the Single Agent Worker executes individual steps.[/dim]"
+        "\n[dim]Choose a primary model (active_model) and an optional fallback model for resilient execution.[/dim]"
     )
-    planner_model, planner_provider = ask_for_model("Swarm Planner")
-    console.print(
-        "[dim]* Note: The Swarm Critic model is automatically linked to your Planner model for onboarding simplicity. Separating the roles guarantees opposing system prompts (Builder vs Attacker) for higher quality results.[/dim]"
-    )
-    worker_model, worker_provider = ask_for_model("Single Agent Worker")
+    primary_model, primary_provider = ask_for_model("Primary Model")
+    fallback_model, fallback_provider = ask_for_model("Fallback Model")
 
     console.print("\n[bold magenta]--- API Key Validation ---[/bold magenta]")
-    required_providers = {planner_provider, worker_provider}
+    required_providers = {primary_provider, fallback_provider}
     if "openai" in required_providers and not os.environ.get("OPENAI_API_KEY"):
         val = Prompt.ask(
             "Enter OPENAI_API_KEY (or press Enter to skip)",
@@ -163,6 +160,10 @@ def cmd_setup():
         t_token = Prompt.ask("Enter TELEGRAM_BOT_TOKEN", password=True)
         update_env_key("TELEGRAM_BOT_TOKEN", t_token)
 
+    fallback_chain = (
+        [primary_model, fallback_model] if fallback_model != primary_model else []
+    )
+
     config_data = {
         "project_name": project_name,
         "territories": [
@@ -176,11 +177,8 @@ def cmd_setup():
             "offline_mode": operating_mode == "offline",
             "max_agents": 5,
             "check_interval": 30,
-            "models": {
-                "planner": planner_model,
-                "worker": worker_model,
-                "critic": planner_model,
-            },
+            "active_model": primary_model,
+            "fallback_chain": fallback_chain,
             "operating_mode": operating_mode,
         },
     }

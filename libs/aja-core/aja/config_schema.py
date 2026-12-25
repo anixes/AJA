@@ -266,8 +266,11 @@ def resolve_model_chain(
     """Resolve active model fallback chain using priority:
     1. Caller-provided chain parameter (if non-empty)
     2. Environment variables AJA_MODEL_CHAIN or AJA_FALLBACK_MODELS
-    3. SwarmSettings.fallback_chain (from aja.json)
-    4. Single active model (caller 'model', or env AJA_MODEL, or settings.active_model)
+    3. SwarmSettings.fallback_chain (from aja.json); if an active model is also
+       specified (caller 'model', env AJA_MODEL/AJA_ACTIVE_MODEL, or
+       settings.active_model), keep it first and preserve existing fallbacks
+       deduplicated so it is never shadowed by a stale chain head
+    4. Single active model (caller 'model', or env AJA_MODEL/AJA_ACTIVE_MODEL, or settings.active_model)
     """
     env_map = env if env is not None else os.environ
 
@@ -285,19 +288,29 @@ def resolve_model_chain(
             if parsed:
                 return parsed
 
+    # Active single-model override (caller > env > settings.active_model)
+    active: Optional[str] = None
+    for candidate in (
+        model,
+        env_map.get("AJA_MODEL"),
+        env_map.get("AJA_ACTIVE_MODEL"),
+        getattr(settings, "active_model", None) if settings else None,
+    ):
+        if candidate and str(candidate).strip():
+            active = str(candidate).strip()
+            break
+
     # 3. Settings fallback_chain
     if settings and getattr(settings, "fallback_chain", None):
         parsed = parse_model_chain(settings.fallback_chain)
         if parsed:
+            if active:
+                return [active, *[m for m in parsed if m != active]]
             return parsed
 
     # 4. Single active model fallback
-    active = model or env_map.get("AJA_MODEL") or env_map.get("AJA_ACTIVE_MODEL")
-    if not active and settings and getattr(settings, "active_model", None):
-        active = settings.active_model
-
-    if active and str(active).strip():
-        return [str(active).strip()]
+    if active:
+        return [active]
 
     # If no chain was requested or configured, fallback to [model] (e.g. [None])
     # for 100% backwards compatibility with callers omitting model/fallback_chain.

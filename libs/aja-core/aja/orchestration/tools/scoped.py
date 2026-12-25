@@ -31,11 +31,6 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "browser.close",
     },
     "sys_tools": {
-        "get_system_specs",
-        "get_service_status",
-        "inspect_docker_containers",
-        "get_disk_usage",
-        "get_active_ports",
         "inspect_host_hardware",
         "run_shell_command",
     },

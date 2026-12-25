@@ -78,6 +78,69 @@ class TestModelChainParsingAndResolution(unittest.TestCase):
         resolved = resolve_model_chain(model="my-custom-model", settings=settings, env=env)
         self.assertEqual(resolved, ["my-custom-model"])
 
+    def test_resolve_active_model_prepended_without_shadowing_fallback_chain(self):
+        settings = SwarmSettings(
+            active_model="copilot:gpt-4o",
+            fallback_chain=["copilot:gpt-4.1", "copilot:gpt-4o-mini"],
+        )
+        self.assertEqual(
+            resolve_model_chain(settings=settings, env={}),
+            ["copilot:gpt-4o", "copilot:gpt-4.1", "copilot:gpt-4o-mini"],
+        )
+
+    def test_resolve_active_model_in_chain_promoted_and_deduplicated(self):
+        settings = SwarmSettings(
+            active_model="copilot:gpt-4o-mini",
+            fallback_chain=["copilot:gpt-4.1", "copilot:gpt-4o-mini", "copilot:gpt-4.1"],
+        )
+        self.assertEqual(
+            resolve_model_chain(settings=settings, env={}),
+            ["copilot:gpt-4o-mini", "copilot:gpt-4.1"],
+        )
+
+    def test_resolve_model_arg_and_env_override_front_of_settings_chain(self):
+        settings = SwarmSettings(
+            active_model="cfg-primary",
+            fallback_chain=["cfg-primary", "cfg-fallback"],
+        )
+        self.assertEqual(
+            resolve_model_chain(model="cli-model", settings=settings, env={}),
+            ["cli-model", "cfg-primary", "cfg-fallback"],
+        )
+        self.assertEqual(
+            resolve_model_chain(
+                model="   ",
+                settings=settings,
+                env={"AJA_MODEL": "env-model"},
+            ),
+            ["env-model", "cfg-primary", "cfg-fallback"],
+        )
+        self.assertEqual(
+            resolve_model_chain(
+                model="   ",
+                settings=settings,
+                env={"AJA_MODEL": "  ", "AJA_ACTIVE_MODEL": "env-active"},
+            ),
+            ["env-active", "cfg-primary", "cfg-fallback"],
+        )
+        self.assertEqual(
+            resolve_model_chain(
+                model="cli-model",
+                caller_chain=["caller-1", "caller-2"],
+                settings=settings,
+                env={"AJA_MODEL_CHAIN": "env-chain"},
+            ),
+            ["caller-1", "caller-2"],
+        )
+        self.assertEqual(
+            resolve_model_chain(
+                model="cli-model",
+                settings=settings,
+                env={"AJA_FALLBACK_MODELS": "env-chain-a, env-chain-b"},
+            ),
+            ["env-chain-a", "env-chain-b"],
+        )
+
 
 class TestErrorClassification(unittest.TestCase):
     def test_classify_rate_limit_429(self):
@@ -308,6 +371,45 @@ class TestDirectLoopModelFallback(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(res["status"], "completed")
         self.assertEqual(gateway.models_called, ["cfg-tier1", "cfg-tier2"])
+
+    async def test_settings_active_model_prepends_fallback_chain_integration(self):
+        """Verify run_direct_loop tries active_model first before stale fallback_chain head."""
+        from unittest.mock import patch
+
+        class Http503(Exception):
+            status_code = 503
+
+        gateway = MockFallbackGateway(
+            failure_models={
+                "copilot:gpt-4o": Http503("Service Unavailable"),
+                "copilot:gpt-4.1": Http503("Service Unavailable"),
+            },
+            success_response="Recovered on third model.",
+        )
+        settings = SwarmSettings(
+            active_model="copilot:gpt-4o",
+            fallback_chain=["copilot:gpt-4.1", "copilot:gpt-4o-mini"],
+        )
+
+        clean_env = {
+            k: v
+            for k, v in __import__("os").environ.items()
+            if k not in ("AJA_MODEL_CHAIN", "AJA_FALLBACK_MODELS", "AJA_MODEL", "AJA_ACTIVE_MODEL")
+        }
+        with patch.dict("os.environ", clean_env, clear=True):
+            res = await run_direct_loop(
+                objective="Do task with active_model + fallback_chain",
+                gateway=gateway,
+                tools_registry=MockRegistry(),
+                executor=MockExecutor(),
+                settings=settings,
+            )
+
+        self.assertEqual(res["status"], "completed")
+        self.assertEqual(
+            gateway.models_called,
+            ["copilot:gpt-4o", "copilot:gpt-4.1", "copilot:gpt-4o-mini"],
+        )
 
     async def test_empty_chain_raises_value_error(self):
         """Verify an explicit error is raised if no models can be resolved."""
