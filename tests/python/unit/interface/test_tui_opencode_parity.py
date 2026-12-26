@@ -930,3 +930,94 @@ async def test_sidebar_recent_session_click_switches_session(tmp_path: Path):
         assert app._chat_id == "sb1"
         assert app._turn_count == 1
 
+
+def test_file_session_store_concurrent_save_and_metadata_stress(tmp_path: Path):
+    """Same-session concurrent save (10x5) and ensure_session_metadata (8x10) must succeed cleanly."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aja.interface.tui_widgets.sessions import _atomic_write_json
+
+    store = FileSessionStore(base_dir=tmp_path / "sessions")
+    chat_id = "shared-win-race"
+
+    # 1. save() 10 workers x 5 writes on the same chat_id
+    save_errors: list[BaseException] = []
+
+    def _save_worker(worker_idx: int) -> None:
+        for i in range(5):
+            try:
+                asyncio.run(
+                    store.save(
+                        chat_id,
+                        {
+                            "history": [
+                                {"role": "user", "content": f"w{worker_idx}-i{i}"},
+                                {"role": "assistant", "content": f"reply-{worker_idx}-{i}"},
+                            ],
+                            "model": "copilot:gpt-4o-mini",
+                            "active_agent": "coder",
+                        },
+                    )
+                )
+            except BaseException as exc:
+                save_errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(_save_worker, range(10)))
+
+    assert save_errors == [], f"Concurrent save() failed: {save_errors!r}"
+    saved = store.get_session(chat_id)
+    assert saved is not None
+    assert saved["id"] == chat_id
+    assert len(saved["history"]) == 2
+    assert list((tmp_path / "sessions").glob("*.tmp")) == []
+
+    # 2. ensure_session_metadata() 8 workers x 10 writes on the same chat_id
+    meta_errors: list[BaseException] = []
+
+    def _meta_worker(worker_idx: int) -> None:
+        for i in range(10):
+            try:
+                store.ensure_session_metadata(
+                    chat_id,
+                    model=f"copilot:m-{worker_idx}-{i}",
+                    active_agent="generalist",
+                    workspace=str(tmp_path),
+                )
+            except BaseException as exc:
+                meta_errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_meta_worker, range(8)))
+
+    assert meta_errors == [], f"Concurrent ensure_session_metadata() failed: {meta_errors!r}"
+    after_meta = store.get_session(chat_id)
+    assert after_meta is not None
+    assert len(after_meta["history"]) == 2  # metadata updates must not clobber history
+    assert list((tmp_path / "sessions").glob("*.tmp")) == []
+
+    # 3. _atomic_write_json() removes temp file if serialization fails
+    bad_target = tmp_path / "sessions" / "bad.json"
+    with pytest.raises(TypeError):
+        _atomic_write_json(bad_target, {"bad": object()})
+    assert not bad_target.exists()
+    assert list((tmp_path / "sessions").glob("*.tmp")) == []
+
+    # 4. _read_raw() retries transient PermissionError so ensure_session_metadata keeps history
+    import builtins
+    from unittest.mock import patch
+
+    real_open = builtins.open
+    perm_calls = {"n": 0}
+
+    def _flaky_open(file, *args, **kwargs):
+        if str(file).endswith(f"{chat_id}.json") and perm_calls["n"] < 2:
+            perm_calls["n"] += 1
+            raise PermissionError("transient sharing violation")
+        return real_open(file, *args, **kwargs)
+
+    with patch("builtins.open", side_effect=_flaky_open):
+        recovered = store.ensure_session_metadata(chat_id, model="copilot:recovered")
+    assert perm_calls["n"] == 2
+    assert len(recovered["history"]) == 2
+    assert recovered["model"] == "copilot:recovered"

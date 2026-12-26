@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import random
 import re
+import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,19 +50,45 @@ def _derive_title(history: List[Dict[str, Any]], fallback: str = "New session") 
     return fallback
 
 
+_LOCK_STRIPES = tuple(threading.RLock() for _ in range(64))
+
+
+def _path_lock(target_path: Path) -> threading.RLock:
+    """Return a re-entrant striped lock serializing access to a session file path."""
+    key = os.path.normcase(str(target_path.resolve()))
+    return _LOCK_STRIPES[hash(key) % len(_LOCK_STRIPES)]
+
+
 def _atomic_write_json(target_path: Path, payload: Any) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-    for attempt in range(5):
+    with _path_lock(target_path):
+        tmp_path: Optional[Path] = None
         try:
-            os.replace(tmp_path, target_path)
-            break
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target_path.parent,
+                prefix=f".{target_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = Path(f.name)
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+                f.flush()
+            for attempt in range(12):
+                try:
+                    os.replace(tmp_path, target_path)
+                    tmp_path = None
+                    break
+                except PermissionError:
+                    if attempt == 11:
+                        raise
+                    delay = min(0.25, 0.015 * (1.35 ** attempt)) * random.uniform(0.7, 1.3)
+                    time.sleep(delay)
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
 
 
 class FileSessionStore:
@@ -73,15 +103,24 @@ class FileSessionStore:
 
     def _read_raw(self, chat_id: str) -> Optional[Dict[str, Any]]:
         path = self._path_for(chat_id)
-        if not path.exists():
-            return None
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception as exc:
-            logger.debug("Failed reading session %s: %s", path, exc)
+        with _path_lock(path):
+            if not path.exists():
+                return None
+            for attempt in range(5):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        return data
+                    return None
+                except PermissionError as exc:
+                    if attempt == 4:
+                        logger.debug("Failed reading session %s: %s", path, exc)
+                        return None
+                    time.sleep(0.01 * (attempt + 1) * random.uniform(0.7, 1.3))
+                except Exception as exc:
+                    logger.debug("Failed reading session %s: %s", path, exc)
+                    return None
         return None
 
     async def load(self, chat_id: str) -> dict:
@@ -110,29 +149,31 @@ class FileSessionStore:
         }
 
     async def save(self, chat_id: str, state: dict) -> None:
-        existing = self._read_raw(chat_id) or {}
-        history = list(state.get("history", []))
-        now = _now_iso()
-        existing_title = existing.get("title") or state.get("title") or ""
-        if not existing_title or existing_title == "New session":
-            title = _derive_title(history, fallback=existing_title or "New session")
-        else:
-            title = existing_title
+        path = self._path_for(chat_id)
+        with _path_lock(path):
+            existing = self._read_raw(chat_id) or {}
+            history = list(state.get("history", []))
+            now = _now_iso()
+            existing_title = existing.get("title") or state.get("title") or ""
+            if not existing_title or existing_title == "New session":
+                title = _derive_title(history, fallback=existing_title or "New session")
+            else:
+                title = existing_title
 
-        record: Dict[str, Any] = {
-            "id": chat_id,
-            "title": title,
-            "created_at": existing.get("created_at") or state.get("created_at") or now,
-            "updated_at": now,
-            "model": state.get("model") or existing.get("model") or "",
-            "active_agent": state.get("active_agent") or existing.get("active_agent") or "generalist",
-            "workspace": state.get("workspace") or existing.get("workspace") or str(Path.cwd()),
-            "surface": state.get("surface") or existing.get("surface") or "cli",
-            "user_id": state.get("user_id") or existing.get("user_id") or "operator",
-            "history": history,
-            "tasks": list(state.get("tasks", [])),
-        }
-        _atomic_write_json(self._path_for(chat_id), record)
+            record: Dict[str, Any] = {
+                "id": chat_id,
+                "title": title,
+                "created_at": existing.get("created_at") or state.get("created_at") or now,
+                "updated_at": now,
+                "model": state.get("model") or existing.get("model") or "",
+                "active_agent": state.get("active_agent") or existing.get("active_agent") or "generalist",
+                "workspace": state.get("workspace") or existing.get("workspace") or str(Path.cwd()),
+                "surface": state.get("surface") or existing.get("surface") or "cli",
+                "user_id": state.get("user_id") or existing.get("user_id") or "operator",
+                "history": history,
+                "tasks": list(state.get("tasks", [])),
+            }
+            _atomic_write_json(path, record)
 
     def ensure_session_metadata(
         self,
@@ -144,25 +185,27 @@ class FileSessionStore:
         title: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Update metadata without clobbering existing history."""
-        existing = self._read_raw(chat_id) or {
-            "id": chat_id,
-            "title": title or "New session",
-            "created_at": _now_iso(),
-            "updated_at": _now_iso(),
-            "history": [],
-            "tasks": [],
-        }
-        if title:
-            existing["title"] = title
-        if model:
-            existing["model"] = model
-        if active_agent:
-            existing["active_agent"] = active_agent
-        if workspace:
-            existing["workspace"] = workspace
-        existing["updated_at"] = _now_iso()
-        _atomic_write_json(self._path_for(chat_id), existing)
-        return existing
+        path = self._path_for(chat_id)
+        with _path_lock(path):
+            existing = self._read_raw(chat_id) or {
+                "id": chat_id,
+                "title": title or "New session",
+                "created_at": _now_iso(),
+                "updated_at": _now_iso(),
+                "history": [],
+                "tasks": [],
+            }
+            if title:
+                existing["title"] = title
+            if model:
+                existing["model"] = model
+            if active_agent:
+                existing["active_agent"] = active_agent
+            if workspace:
+                existing["workspace"] = workspace
+            existing["updated_at"] = _now_iso()
+            _atomic_write_json(path, existing)
+            return existing
 
     def get_session(self, chat_id: str) -> Optional[Dict[str, Any]]:
         return self._read_raw(chat_id)
@@ -174,9 +217,10 @@ class FileSessionStore:
             return []
         for path in self.base_dir.glob("*.json"):
             try:
-                mtime_ns = path.stat().st_mtime_ns
-                with open(path, encoding="utf-8") as f:
-                    data = json.load(f)
+                with _path_lock(path):
+                    mtime_ns = path.stat().st_mtime_ns
+                    with open(path, encoding="utf-8") as f:
+                        data = json.load(f)
                 if isinstance(data, dict) and data.get("id"):
                     ranked.append((str(data.get("updated_at") or ""), mtime_ns, data))
             except Exception as exc:
@@ -186,31 +230,34 @@ class FileSessionStore:
 
     def delete_session(self, chat_id: str) -> bool:
         path = self._path_for(chat_id)
-        if not path.exists():
-            return False
-        try:
-            path.unlink()
-            return True
-        except Exception as exc:
-            logger.debug("Failed deleting session %s: %s", path, exc)
-            return False
+        with _path_lock(path):
+            if not path.exists():
+                return False
+            try:
+                path.unlink()
+                return True
+            except Exception as exc:
+                logger.debug("Failed deleting session %s: %s", path, exc)
+                return False
 
     def rename_session(self, chat_id: str, title: str) -> bool:
         clean_title = (title or "").strip()
         if not clean_title:
             return False
-        raw = self._read_raw(chat_id)
-        if raw is None:
-            raw = {
-                "id": chat_id,
-                "created_at": _now_iso(),
-                "history": [],
-                "tasks": [],
-            }
-        raw["title"] = clean_title[:80]
-        raw["updated_at"] = _now_iso()
-        _atomic_write_json(self._path_for(chat_id), raw)
-        return True
+        path = self._path_for(chat_id)
+        with _path_lock(path):
+            raw = self._read_raw(chat_id)
+            if raw is None:
+                raw = {
+                    "id": chat_id,
+                    "created_at": _now_iso(),
+                    "history": [],
+                    "tasks": [],
+                }
+            raw["title"] = clean_title[:80]
+            raw["updated_at"] = _now_iso()
+            _atomic_write_json(path, raw)
+            return True
 
     def export_markdown(self, chat_id: str, dest: Optional[Path] = None) -> Path:
         """Export session transcript as a clean Markdown file."""

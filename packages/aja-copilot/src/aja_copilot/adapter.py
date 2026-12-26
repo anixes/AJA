@@ -43,6 +43,8 @@ def _is_auth_error(exc: Exception) -> bool:
     """Return True only for explicit HTTP 401/403 authentication errors."""
     status = getattr(exc, "status_code", None)
     if status is None:
+        status = getattr(exc, "status", None)
+    if status is None:
         status = getattr(getattr(exc, "response", None), "status_code", None)
     if status in (401, 403):
         return True
@@ -131,14 +133,23 @@ class CopilotAdapter(OpenAICompatAdapter):
             from .auth import (
                 get_copilot_api_token,
                 invalidate_copilot_cache,
+                is_copilot_api_token,
                 resolve_copilot_token,
             )
 
+            old_key = self.api_key
             invalidate_copilot_cache()
             raw_token, _ = resolve_copilot_token()
             if not raw_token:
                 return False
-            self.api_key = get_copilot_api_token(raw_token) or raw_token
+            exchanged = get_copilot_api_token(raw_token)
+            if not exchanged:
+                return False
+            if exchanged == raw_token and not is_copilot_api_token(raw_token):
+                return False
+            if exchanged == old_key:
+                return False
+            self.api_key = exchanged
             self._client = None
             return True
         except Exception as exc:
@@ -637,6 +648,7 @@ class CopilotAdapter(OpenAICompatAdapter):
         session = await self._get_http_session()
 
         attempts = max(1, int(retries))
+        auth_refreshed = False
         for attempt in range(attempts):
             req_headers = {
                 "Authorization": f"Bearer {self.api_key}",
@@ -646,9 +658,11 @@ class CopilotAdapter(OpenAICompatAdapter):
 
             try:
                 async with session.post(url, json=payload, headers=req_headers) as resp:
-                    if resp.status in (401, 403) and attempt < attempts - 1:
+                    if resp.status in (401, 403) and attempt < attempts - 1 and not auth_refreshed:
                         logger.info("[CopilotAdapter] Token expired on Responses API; refreshing...")
-                        if await self._refresh_auth_locked():
+                        old_key = self.api_key
+                        if await self._refresh_auth_locked() and self.api_key != old_key:
+                            auth_refreshed = True
                             continue
 
                     if resp.status != 200:
@@ -690,7 +704,10 @@ class CopilotAdapter(OpenAICompatAdapter):
                     usage=normalize_usage(data.get("usage")),
                 )
             except Exception as e:
-                if hasattr(e, "status_code") and e.status_code not in (401, 403, 429):
+                status = getattr(e, "status_code", None)
+                if status is None:
+                    status = getattr(e, "status", None)
+                if status is not None and status != 429:
                     raise
                 logger.warning(
                     "[CopilotAdapter] Error on attempt %d/%d: %s",

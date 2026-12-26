@@ -155,6 +155,20 @@ class ScopedToolExecutor:
     def is_tool_allowed(self, tool_name: str) -> bool:
         return is_tool_in_scope(tool_name, self._allowed_tools)
 
+    @staticmethod
+    def _missing_tool_result(call: Dict[str, Any], message: str = "Execution failed or timed out") -> SimpleNamespace:
+        t_name = call.get("tool") or call.get("name") or "?"
+        return SimpleNamespace(
+            tool=t_name,
+            name=t_name,
+            success=False,
+            data=None,
+            output=message,
+            error=message,
+            stderr=message,
+            call_id=call.get("id") or getattr(call, "id", None),
+        )
+
     async def dispatch_tool_calls(
         self,
         tool_calls: Optional[List[Dict[str, Any]]] = None,
@@ -162,9 +176,18 @@ class ScopedToolExecutor:
     ) -> List[Any]:
         calls = tool_calls or []
         if "*" in self._allowed_tools or not self._allowed_tools:
-            if hasattr(self._inner, "dispatch_tool_calls"):
-                return await self._inner.dispatch_tool_calls(tool_calls=calls, **kwargs)
-            return []
+            if not hasattr(self._inner, "dispatch_tool_calls"):
+                return [
+                    self._missing_tool_result(tc, "Inner executor does not implement dispatch_tool_calls")
+                    for tc in calls
+                ]
+            raw_results = await self._inner.dispatch_tool_calls(tool_calls=calls, **kwargs)
+            raw_list = list(raw_results) if raw_results is not None else []
+            results = []
+            for idx, tc in enumerate(calls):
+                res = raw_list[idx] if idx < len(raw_list) else None
+                results.append(self._missing_tool_result(tc) if res is None else res)
+            return results
 
         allowed_calls = []
         rejected_indices = {}
@@ -196,7 +219,8 @@ class ScopedToolExecutor:
             sub_calls = [tc for _, tc in allowed_calls]
             sub_results = await self._inner.dispatch_tool_calls(tool_calls=sub_calls, **kwargs)
             for (idx, _), res in zip(allowed_calls, sub_results or [], strict=False):
-                results_map[idx] = res
+                if res is not None:
+                    results_map[idx] = res
 
         # Re-assemble results in original call order
         final_results = []
@@ -206,17 +230,7 @@ class ScopedToolExecutor:
             elif idx in results_map:
                 final_results.append(results_map[idx])
             else:
-                final_results.append(
-                    SimpleNamespace(
-                        tool=calls[idx].get("tool", "?"),
-                        name=calls[idx].get("tool", "?"),
-                        success=False,
-                        data=None,
-                        output="Execution failed or timed out",
-                        error="Execution failed or timed out",
-                        stderr="Execution failed or timed out",
-                    )
-                )
+                final_results.append(self._missing_tool_result(calls[idx]))
         return final_results
 
     def _shell_blocked_result(self) -> Dict[str, Any]:

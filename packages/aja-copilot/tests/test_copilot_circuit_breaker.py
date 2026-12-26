@@ -1346,3 +1346,218 @@ class TestCopilotStreamingEventsAndResponsesApi:
         assert captured["json"]["input"][0]["content"][0]["text"] == ""
         assert captured["json"]["input"][1] == {"type": "function_call_output", "call_id": "tc_none", "output": ""}
         assert captured["json"]["input"][2] == {"type": "function_call_output", "call_id": "tc_path", "output": '{"p": "foo.py"}'}
+
+    @pytest.mark.anyio
+    async def test_responses_api_403_no_double_post_and_refresh_returns_false_on_unchanged_raw(self):
+        """403 on Responses API must not double-POST when refresh fails or key is unchanged."""
+        from aja_copilot.adapter import CopilotAdapter
+
+        class _Resp403:
+            status = 403
+
+            async def text(self):
+                return "Forbidden"
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        # 1. _refresh_copilot_auth() returns False when exchange falls back to unchanged raw token
+        adapter_raw = CopilotAdapter(api_key="gho_stale_raw", token_is_exchanged=True)
+        sentinel_raw = object()
+        adapter_raw._client = sentinel_raw
+        with (
+            patch("aja_copilot.auth.invalidate_copilot_cache"),
+            patch("aja_copilot.auth.resolve_copilot_token", return_value=("gho_stale_raw", "env")),
+            patch("aja_copilot.auth.get_copilot_api_token", return_value="gho_stale_raw"),
+        ):
+            assert adapter_raw._refresh_copilot_auth() is False
+            assert adapter_raw.api_key == "gho_stale_raw"
+            assert adapter_raw._client is sentinel_raw
+
+        # 2. _refresh_copilot_auth() returns False when exchange fails and returns a *different* raw token
+        adapter_rot_fail = CopilotAdapter(api_key="tid=old;exp=1;proxy-ep=a")
+        sentinel_rot = object()
+        adapter_rot_fail._client = sentinel_rot
+        with (
+            patch("aja_copilot.auth.invalidate_copilot_cache"),
+            patch("aja_copilot.auth.resolve_copilot_token", return_value=("gho_other_raw", "env")),
+            patch("aja_copilot.auth.get_copilot_api_token", return_value="gho_other_raw"),
+        ):
+            assert adapter_rot_fail._refresh_copilot_auth() is False
+            assert adapter_rot_fail.api_key == "tid=old;exp=1;proxy-ep=a"
+            assert adapter_rot_fail._client is sentinel_rot
+
+        # 2b. _refresh_copilot_auth() returns False and preserves _client on unchanged API token
+        adapter_same_jwt = CopilotAdapter(api_key="tid=old;exp=1;proxy-ep=a")
+        sentinel_jwt = object()
+        adapter_same_jwt._client = sentinel_jwt
+        with (
+            patch("aja_copilot.auth.invalidate_copilot_cache"),
+            patch("aja_copilot.auth.resolve_copilot_token", return_value=("tid=old;exp=1;proxy-ep=a", "env")),
+            patch("aja_copilot.auth.get_copilot_api_token", return_value="tid=old;exp=1;proxy-ep=a"),
+        ):
+            assert adapter_same_jwt._refresh_copilot_auth() is False
+            assert adapter_same_jwt._client is sentinel_jwt
+
+        # 3. _refresh_copilot_auth() returns True when exchange yields a fresh API token
+        adapter_ok = CopilotAdapter(api_key="tid=old;exp=1;proxy-ep=a")
+        with (
+            patch("aja_copilot.auth.invalidate_copilot_cache"),
+            patch("aja_copilot.auth.resolve_copilot_token", return_value=("ghu_good", ".env")),
+            patch("aja_copilot.auth.get_copilot_api_token", return_value="tid=new;exp=9;proxy-ep=a"),
+        ):
+            assert adapter_ok._refresh_copilot_auth() is True
+            assert adapter_ok.api_key == "tid=new;exp=9;proxy-ep=a"
+
+        # 4. _chat_responses_api() sends only 1 POST on 403 when _refresh_auth_locked returns True with unchanged key
+        adapter_same = CopilotAdapter(api_key="same-key", token_is_exchanged=True)
+        post_same = MagicMock(side_effect=lambda *a, **kw: _Resp403())
+        session_same = MagicMock(post=post_same)
+        with (
+            patch.object(adapter_same, "_get_http_session", new_callable=AsyncMock, return_value=session_same),
+            patch.object(adapter_same, "_refresh_auth_locked", new_callable=AsyncMock, return_value=True) as ref_same,
+        ):
+            with pytest.raises(RuntimeError, match="403"):
+                await adapter_same._chat_responses_api(
+                    model="claude-3.5-sonnet",
+                    messages=[{"role": "user", "content": "hi"}],
+                    system="",
+                    tools=None,
+                    temperature=None,
+                    extra_body=None,
+                    retries=3,
+                )
+        assert post_same.call_count == 1
+        assert ref_same.call_count == 1
+
+        # 5. _chat_responses_api() sends only 1 POST on 403 when _refresh_auth_locked returns False
+        adapter_fail = CopilotAdapter(api_key="stale-key", token_is_exchanged=True)
+        post_fail = MagicMock(side_effect=lambda *a, **kw: _Resp403())
+        session_fail = MagicMock(post=post_fail)
+        with (
+            patch.object(adapter_fail, "_get_http_session", new_callable=AsyncMock, return_value=session_fail),
+            patch.object(adapter_fail, "_refresh_auth_locked", new_callable=AsyncMock, return_value=False) as ref_fail,
+        ):
+            with pytest.raises(RuntimeError, match="403"):
+                await adapter_fail._chat_responses_api(
+                    model="claude-3.5-sonnet",
+                    messages=[{"role": "user", "content": "hi"}],
+                    system="",
+                    tools=None,
+                    temperature=None,
+                    extra_body=None,
+                    retries=3,
+                )
+        assert post_fail.call_count == 1
+        assert ref_fail.call_count == 1
+
+        # 6. _chat_responses_api() retries once (2 POSTs total) when refresh returns a genuinely new key
+        adapter_new = CopilotAdapter(api_key="old-key", token_is_exchanged=True)
+        post_new = MagicMock(side_effect=lambda *a, **kw: _Resp403())
+        session_new = MagicMock(post=post_new)
+
+        async def _swap_key():
+            adapter_new.api_key = "new-key"
+            return True
+
+        with (
+            patch.object(adapter_new, "_get_http_session", new_callable=AsyncMock, return_value=session_new),
+            patch.object(adapter_new, "_refresh_auth_locked", side_effect=_swap_key) as ref_new,
+        ):
+            with pytest.raises(RuntimeError, match="403"):
+                await adapter_new._chat_responses_api(
+                    model="claude-3.5-sonnet",
+                    messages=[{"role": "user", "content": "hi"}],
+                    system="",
+                    tools=None,
+                    temperature=None,
+                    extra_body=None,
+                    retries=3,
+                )
+        assert post_new.call_count == 2
+        assert ref_new.call_count == 1
+
+        # 7. _chat_responses_api() handles 429 -> 403 -> refreshed 200
+        class _RespAny:
+            def __init__(self, status: int, body=None, text: str = ""):
+                self.status = status
+                self._body = body or {}
+                self._text = text
+
+            async def text(self):
+                return self._text
+
+            async def json(self):
+                return self._body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        adapter_mix = CopilotAdapter(api_key="old-key", token_is_exchanged=True)
+        seq = [
+            _RespAny(429, text="rate limited"),
+            _RespAny(403, text="expired"),
+            _RespAny(200, body={"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}),
+        ]
+        seen_auth = []
+
+        def _post_seq(url, json=None, headers=None):
+            seen_auth.append(headers["Authorization"])
+            return seq.pop(0)
+
+        async def _swap_mix():
+            adapter_mix.api_key = "fresh-key"
+            return True
+
+        session_mix = MagicMock(post=MagicMock(side_effect=_post_seq))
+        with (
+            patch.object(adapter_mix, "_get_http_session", new_callable=AsyncMock, return_value=session_mix),
+            patch.object(adapter_mix, "_refresh_auth_locked", side_effect=_swap_mix) as ref_mix,
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            out_mix = await adapter_mix._chat_responses_api(
+                model="claude-3.5-sonnet",
+                messages=[{"role": "user", "content": "hi"}],
+                system="",
+                tools=None,
+                temperature=None,
+                extra_body=None,
+                retries=3,
+            )
+        assert out_mix.content == "ok"
+        assert seen_auth == ["Bearer old-key", "Bearer old-key", "Bearer fresh-key"]
+        assert ref_mix.call_count == 1
+
+        # 8. aiohttp ClientResponseError(status=403) fails immediately (no retry loop) and counts as auth error
+        import aiohttp
+        from yarl import URL
+        from aja_copilot.adapter import _is_auth_error
+
+        adapter_cre = CopilotAdapter(api_key="stale-key", token_is_exchanged=True)
+        req_info = aiohttp.RequestInfo(url=URL("https://example.com"), method="POST", headers={})
+        cre_403 = aiohttp.ClientResponseError(req_info, (), status=403, message="Forbidden")
+        assert _is_auth_error(cre_403) is True
+        post_cre = MagicMock(side_effect=cre_403)
+        session_cre = MagicMock(post=post_cre)
+        with (
+            patch.object(adapter_cre, "_get_http_session", new_callable=AsyncMock, return_value=session_cre),
+            patch("asyncio.sleep", new_callable=AsyncMock) as sleep_cre,
+        ):
+            with pytest.raises(aiohttp.ClientResponseError):
+                await adapter_cre._chat_responses_api(
+                    model="claude-3.5-sonnet",
+                    messages=[{"role": "user", "content": "hi"}],
+                    system="",
+                    tools=None,
+                    temperature=None,
+                    extra_body=None,
+                    retries=3,
+                )
+        assert post_cre.call_count == 1
+        assert sleep_cre.call_count == 0

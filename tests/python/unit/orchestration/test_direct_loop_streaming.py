@@ -532,3 +532,169 @@ async def test_direct_loop_usage_only_stream_returns_empty_response_with_usage()
         "completion_tokens": 0,
         "total_tokens": 7,
     }
+
+
+@pytest.mark.anyio
+async def test_direct_loop_short_dispatch_results_single_and_multi_tool():
+    """Short or None dispatch_tool_calls() results must produce structured errors, never StopIteration."""
+    from aja.orchestration.tools.scoped import ScopedToolExecutor
+
+    class _ShortExecutor:
+        def __init__(self, mode: str):
+            self.mode = mode
+
+        async def dispatch_tool_calls(self, tool_calls=None, **kw):
+            if self.mode == "empty":
+                return []
+            if self.mode == "none":
+                return None
+            # Return only 1 result for a multi-tool call
+            tc0 = tool_calls[0]
+            return [SimpleNamespace(tool=tc0["tool"], success=True, data="ok-0", error=None)]
+
+    for mode, requested, expected_ok, expected_err in [
+        (
+            "empty",
+            [{"id": "c1", "name": "ping", "arguments": "{}"}],
+            0,
+            1,
+        ),
+        (
+            "none",
+            [{"id": "c1", "name": "ping", "arguments": "{}"}],
+            0,
+            1,
+        ),
+        (
+            "partial",
+            [
+                {"id": "c1", "name": "ping", "arguments": "{}"},
+                {"id": "c2", "name": "ping", "arguments": "{}"},
+                {"id": "c3", "name": "ping", "arguments": "{}"},
+            ],
+            1,
+            2,
+        ),
+    ]:
+        turn = 0
+        tool_results = []
+
+        class _MultiCallGateway:
+            async def chat(self, **kw):
+                nonlocal turn
+                turn += 1
+                if turn == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": requested,
+                    }
+                return {"content": "recovered", "tool_calls": []}
+
+        history = [{"role": "user", "content": "run tools"}]
+        kwargs = _loop_kwargs()
+        kwargs["executor"] = _ShortExecutor(mode)
+        res = await run_direct_loop(
+            "run tools",
+            gateway=_MultiCallGateway(),
+            session_history=history,
+            hooks=DirectLoopHooks(on_tool_result=tool_results.append),
+            **kwargs,
+        )
+
+        assert res["status"] == "completed", f"mode={mode}: {res}"
+        assert len(tool_results) == len(requested), f"mode={mode}"
+        assert sum(1 for r in tool_results if r.success) == expected_ok, f"mode={mode}"
+        assert sum(1 for r in tool_results if not r.success and "did not return a result" in (r.error or "")) == expected_err, f"mode={mode}"
+        tool_msgs = [m for m in history if m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == [tc["id"] for tc in requested]
+
+    # ScopedToolExecutor wildcard branch also pads short / None / missing dispatch_tool_calls
+    scoped_short = ScopedToolExecutor(_ShortExecutor("partial"), allowed_tools=["*"])
+    out_short = await scoped_short.dispatch_tool_calls(
+        tool_calls=[
+            {"id": "a", "tool": "t1", "args": {}},
+            {"id": "b", "tool": "t2", "args": {}},
+        ]
+    )
+    assert len(out_short) == 2
+    assert out_short[0].success is True
+    assert out_short[1].success is False
+    assert out_short[1].tool == "t2"
+
+    scoped_missing = ScopedToolExecutor(SimpleNamespace(), allowed_tools=["*"])
+    out_missing = await scoped_missing.dispatch_tool_calls(
+        tool_calls=[{"id": "x", "tool": "t1", "args": {}}]
+    )
+    assert len(out_missing) == 1
+    assert out_missing[0].success is False
+    assert "does not implement" in out_missing[0].error
+
+    # Wildcard branch replaces embedded None element with structured error
+    class _NoneElemExecutor:
+        async def dispatch_tool_calls(self, tool_calls=None, **kw):
+            return [SimpleNamespace(tool="t1", success=True, data="ok", error=None), None]
+
+    scoped_none_elem = ScopedToolExecutor(_NoneElemExecutor(), allowed_tools=["*"])
+    out_none_elem = await scoped_none_elem.dispatch_tool_calls(
+        tool_calls=[
+            {"id": "n1", "name": "t1", "args": {}},
+            {"id": "n2", "name": "t2", "args": {}},
+        ]
+    )
+    assert len(out_none_elem) == 2
+    assert out_none_elem[0].success is True
+    assert out_none_elem[1].success is False
+    assert out_none_elem[1].tool == "t2"
+    assert out_none_elem[1].call_id == "n2"
+
+    # Non-wildcard branch also replaces None/short results with call_id and name fallback
+    scoped_narrow = ScopedToolExecutor(_ShortExecutor("empty"), allowed_tools=["read_file"])
+    out_narrow = await scoped_narrow.dispatch_tool_calls(
+        tool_calls=[{"id": "rw1", "name": "read_file", "args": {}}]
+    )
+    assert len(out_narrow) == 1
+    assert out_narrow[0].success is False
+    assert out_narrow[0].tool == "read_file"
+    assert out_narrow[0].call_id == "rw1"
+
+    # ladder_verify=True + probe_overrides + short [None] return in run_direct_loop
+    import json as _json
+
+    probe_turn = 0
+    probe_results = []
+
+    class _ProbeGateway:
+        async def chat(self, **kw):
+            nonlocal probe_turn
+            probe_turn += 1
+            if probe_turn == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "p1", "name": "ping", "arguments": "{}"},
+                        {"id": "p2", "name": "write_file", "arguments": _json.dumps({"path": "bad.py", "content": "def x(:\n"})},
+                        {"id": "p3", "name": "ping", "arguments": "{}"},
+                    ],
+                }
+            return {"content": "probe-recovered", "tool_calls": []}
+
+    class _SingleNoneExec:
+        async def dispatch_tool_calls(self, tool_calls=None, **kw):
+            return [None]
+
+    probe_history = [{"role": "user", "content": "go"}]
+    probe_kwargs = _loop_kwargs()
+    probe_kwargs["executor"] = _SingleNoneExec()
+    probe_kwargs["ladder_verify"] = True
+    probe_res = await run_direct_loop(
+        "go",
+        gateway=_ProbeGateway(),
+        session_history=probe_history,
+        hooks=DirectLoopHooks(on_tool_result=probe_results.append),
+        **probe_kwargs,
+    )
+    assert probe_res["status"] == "completed"
+    assert len(probe_results) == 3
+    assert all(not r.success for r in probe_results)
+    assert "Probe Pre-Write Syntax Failure" in (probe_results[1].error or "")
+    assert [m["tool_call_id"] for m in probe_history if m.get("role") == "tool"] == ["p1", "p2", "p3"]

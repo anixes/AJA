@@ -39,6 +39,7 @@ import sys
 from pathlib import Path
 import re
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 import uuid
 import contextlib
@@ -1085,7 +1086,6 @@ async def run_direct_loop(
             probe_overrides: Dict[int, Any] = {}
             if ladder_verify or auto_verify:
                 from aja.orchestration.verification_runner import probe_shell_command, probe_python_snippet
-                from types import SimpleNamespace
 
                 for idx, call in enumerate(formatted_calls):
                     t_name_lower = (call.get("tool") or "").lower()
@@ -1141,11 +1141,12 @@ async def run_direct_loop(
                         except Exception as j_err:
                             logger.debug("Failed to append tool_intent to journal: %s", j_err)
 
-                dispatched_results = await executor.dispatch_tool_calls(
+                raw_dispatched = await executor.dispatch_tool_calls(
                     tool_calls=calls_to_dispatch,
                     trace_id=trace_id_getter(),
                     dry_run=dry_run,
                 )
+                dispatched_results = list(raw_dispatched) if raw_dispatched is not None else []
 
                 if run_journal and run_id:
                     for res in dispatched_results:
@@ -1166,11 +1167,34 @@ async def run_direct_loop(
             # Recombine results in original call order
             results = []
             disp_iter = iter(dispatched_results)
-            for idx in range(len(formatted_calls)):
+            for idx, call in enumerate(formatted_calls):
                 if idx in probe_overrides:
                     results.append(probe_overrides[idx])
                 else:
-                    results.append(next(disp_iter))
+                    res = next(disp_iter, None)
+                    if res is None:
+                        t_name = call.get("tool") or call.get("name") or "?"
+                        t_call_id = (
+                            std_tool_calls[idx]["id"]
+                            if idx < len(std_tool_calls)
+                            else call.get("id")
+                        )
+                        err_msg = (
+                            f"Tool '{t_name}' did not return a result "
+                            "(executor returned fewer results than requested tool calls)."
+                        )
+                        logger.warning("[DirectLoop] %s", err_msg)
+                        res = SimpleNamespace(
+                            tool=t_name,
+                            name=t_name,
+                            success=False,
+                            data=None,
+                            output=err_msg,
+                            error=err_msg,
+                            stderr=err_msg,
+                            call_id=t_call_id,
+                        )
+                    results.append(res)
             for idx, r in enumerate(results):
                 if hooks.on_tool_result:
                     hooks.on_tool_result(r)
