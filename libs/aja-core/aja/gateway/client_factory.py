@@ -24,6 +24,10 @@ except ImportError:
 # Thread/loop-safe client cache keyed by (base_url, api_key, id(event_loop)) -> (loop_weakref, client)
 _CLIENT_CACHE: Dict[Tuple[str, str, int], Tuple[weakref.ref, Any]] = {}
 
+# Shared sentinel used when a local or unauthenticated OpenAI-compatible endpoint
+# requires a non-empty api_key string.
+PLACEHOLDER_API_KEY = "no-key-required"
+
 
 def llm_timeout_s() -> float:
     """Return per-request LLM timeout in seconds from environment knob or default 120s."""
@@ -167,7 +171,7 @@ def get_async_openai_client(
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
 
-    resolved_key = api_key or "dummy-local-key"
+    resolved_key = api_key or PLACEHOLDER_API_KEY
     cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
 
     existing = _CLIENT_CACHE.get(cache_key)
@@ -179,7 +183,7 @@ def get_async_openai_client(
         _close_client_safely(cached_client, loop_ref)
 
     headers = {
-        "HTTP-Referer": "https://github.com/aja",
+        "HTTP-Referer": "https://github.com/anixes/AJA",
         "X-Title": "AJA Swarm Toolkit",
     }
     if extra_headers:
@@ -205,7 +209,7 @@ async def aclose_cached_client(base_url: str, api_key: Optional[str] = None) -> 
     except RuntimeError:
         return
 
-    resolved_key = api_key or "dummy-local-key"
+    resolved_key = api_key or PLACEHOLDER_API_KEY
     cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
     entry = _CLIENT_CACHE.pop(cache_key, None)
     if entry is None:

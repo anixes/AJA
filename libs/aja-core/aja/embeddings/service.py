@@ -193,8 +193,19 @@ def _fastembed_available() -> bool:
         return False
 
 
+def _resolve_llama_cpp_embed_url() -> str:
+    """Resolve the llama.cpp embeddings endpoint, deriving from LLAMA_CPP_URL if unset."""
+    explicit = (os.getenv("LLAMA_CPP_EMBED_URL") or "").strip()
+    if explicit:
+        return explicit
+    base = (os.getenv("LLAMA_CPP_URL") or "http://localhost:8080/v1").strip().rstrip("/")
+    if base.lower().endswith("/v1"):
+        return f"{base}/embeddings"
+    return f"{base}/v1/embeddings"
+
+
 def _llama_cpp_available() -> bool:
-    url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")
+    url = _resolve_llama_cpp_embed_url()
     now = time.monotonic()
     with _LLAMA_PROBE_LOCK:
         entry = _LLAMA_PROBE_CACHE.get(url)
@@ -762,7 +773,7 @@ class EmbeddingService:
                 _MODEL_LOADED = bool(_LOADED_BACKENDS)
 
     def _compute_embed_llama_cpp(self, text: str) -> Optional[List[float]]:
-        url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")
+        url = _resolve_llama_cpp_embed_url()
         try:
             req = urllib.request.Request(
                 url,

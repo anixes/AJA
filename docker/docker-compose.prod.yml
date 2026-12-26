@@ -16,8 +16,8 @@ services:
     volumes:
       # Persistent LanceDB, event store, and baton data
       - aja-prod-data:/data/aja
-      # Mount project configuration (create ../aja.json or point to ./aja.vps.json)
-      - ../aja.json:/app/aja.json:ro
+      # Mount VPS configuration (no npx MCP servers in the Node-less image)
+      - ../docker/aja.vps.json:/app/aja.json:ro
       # (Optional) Mount target project repositories to be managed by AJA
       # - /var/www/my-project:/workspace/my-project
     healthcheck:

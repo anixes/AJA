@@ -167,19 +167,25 @@ async def test_gateway_chat_rate_limit_does_not_prune():
 def test_copilot_model_limit_resolution():
     from aja.orchestration.context_window import resolve_model_limit
 
-    # When provider is Copilot, limit must be capped at Copilot ceiling (12,288 * 0.8 = 9830)
-    # even if model string is claude-3-5-sonnet (200k) or gpt-4o (128k)
+    # Bare "copilot" no longer imposes a blanket 12,288 ceiling; each model
+    # resolves to its real context window (with the 80% safety fraction).
     copilot_claude = resolve_model_limit(model="claude-3-5-sonnet", provider="copilot")
-    assert copilot_claude == int(12_288 * 0.8)
+    assert copilot_claude == int(200_000 * 0.8)
 
     copilot_gpt4o = resolve_model_limit(model="gpt-4o", provider="copilot")
-    assert copilot_gpt4o == int(12_288 * 0.8)
+    assert copilot_gpt4o == int(128_000 * 0.8)
+
+    copilot_gpt41 = resolve_model_limit(model="gpt-4.1", provider="copilot")
+    assert copilot_gpt41 == int(128_000 * 0.8)
+
+    copilot_gpt54 = resolve_model_limit(model="gpt-5.4-nano", provider="copilot")
+    assert copilot_gpt54 == int(400_000 * 0.8)
 
     # When provider is not Copilot, the full model context window applies
     anthropic_claude = resolve_model_limit(model="claude-3-5-sonnet", provider="anthropic")
     assert anthropic_claude == int(200_000 * 0.8)
 
-    # If the model itself has a smaller limit than Copilot (e.g. gpt-4 with 8192), smaller limit applies
+    # Smaller models (e.g. gpt-4 with 8192) still resolve to their smaller limit
     copilot_gpt4 = resolve_model_limit(model="gpt-4", provider="copilot")
     assert copilot_gpt4 == int(8_192 * 0.8)
 

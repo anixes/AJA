@@ -2,7 +2,7 @@
 
 **Capability**: Cron-scheduled research missions with report delivery
 **Difficulty**: Intermediate
-**Prerequisites**: Telegram bot token + your user ID in the allowlist (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`); `aja serve` running continuously
+**Prerequisites**: Telegram bot token + your user ID in the allowlist (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`; plural alias `TELEGRAM_ALLOWED_USER_IDS` also accepted); `aja serve` running continuously
 
 ## Objective
 
@@ -49,6 +49,6 @@ CronScheduler parses the 5-field cron expression and spawns a mission on schedul
 ## Troubleshooting
 
 - **No message**: confirm `aja serve` was alive at fire time; missed ticks do not replay.
-- **Auth denied in Telegram**: your user ID must be in `TELEGRAM_ALLOWED_USER_IDS`.
+- **Auth denied in Telegram**: your user ID must be in `TELEGRAM_ALLOWED_USER_ID` (or `TELEGRAM_ALLOWED_USER_IDS`).
 - **Job times out on slow networks**: raise `AJA_JOB_TIMEOUT_S` above the default 600.
 - **Duplicate jobs**: list scheduled jobs first before re-adding the same cron entry.

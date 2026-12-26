@@ -1148,9 +1148,25 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning("Failed to build WebApp button: %s", e)
 
+        try:
+            from aja.api.bridge import resolve_bridge_bind
+
+            host, port = resolve_bridge_bind()
+        except (Exception, SystemExit):
+            host = os.getenv("AJA_BRIDGE_HOST", "127.0.0.1")
+            try:
+                port = int(os.getenv("AJA_BRIDGE_PORT", "8000"))
+            except ValueError:
+                port = 8000
+        host = (host or "").strip() or "127.0.0.1"
+        display_host = "localhost" if host in ("0.0.0.0", "::", "127.0.0.1", "::1") else host
+        if ":" in display_host and not display_host.startswith("["):
+            display_host = f"[{display_host}]"
+        local_url = f"http://{display_host}:{port}/app"
+
         await self.send_message(
             str(chat_id),
-            "⚡ *AJA Mission Control*\n\nLocal Web Dashboard is active at:\n`http://localhost:8000/app`\n\n_To enable Telegram Mini App modal inside this chat, set `AJA_WEBAPP_URL=https://...` (via Cloudflare tunnel, ngrok, or domain SSL)._",
+            f"⚡ *AJA Mission Control*\n\nLocal Web Dashboard is active at:\n`{local_url}`\n\n_To enable Telegram Mini App modal inside this chat, set `AJA_WEBAPP_URL=https://...` (via Cloudflare tunnel, ngrok, or domain SSL)._",
             parse_mode=ParseMode.MARKDOWN,
         )
 

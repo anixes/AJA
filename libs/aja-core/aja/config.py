@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-import platformdirs
 
 from aja.config_schema import AJAConfig
+from aja.gateway.client_factory import PLACEHOLDER_API_KEY
 from aja.paths import AJAPaths
 
 # Load environment variables from .env file cleanly without clobbering explicit process env vars.
@@ -30,7 +30,7 @@ def find_project_root() -> Path:
             return current
         current = current.parent
     # Installed-wheel fallback: use the user data directory as the project root
-    return Path(platformdirs.user_data_dir("AJA", "Anixes"))
+    return AJAPaths.get_data_dir()
 
 
 def _load_env_files(project_root: Path) -> None:
@@ -57,12 +57,27 @@ if bot_token:
     os.environ.setdefault("TELEGRAM_BOT_TOKEN", bot_token)
     os.environ.setdefault("TELEGRAM_TOKEN", bot_token)
 
-# One-way sync: ALLOWED_USER_ID can default destination CHAT_ID,
+def _read_telegram_allowlist() -> str | None:
+    for env_name in ("TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_ALLOWED_USER_IDS"):
+        raw = (os.environ.get(env_name) or "").strip()
+        if raw:
+            return raw
+    return None
+
+
+# One-way sync: ALLOWED_USER_ID(S) can default destination CHAT_ID,
 # but an untrusted notification CHAT_ID must NEVER grant authorization into ALLOWED_USER_ID!
-allowed_user = os.environ.get("TELEGRAM_ALLOWED_USER_ID")
-if allowed_user and not os.environ.get("TELEGRAM_CHAT_ID"):
-    primary_chat = allowed_user.split(",")[0].strip()
-    os.environ.setdefault("TELEGRAM_CHAT_ID", primary_chat)
+allowed_user = _read_telegram_allowlist()
+if allowed_user:
+    if not (os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "").strip():
+        os.environ["TELEGRAM_ALLOWED_USER_ID"] = allowed_user
+    if not (os.environ.get("TELEGRAM_CHAT_ID") or "").strip():
+        primary_chat = next(
+            (part.strip() for part in allowed_user.split(",") if part.strip()),
+            "",
+        )
+        if primary_chat:
+            os.environ["TELEGRAM_CHAT_ID"] = primary_chat
 
 logger = logging.getLogger(__name__)
 AJA_DIVERSITY_BETA = True
@@ -77,7 +92,7 @@ def _get_data_dir() -> Path:
     if local_dir.exists():
         return local_dir.resolve()
 
-    return Path(platformdirs.user_data_dir("AJA", "Anixes"))
+    return AJAPaths.get_data_dir()
 
 
 DATA_DIR = _get_data_dir()
@@ -184,12 +199,12 @@ AJA_VISION_MODEL = os.getenv(
 
 # Telegram Configuration
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-TELEGRAM_ALLOWED_USER_ID = os.getenv("TELEGRAM_ALLOWED_USER_ID")
+TELEGRAM_ALLOWED_USER_ID = _read_telegram_allowlist()
 
 # Model API Keys
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
 # Local LLM (Llama Gold)
-LLAMA_CPP_URL = os.getenv("LLAMA_CPP_URL", "http://localhost:8080/v1")
-LLAMA_CPP_API_KEY = os.getenv("LLAMA_CPP_API_KEY", "local-secret")
+LLAMA_CPP_URL = (os.getenv("LLAMA_CPP_URL") or "").strip() or "http://localhost:8080/v1"
+LLAMA_CPP_API_KEY = (os.getenv("LLAMA_CPP_API_KEY") or "").strip() or PLACEHOLDER_API_KEY

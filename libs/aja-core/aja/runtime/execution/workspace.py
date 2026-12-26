@@ -179,7 +179,7 @@ class WorkspaceManager:
         def _ignore_patterns(path, names):
             ignore_set = {
                 ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache", ".mypy_cache",
-                "node_modules", "target", ".pytest-tmp", ".pytest-aja", ".pytest-agentx",
+                "node_modules", "target", ".pytest-tmp", ".pytest-aja",
                 ".gsd", "temp_batons", ".aja", "workspaces", "graphify-out", ".understand-anything",
                 "packages", "docker", "docs", "external", "logs", "scratch", "real_world_e2e_env"
             }
@@ -194,8 +194,8 @@ class WorkspaceManager:
         
         if not (execution_root / ".git").exists() and shutil.which("git"):
             self._run_git(execution_root, ["init"])
-            self._run_git(execution_root, ["config", "user.email", "test@example.com"])
-            self._run_git(execution_root, ["config", "user.name", "Test"])
+            self._run_git(execution_root, ["config", "user.email", "aja@local"])
+            self._run_git(execution_root, ["config", "user.name", "AJA Runtime"])
             self._run_git(execution_root, ["add", "-A"])
             self._run_git(execution_root, ["commit", "-m", "init"])
 

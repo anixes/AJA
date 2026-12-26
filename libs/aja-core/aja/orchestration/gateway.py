@@ -27,6 +27,7 @@ except ImportError:
 
 from aja.config import DATA_DIR
 from aja.gateway.client_factory import (
+    PLACEHOLDER_API_KEY,
     aclose_cached_client,
     backoff_sleep,
     backoff_sleep_seconds,
@@ -54,8 +55,23 @@ _backoff_sleep = backoff_sleep
 PROJECT_ROOT = find_project_root()
 
 
+def _apply_provider_env_overrides(providers: Dict[str, str]) -> Dict[str, str]:
+    """Overlay runtime environment URL overrides on top of provider defaults."""
+    resolved = dict(providers)
+    env_overrides = {
+        "llama_cpp": os.getenv("LLAMA_CPP_URL"),
+        "ollama": os.getenv("OLLAMA_URL"),
+        "lm_studio": os.getenv("LM_STUDIO_URL"),
+        "anthropic": os.getenv("ANTHROPIC_BASE_URL"),
+    }
+    for key, val in env_overrides.items():
+        if val and val.strip():
+            resolved[key] = val.strip()
+    return resolved
+
+
 def load_providers() -> Dict[str, str]:
-    """Load provider definitions from providers.json, checking standard locations."""
+    """Load provider definitions from providers.json, overlaying env overrides."""
     search_paths = [
         Path.cwd() / "providers.json",
         PROJECT_ROOT / "providers.json",
@@ -66,24 +82,25 @@ def load_providers() -> Dict[str, str]:
             if path.exists():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if "google" in data or "openai" in data:
-                    return data
+                    return _apply_provider_env_overrides(data)
         except Exception:
             continue
 
-    return {
+    return _apply_provider_env_overrides({
         "nvidia": "https://integrate.api.nvidia.com/v1",
         "groq": "https://api.groq.com/openai/v1",
         "together": "https://api.together.xyz/v1",
         "openrouter": "https://openrouter.ai/api/v1",
         "openai": "https://api.openai.com/v1",
-        "llama_cpp": os.getenv("LLAMA_CPP_URL", "http://localhost:8080/v1"),
-        "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434/v1"),
+        "llama_cpp": "http://localhost:8080/v1",
+        "ollama": "http://localhost:11434/v1",
+        "lm_studio": "http://localhost:1234/v1",
         "google": "https://generativelanguage.googleapis.com/v1beta/openai",
         "anthropic": "https://api.anthropic.com",
         "copilot": "https://api.githubcopilot.com",
         "gate": "https://gateway.constellationgate.ai/v1",
         "constellation": "https://gateway.constellationgate.ai/v1",
-    }
+    })
 
 
 def normalize_google_model(model: str) -> str:
@@ -184,7 +201,8 @@ class LLMGateway:
         )
         cfg = load_config()
         self.provider = (provider or cfg.get("provider", "openrouter")).lower()
-        self.base_url = (base_url or self.PROVIDERS.get(self.provider, "")).rstrip("/")
+        providers = load_providers() if self.PROVIDERS is LLMGateway.PROVIDERS else _apply_provider_env_overrides(self.PROVIDERS)
+        self.base_url = (base_url or providers.get(self.provider, "")).rstrip("/")
         cfg_provider = cfg.get("provider", "").lower()
 
         if api_key:
@@ -206,7 +224,7 @@ class LLMGateway:
                 resolve_copilot_token,
             )
 
-            raw_token = raw_key if (raw_key and raw_key != "no-key-required") else ""
+            raw_token = raw_key if (raw_key and raw_key != PLACEHOLDER_API_KEY) else ""
             if not raw_token:
                 raw_token, _ = resolve_copilot_token()
 
@@ -217,23 +235,24 @@ class LLMGateway:
                 # does not perform a duplicate token exchange on construction.
                 self._copilot_token_exchanged = True
             else:
-                self.api_key = "no-key-required"
+                self.api_key = PLACEHOLDER_API_KEY
 
             copilot_headers = copilot_request_headers(is_agent_turn=True)
             self.extra_headers = {**copilot_headers, **self.extra_headers}
         elif self.provider == "openai":
-            self.api_key = raw_key or os.getenv("OPENAI_API_KEY", "no-key-required")
+            self.api_key = raw_key or os.getenv("OPENAI_API_KEY") or PLACEHOLDER_API_KEY
         elif self.provider == "openrouter":
-            self.api_key = raw_key or os.getenv("OPENROUTER_API_KEY", "no-key-required")
+            self.api_key = raw_key or os.getenv("OPENROUTER_API_KEY") or PLACEHOLDER_API_KEY
         elif self.provider in ("gate", "constellation"):
             self.api_key = (
                 raw_key
                 or os.getenv("GATE_API_KEY")
                 or os.getenv("GATEWAY_KEY")
-                or os.getenv("CONSTELLATION_API_KEY", "no-key-required")
+                or os.getenv("CONSTELLATION_API_KEY")
+                or PLACEHOLDER_API_KEY
             )
         elif not raw_key:
-            self.api_key = "no-key-required"
+            self.api_key = PLACEHOLDER_API_KEY
         else:
             self.api_key = raw_key
 

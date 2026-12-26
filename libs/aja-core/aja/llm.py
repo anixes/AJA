@@ -622,7 +622,9 @@ class LlamaCppModelProvider(BaseModelProvider):
         messages: List[Dict[str, str]], 
         tools: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
-        api_key = self.config.get("api_key") or os.getenv("LLAMA_CPP_API_KEY", "no-key-needed")
+        from aja.gateway.client_factory import PLACEHOLDER_API_KEY
+
+        api_key = self.config.get("api_key") or (os.getenv("LLAMA_CPP_API_KEY") or "").strip() or PLACEHOLDER_API_KEY
         base_url = self.config.get("base_url")
         model = self.config.get("model", "gemma-4-e2b")
         temperature = self.config.get("temperature")

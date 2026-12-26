@@ -8,7 +8,21 @@ from datetime import datetime, timezone, timedelta
 NOTIFICATIONS_ENABLED = os.environ.get("AJA_NOTIFICATIONS_ENABLED", "True").lower() in ("true", "1", "yes")
 MAX_NOTIFICATIONS_PER_MINUTE = 10
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_ALLOWED_USER_ID", "")
+def _first_telegram_id(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return next((part.strip() for part in raw.split(",") if part.strip()), "")
+
+
+def _pick_telegram_allowlist() -> str:
+    for env_name in ("TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_ALLOWED_USER_IDS"):
+        val = (os.environ.get(env_name) or "").strip()
+        if _first_telegram_id(val):
+            return val
+    return ""
+
+
+TELEGRAM_CHAT_ID = _pick_telegram_allowlist()
 
 # Rate Limiting State
 _notification_timestamps = []
@@ -39,10 +53,14 @@ def _can_send(event_type: str, message: str) -> bool:
 
 def _send_telegram(message: str):
     token = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN") or TELEGRAM_BOT_TOKEN
-    raw_chat_id = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_ALLOWED_USER_ID") or TELEGRAM_CHAT_ID
-    if not token or not raw_chat_id:
+    chat_id = (
+        _first_telegram_id(os.environ.get("TELEGRAM_CHAT_ID"))
+        or _first_telegram_id(os.environ.get("TELEGRAM_ALLOWED_USER_ID"))
+        or _first_telegram_id(os.environ.get("TELEGRAM_ALLOWED_USER_IDS"))
+        or _first_telegram_id(TELEGRAM_CHAT_ID)
+    )
+    if not token or not chat_id:
         return
-    chat_id = raw_chat_id.split(",")[0].strip()
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,

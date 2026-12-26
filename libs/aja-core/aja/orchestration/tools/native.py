@@ -1484,8 +1484,33 @@ class NativeToolRegistry:
             return "Error: No command provided to run_shell_command."
         
         # Intercept shell inspection of internal memory or vault paths
-        cmd_lower = cmd.lower()
-        if any(marker in cmd_lower for marker in ("~/.aja", ".aja/", "anixes/aja", "obsidian_vault", "vault/")):
+        cmd_norm = cmd.replace("\\", "/").lower()
+        protected_markers = ("~/.aja", ".aja/", "obsidian_vault")
+        is_protected_path = any(marker in cmd_norm for marker in protected_markers)
+        if not is_protected_path:
+            try:
+                from aja.config import DATA_DIR
+                from aja.paths import AJAPaths
+
+                for candidate in (DATA_DIR, AJAPaths.get_vault_path()):
+                    resolved = (
+                        str(Path(candidate).expanduser().resolve())
+                        .replace("\\", "/")
+                        .rstrip("/")
+                        .lower()
+                    )
+                    if len(resolved) > 4:
+                        path_re = re.compile(
+                            r"(?:^|[\s'\"`=:;,(])"
+                            + re.escape(resolved)
+                            + r"(?:$|[/\s'\"`;|&)<>])"
+                        )
+                        if path_re.search(cmd_norm):
+                            is_protected_path = True
+                            break
+            except Exception:
+                pass
+        if is_protected_path:
             return (
                 "Notice: Direct shell inspection or manipulation of AJA internal memory paths is restricted. "
                 "Please use the dedicated memory tools instead: search_vault, read_memory_note, record_memory, or vault_health."
@@ -1936,7 +1961,10 @@ class NativeToolRegistry:
             return "Error: 'message' parameter is required for sending a Telegram message."
 
         token = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_TOKEN")
-        allowed_config = os.environ.get("TELEGRAM_ALLOWED_USER_ID") or ""
+        allowed_config = (
+            (os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "").strip()
+            or (os.environ.get("TELEGRAM_ALLOWED_USER_IDS") or "").strip()
+        )
         allowed_ids = [cid.strip() for cid in allowed_config.split(",") if cid.strip()]
         dest_chat = os.environ.get("TELEGRAM_CHAT_ID")
         if dest_chat:
@@ -1952,7 +1980,7 @@ class NativeToolRegistry:
         if not allowed_ids:
             return (
                 "Error: Telegram chat/user ID not configured. Please specify a chat_id or set "
-                "TELEGRAM_ALLOWED_USER_ID (or TELEGRAM_CHAT_ID) in your environment or .env file."
+                "TELEGRAM_ALLOWED_USER_ID (or TELEGRAM_ALLOWED_USER_IDS / TELEGRAM_CHAT_ID) in your environment or .env file."
             )
 
         if chat_id:

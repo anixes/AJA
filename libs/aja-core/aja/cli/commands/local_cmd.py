@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING, Optional
 
 from rich.box import ROUNDED
 from rich.panel import Panel
+from rich.markup import escape as rich_escape
 from rich.prompt import Prompt
 from rich.table import Table
 
 from aja.models.local_manager import LocalModelInfo, LocalModelManager
+from aja.paths import AJAPaths
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -131,10 +133,11 @@ def cmd_local(args: str = "", console: Optional["Console"] = None) -> None:
             cur_mode = LocalModelManager.get_operating_mode()
             console.print(f"[dim]AJA operating_mode set to '{cur_mode}' (capability auto-router).[/]")
     else:
+        models_dir = rich_escape(str(AJAPaths.get_models_dir()))
         console.print(
             Panel(
                 "[yellow]No running local model engines or GGUF files detected.[/yellow]\n\n"
-                "• [bold]llama.cpp[/]: Place .gguf files in [cyan]E:\\Models[/] or run [cyan]llama-server -m <model.gguf> --port 8080[/]\n"
+                f"• [bold]llama.cpp[/]: Place .gguf files in [cyan]{models_dir}[/] or run [cyan]llama-server -m <model.gguf> --port 8080[/]\n"
                 "• [bold]Ollama[/]: Run [cyan]ollama run qwen2.5-coder:7b[/]\n"
                 "• [bold]LM Studio[/]: Enable Local Server on port 1234",
                 title="Local Inference Setup",

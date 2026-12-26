@@ -155,24 +155,37 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 attach_route_groups(app)
 
+_DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175",
+    "http://localhost:5176",
+    "http://127.0.0.1:5176",
+    "http://localhost:5177",
+    "http://127.0.0.1:5177",
+    "http://localhost:5178",
+    "http://127.0.0.1:5178",
+]
+
+
+def _resolve_allowed_origins() -> list[str]:
+    """Resolve CORS allow_origins from AJA_ALLOWED_ORIGINS or loopback defaults."""
+    raw = (os.getenv("AJA_ALLOWED_ORIGINS") or "").strip()
+    if raw:
+        origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
+        if origins:
+            return origins
+    return list(_DEFAULT_ALLOWED_ORIGINS)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-        "http://localhost:5175",
-        "http://127.0.0.1:5175",
-        "http://localhost:5176",
-        "http://127.0.0.1:5176",
-        "http://localhost:5177",
-        "http://127.0.0.1:5177",
-        "http://localhost:5178",
-        "http://127.0.0.1:5178",
-    ],
+    allow_origins=_resolve_allowed_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -462,10 +475,6 @@ def compact_text(value: str, limit: int = 1800):
     return text[: limit - 80].rstrip() + "\n\n... output trimmed for Telegram."
 
 
-def resolve_npx_executable():
-    return shutil.which("npx") or shutil.which("npx.cmd") or "npx"
-
-
 # get_secretary_memory is now imported from aja.memory.secretary
 
 
@@ -495,7 +504,7 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
                 # Update whitelist if this was an anonymous handover
                 global TELEGRAM_ALLOWED_USER_ID
                 import aja.config as _aja_cfg
-                existing_raw = (os.getenv("TELEGRAM_ALLOWED_USER_ID") or _aja_cfg.TELEGRAM_ALLOWED_USER_ID or "").strip()
+                existing_raw = (get_allowlist("telegram") or "").strip()
                 existing_ids = [u.strip() for u in existing_raw.split(",") if u.strip()]
                 uid_str = str(user_id)
                 if uid_str not in existing_ids and "*" not in existing_ids:
@@ -503,6 +512,8 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
                 updated_allow = ",".join(existing_ids)
                 TELEGRAM_ALLOWED_USER_ID = updated_allow
                 os.environ["TELEGRAM_ALLOWED_USER_ID"] = updated_allow
+                if "TELEGRAM_ALLOWED_USER_IDS" in os.environ:
+                    os.environ["TELEGRAM_ALLOWED_USER_IDS"] = updated_allow
                 _aja_cfg.TELEGRAM_ALLOWED_USER_ID = updated_allow
                 append_telegram_history(
                     {
@@ -717,46 +728,6 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
     )
     prefix = "OK" if result["ok"] else f"Failed ({result['code']})"
     return f"{prefix}: {text}\n{result['output']}"
-
-
-def run_runtime_action(action: str):
-    if action not in ("approve", "deny"):
-        raise HTTPException(status_code=400, detail=f"Unknown runtime action: {action}")
-    npx = resolve_npx_executable()
-    script_path = PROJECT_ROOT / "src" / "runtime_actions.ts"
-    if not script_path.exists():
-        raise HTTPException(
-            status_code=501,
-            detail=f"Legacy runtime action script missing: {script_path}",
-        )
-    try:
-        result = subprocess.run(
-            [npx, "tsx", str(script_path), action],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to launch runtime action: {exc}"
-        ) from exc
-
-    payload_raw = (result.stdout or result.stderr).strip()
-    try:
-        payload = (
-            json.loads(payload_raw)
-            if payload_raw
-            else {"ok": result.returncode == 0, "message": ""}
-        )
-    except json.JSONDecodeError:
-        payload = {"ok": result.returncode == 0, "message": payload_raw}
-
-    if result.returncode != 0:
-        raise HTTPException(
-            status_code=500, detail=payload.get("message") or "Runtime action failed."
-        )
-
-    return payload
 
 
 def load_runtime_state():
@@ -1797,7 +1768,11 @@ async def telegram_polling_loop():
     """Poll Telegram for updates with robust retry and error handling."""
     offset = 0
     consecutive_errors = 0
-    print(f"[Telegram Poller] Loop active for bot: {TELEGRAM_BOT_TOKEN[:10]}...")
+    print(
+        "[Telegram Poller] Loop active (bot token configured)."
+        if TELEGRAM_BOT_TOKEN
+        else "[Telegram Poller] Waiting for TELEGRAM_BOT_TOKEN..."
+    )
     while True:
         if not TELEGRAM_BOT_TOKEN:
             await asyncio.sleep(30)

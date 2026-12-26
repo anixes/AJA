@@ -5,10 +5,12 @@
   "openrouter": "https://openrouter.ai/api/v1",
   "openai": "https://api.openai.com/v1",
   "llama_cpp": "http://localhost:8080/v1",
+  "ollama": "http://localhost:11434/v1",
+  "lm_studio": "http://localhost:1234/v1",
   "google": "https://generativelanguage.googleapis.com/v1beta/openai",
   "copilot": "https://api.githubcopilot.com",
-  "anthropic": "https://api.anthropic.com/v1",
-  "_comment_anthropic": "Anthropic exposes an OpenAI-compatible layer at /v1/chat/completions. NOTE: this path is untested until ANTHROPIC_API_KEY is configured.",
+  "anthropic": "https://api.anthropic.com",
+  "_comment_anthropic": "Native Messages API adapter appends /v1/messages to this base URL.",
   "gate": "https://gateway.constellationgate.ai/v1",
   "constellation": "https://gateway.constellationgate.ai/v1"
 }

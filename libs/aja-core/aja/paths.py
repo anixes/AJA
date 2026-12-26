@@ -53,6 +53,11 @@ class AJAPaths:
         return Path.home() / "Documents" / "ObsidianVault"
 
     @classmethod
+    def get_data_dir(cls) -> Path:
+        """Resolves platform-standard AJA user data directory."""
+        return Path(platformdirs.user_data_dir("AJA", "Anixes"))
+
+    @classmethod
     def get_models_dir(cls) -> Path:
         """Resolves directory containing local models (GGUF / sentence-transformers)."""
         env = os.environ.get("AJA_MODELS_DIR")
@@ -61,8 +66,7 @@ class AJAPaths:
         cfg = cls._load_config().get("paths", {}).get("models_dir")
         if cfg:
             return Path(cfg)
-        base = Path(platformdirs.user_data_dir("AJA", "Anixes")) / "models"
-        return base
+        return cls.get_data_dir() / "models"
 
     @classmethod
     def get_llama_server_path(cls) -> Optional[Path]:

@@ -51,14 +51,20 @@ _BUDGET_FRACTION: float = 0.80
 # substrings; matched in order — first hit wins.
 _MODEL_LIMITS: Dict[str, int] = {
     # Anthropic / Claude
+    "claude-3.5-sonnet":  200_000,
     "claude-3-5-sonnet":  200_000,
+    "claude-3.7-sonnet":  200_000,
     "claude-3-7-sonnet":  200_000,
+    "claude-3.5-haiku":   200_000,
     "claude-3-5-haiku":   200_000,
     "claude-haiku":       200_000,
     "claude-sonnet":      200_000,
     "claude-opus":        200_000,
     "claude":             200_000,
-    # OpenAI
+    # OpenAI (specific prefixes must precede "gpt-4": 8_192)
+    "gpt-5.4-nano":       400_000,
+    "gpt-5":              128_000,
+    "gpt-4.1":            128_000,
     "gpt-4o":             128_000,
     "gpt-4-turbo":        128_000,
     "gpt-4":               8_192,

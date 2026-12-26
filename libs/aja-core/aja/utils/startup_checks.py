@@ -380,9 +380,9 @@ def check_data_dir_writable(data_dir: Optional[Path] = None) -> CheckResult:
                 data_dir = Path(DATA_DIR)
             except Exception:
                 # last-resort platform default without importing aja.config
-                import platformdirs
+                from aja.paths import AJAPaths
 
-                data_dir = Path(platformdirs.user_data_dir("AJA", "Anixes"))
+                data_dir = AJAPaths.get_data_dir()
 
     try:
         data_dir.mkdir(parents=True, exist_ok=True)

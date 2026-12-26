@@ -28,6 +28,14 @@ from aja.paths import AJAPaths
 logger = logging.getLogger(__name__)
 
 
+def _normalize_base_url(url: str) -> str:
+    """Strip trailing slashes and any trailing '/v1' segment from an engine base URL."""
+    cleaned = (url or "").strip().rstrip("/")
+    if cleaned.lower().endswith("/v1"):
+        cleaned = cleaned[:-3].rstrip("/")
+    return cleaned
+
+
 def _resolve_data_dir() -> Path:
     # If DATA_DIR is explicitly patched or set on this module, honor it
     current_module = sys.modules.get(__name__)
@@ -45,8 +53,8 @@ def _resolve_data_dir() -> Path:
             pass
     # Otherwise fallback to platformdirs/home without importing aja.config
     try:
-        import platformdirs
-        return Path(platformdirs.user_data_dir("AJA", "Anixes"))
+        from aja.paths import AJAPaths
+        return AJAPaths.get_data_dir()
     except Exception:
         return Path.home() / ".aja"
 
@@ -286,9 +294,9 @@ class LocalModelManager:
     """Manages local model detection, health checking, and configuration."""
 
     DEFAULT_ENDPOINTS = {
-        "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434"),
-        "llama_cpp": os.getenv("LLAMA_CPP_URL", "http://localhost:8080"),
-        "lm_studio": os.getenv("LM_STUDIO_URL", "http://localhost:1234"),
+        "ollama": _normalize_base_url(os.getenv("OLLAMA_URL", "http://localhost:11434")),
+        "llama_cpp": _normalize_base_url(os.getenv("LLAMA_CPP_URL", "http://localhost:8080")),
+        "lm_studio": _normalize_base_url(os.getenv("LM_STUDIO_URL", "http://localhost:1234")),
     }
 
     DEFAULT_MODELS_DIRS: List[Path] = [
@@ -516,8 +524,7 @@ class LocalModelManager:
         statuses: Dict[str, EngineStatus] = {}
 
         # 1. Ollama
-        ollama_endpoint = cls.DEFAULT_ENDPOINTS["ollama"]
-        base_ollama = ollama_endpoint.replace("/v1", "").rstrip("/")
+        base_ollama = _normalize_base_url(cls.DEFAULT_ENDPOINTS["ollama"])
         ollama_installed = bool(shutil.which("ollama"))
         ollama_data = cls._fetch_json(f"{base_ollama}/api/tags", timeout=timeout)
 
@@ -539,7 +546,7 @@ class LocalModelManager:
             )
 
         # 2. llama.cpp / llama-server
-        llama_endpoint = cls.DEFAULT_ENDPOINTS["llama_cpp"].rstrip("/")
+        llama_endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["llama_cpp"])
         server_bin = cls.find_llama_server_binary()
         llama_installed = bool(server_bin is not None)
         llama_data = cls._fetch_json(f"{llama_endpoint}/v1/models", timeout=timeout)
@@ -569,7 +576,7 @@ class LocalModelManager:
             )
 
         # 3. LM Studio
-        lms_endpoint = cls.DEFAULT_ENDPOINTS["lm_studio"].rstrip("/")
+        lms_endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["lm_studio"])
         lms_data = cls._fetch_json(f"{lms_endpoint}/v1/models", timeout=timeout)
         if lms_data and "data" in lms_data:
             statuses["lm_studio"] = EngineStatus(
@@ -597,7 +604,7 @@ class LocalModelManager:
         running_names = set()
 
         # 1. Probe running Ollama
-        ollama_endpoint = cls.DEFAULT_ENDPOINTS["ollama"].replace("/v1", "").rstrip("/")
+        ollama_endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["ollama"])
         data = cls._fetch_json(f"{ollama_endpoint}/api/tags", timeout=timeout)
         if data and "models" in data:
             for item in data["models"]:
@@ -624,7 +631,7 @@ class LocalModelManager:
                 )
 
         # 2. Probe running llama.cpp
-        llama_endpoint = cls.DEFAULT_ENDPOINTS["llama_cpp"].rstrip("/")
+        llama_endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["llama_cpp"])
         llama_data = cls._fetch_json(f"{llama_endpoint}/v1/models", timeout=timeout)
         if llama_data and "data" in llama_data:
             for item in llama_data["data"]:
@@ -641,7 +648,7 @@ class LocalModelManager:
                 )
 
         # 3. Probe running LM Studio
-        lms_endpoint = cls.DEFAULT_ENDPOINTS["lm_studio"].rstrip("/")
+        lms_endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["lm_studio"])
         lms_data = cls._fetch_json(f"{lms_endpoint}/v1/models", timeout=timeout)
         if lms_data and "data" in lms_data:
             for item in lms_data["data"]:
@@ -952,7 +959,7 @@ class LocalModelManager:
         Prioritizes a running local vision engine (port 8080), then configured vision model.
         """
         # 1. Check if llama-server is currently running on port 8080 (cached to avoid repeated TCP stalls)
-        endpoint = cls.DEFAULT_ENDPOINTS["llama_cpp"].rstrip("/")
+        endpoint = _normalize_base_url(cls.DEFAULT_ENDPOINTS["llama_cpp"])
         llama_data = cls._fetch_json_cached(f"{endpoint}/v1/models", timeout=0.5)
         if llama_data and "data" in llama_data:
             for item in llama_data["data"]:

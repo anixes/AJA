@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 import json
 import logging
 import os
+import shutil
 import sys
 from typing import Any, Callable, Dict, List, Optional
 import urllib.parse
@@ -319,12 +320,19 @@ async def deliver_executive_review(
     if not force and kind not in memory.due_review_kinds():
         return {"ok": False, "message": f"{kind} review is not due."}
     review = await asyncio.to_thread(memory.generate_executive_review, kind, True)
-    target_chat = (
-        chat_id
-        or os.getenv("TELEGRAM_REVIEW_CHAT_ID")
-        or allowed_user_id
-        or os.getenv("TELEGRAM_ALLOWED_USER_ID")
-    )
+    explicit_chat = chat_id or (os.getenv("TELEGRAM_REVIEW_CHAT_ID") or "").strip()
+    if explicit_chat:
+        target_chat: int | str | None = explicit_chat
+    else:
+        raw_allowlist = (
+            (str(allowed_user_id) if allowed_user_id is not None else "").strip()
+            or (os.getenv("TELEGRAM_ALLOWED_USER_ID") or "").strip()
+            or (os.getenv("TELEGRAM_ALLOWED_USER_IDS") or "").strip()
+        )
+        target_chat = next(
+            (part.strip() for part in raw_allowlist.split(",") if part.strip()),
+            None,
+        )
     if not target_chat:
         return {"ok": False, "message": "No Telegram review chat is configured."}
     result = await send_telegram_message(target_chat, review["summary"], bot_token=bot_token)
@@ -546,9 +554,58 @@ def execute_aja_command_sync(
     return None
 
 
-def seconds_until_tonight(hour: int = 23, minute: int = 30) -> int:
-    now = datetime.now()
-    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+def _resolve_shutdown_schedule(
+    hour: Optional[int] = None,
+    minute: Optional[int] = None,
+    tz_name: Optional[str] = None,
+) -> tuple[int, int, Optional[Any]]:
+    if hour is None:
+        raw_hour = os.getenv("AJA_SHUTDOWN_HOUR", "").strip() or "23"
+        try:
+            parsed_hour = int(raw_hour)
+            if 0 <= parsed_hour <= 23:
+                hour = parsed_hour
+            else:
+                logger.warning("Out-of-range AJA_SHUTDOWN_HOUR=%r; falling back to 23", raw_hour)
+                hour = 23
+        except ValueError:
+            logger.warning("Invalid AJA_SHUTDOWN_HOUR=%r; falling back to 23", raw_hour)
+            hour = 23
+    if minute is None:
+        raw_minute = os.getenv("AJA_SHUTDOWN_MINUTE", "").strip() or "30"
+        try:
+            parsed_minute = int(raw_minute)
+            if 0 <= parsed_minute <= 59:
+                minute = parsed_minute
+            else:
+                logger.warning("Out-of-range AJA_SHUTDOWN_MINUTE=%r; falling back to 30", raw_minute)
+                minute = 30
+        except ValueError:
+            logger.warning("Invalid AJA_SHUTDOWN_MINUTE=%r; falling back to 30", raw_minute)
+            minute = 30
+    tz_raw = tz_name if tz_name is not None else os.getenv("AJA_SHUTDOWN_TZ", "").strip()
+    tzinfo = None
+    if tz_raw:
+        try:
+            from zoneinfo import ZoneInfo
+
+            tzinfo = ZoneInfo(tz_raw)
+        except Exception:
+            logger.warning("Invalid AJA_SHUTDOWN_TZ=%r; falling back to local time", tz_raw)
+            tzinfo = None
+    return hour, minute, tzinfo
+
+
+def seconds_until_tonight(
+    hour: Optional[int] = None,
+    minute: Optional[int] = None,
+    tz_name: Optional[str] = None,
+) -> int:
+    resolved_hour, resolved_minute, tzinfo = _resolve_shutdown_schedule(
+        hour=hour, minute=minute, tz_name=tz_name
+    )
+    now = datetime.now(tz=tzinfo) if tzinfo is not None else datetime.now()
+    target = now.replace(hour=resolved_hour, minute=resolved_minute, second=0, microsecond=0)
     if target <= now:
         target += timedelta(days=1)
     return max(60, int((target - now).total_seconds()))
@@ -583,6 +640,11 @@ def build_supported_command(text: str) -> dict:
     if normalized == "status":
         return {"kind": "status"}
     if normalized in {"check gpu", "gpu status", "gpu", "/gpu", "check_gpu"}:
+        if not shutil.which("nvidia-smi"):
+            return {
+                "kind": "help",
+                "message": "GPU check is unavailable: `nvidia-smi` was not found on PATH on this host.",
+            }
         return {
             "kind": "execute",
             "command": "nvidia-smi",
@@ -610,18 +672,33 @@ def build_supported_command(text: str) -> dict:
         }
     if normalized == "shutdown laptop tonight":
         delay = seconds_until_tonight()
+        if os.name == "nt":
+            return {
+                "kind": "execute",
+                "command": f'shutdown /s /t {delay} /c "Scheduled by AJA Telegram"',
+                "requires_confirmation": True,
+                "reason": f"Schedules Windows shutdown in about {delay // 60} minutes.",
+                "action_type": "scheduled_shutdown",
+                "risk_level": "high",
+            }
+        delay_minutes = max(1, (delay + 59) // 60)
         return {
             "kind": "execute",
-            "command": f'shutdown /s /t {delay} /c "Scheduled by AJA Telegram"',
+            "command": f'shutdown -h +{delay_minutes} "Scheduled by AJA Telegram"',
             "requires_confirmation": True,
-            "reason": f"Schedules Windows shutdown in about {delay // 60} minutes.",
+            "reason": f"Schedules system shutdown in about {delay_minutes} minutes.",
             "action_type": "scheduled_shutdown",
             "risk_level": "high",
         }
     if normalized == "restart notebook process":
+        if os.name == "nt":
+            cmd = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Process -Name jupyter-notebook,jupyter-lab -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Process jupyter-notebook"'
+        else:
+            # Guard the parent /bin/sh -c shell from SIGTERM because its own argv contains "jupyter-notebook".
+            cmd = 'trap "" TERM; pkill -f "jupyter-(notebook|lab)" || true; trap - TERM; nohup jupyter-notebook >/dev/null 2>&1 &'
         return {
             "kind": "execute",
-            "command": 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Process -Name jupyter-notebook,jupyter-lab -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Process jupyter-notebook"',
+            "command": cmd,
             "requires_confirmation": True,
             "reason": "Stops known Jupyter notebook processes and starts a new notebook process.",
             "action_type": "notebook_restart",

@@ -8,6 +8,7 @@ or injected memory provider. Single-flight locks prevent concurrent double-execu
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+import os
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -47,12 +48,18 @@ def build_rollback_path(action_type: str, command: str):
     lowered = command.lower()
     if "shutdown /s" in lowered:
         return "Run: shutdown /a before the timer expires."
+    if "shutdown -h" in lowered:
+        return "Run: shutdown -c before the timer expires."
+    if action_type == "scheduled_shutdown":
+        cancel_cmd = "shutdown /a" if os.name == "nt" else "shutdown -c"
+        return f"Run: {cancel_cmd} before the timer expires."
     if lowered.startswith("git pull"):
         return "Use git reflog to find the previous HEAD, then reset only after reviewing local changes."
     if "jupyter" in lowered or "notebook" in lowered:
         return "Stop the restarted notebook process and relaunch the previous notebook command if needed."
     if action_type == "training_job":
-        return "Stop the spawned background process from Task Manager or terminal logs; workspace files are not changed directly by the launcher."
+        process_mgr = "Task Manager" if os.name == "nt" else "ps/kill"
+        return f"Stop the spawned background process from {process_mgr} or terminal logs; workspace files are not changed directly by the launcher."
     return "No automatic rollback is known. Review output and restore from version control or backup if needed."
 
 
@@ -60,7 +67,9 @@ def build_dry_run_summary(action_type: str, command: str):
     if action_type == "git_update":
         return "Would fetch and fast-forward the current repository only if Git can do so without a merge commit."
     if action_type == "scheduled_shutdown":
-        return "Would schedule a Windows shutdown timer. It can be canceled before expiry with shutdown /a."
+        if os.name == "nt":
+            return "Would schedule a Windows shutdown timer. It can be canceled before expiry with shutdown /a."
+        return "Would schedule a system shutdown timer. It can be canceled before expiry with shutdown -c."
     if action_type == "notebook_restart":
         return "Would stop known Jupyter notebook/lab processes, then start a new notebook process."
     if action_type == "training_job":

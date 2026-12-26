@@ -49,6 +49,7 @@ WORKDIR /app
 RUN chown aja:aja /app
 
 COPY --from=builder /build/dist /app/dist
+COPY --chown=aja:aja providers.json /app/providers.json
 
 RUN set -ex && \
     WHEEL=$(ls /app/dist/aja-*.whl | head -1) && \

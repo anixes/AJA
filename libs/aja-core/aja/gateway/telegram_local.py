@@ -14,6 +14,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from aja.models.local_manager import HostHardwareProfile, LocalModelInfo, LocalModelManager
+from aja.paths import AJAPaths
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def build_local_models_card(chat_id: Optional[str] = None) -> Tuple[str, Any]:
     # 3. Discovered Local Models
     if not disk_models:
         lines.append("\n📁 **Local Models**: No `.gguf` files detected in host model directories.")
-        lines.append("_Drop `.gguf` models into `E:\\Models` or `~/.cache/lm-studio/models` to use local CUDA execution._")
+        lines.append(f"_Drop `.gguf` models into `{AJAPaths.get_models_dir()}` or `~/.cache/lm-studio/models` to use local CUDA execution._")
     else:
         lines.append(f"\n📁 **Discovered Local GGUFs** ({len(disk_models)} ready on host):")
         for i, m in enumerate(disk_models[:6], start=1):

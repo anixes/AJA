@@ -7,12 +7,16 @@ variables ONCE to preserve bridge's import-time semantics (some tests
 monkeypatch env before importing aja.api.bridge).
 """
 
+import logging
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from aja.config import DATA_DIR
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -47,13 +51,21 @@ class AppContext:
     @classmethod
     def from_env(cls) -> "AppContext":
         """Read configuration from the environment exactly once."""
-        default_api_token = "dev-token-123"
+        default_api_token = secrets.token_urlsafe(32)
+        env_api_token = (os.getenv("AJA_API_TOKEN") or "").strip()
+        if not env_api_token:
+            logger.warning(
+                "AJA_API_TOKEN is not set; generated an ephemeral API token for this process."
+            )
         return cls(
-            api_token=os.getenv("AJA_API_TOKEN", default_api_token),
+            api_token=env_api_token or default_api_token,
             default_api_token=default_api_token,
             telegram_bot_token=os.getenv("TELEGRAM_TOKEN")
             or os.getenv("TELEGRAM_BOT_TOKEN", ""),
-            telegram_allowed_user_id=os.getenv("TELEGRAM_ALLOWED_USER_ID", ""),
+            telegram_allowed_user_id=(
+                (os.getenv("TELEGRAM_ALLOWED_USER_ID") or "").strip()
+                or (os.getenv("TELEGRAM_ALLOWED_USER_IDS") or "").strip()
+            ),
             telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET", ""),
             telegram_command_timeout=int(os.getenv("TELEGRAM_COMMAND_TIMEOUT", "60")),
             data_dir=DATA_DIR,

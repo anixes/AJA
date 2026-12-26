@@ -13,7 +13,7 @@ async def plan_gate(goal_request: str) -> str:
     from aja.llm import get_gateway_for_model
     from aja.config import AJA_PLANNER_MODEL
 
-    target_model = AJA_PLANNER_MODEL or "google:gemini-2.0-flash"
+    target_model = AJA_PLANNER_MODEL or "google:gemini-2.5-flash"
     gateway, model = get_gateway_for_model(target_model)
     
     # 1. Judgement

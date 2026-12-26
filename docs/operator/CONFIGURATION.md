@@ -65,7 +65,7 @@ The shared model catalog (`aja/interface/tui_widgets/model_catalog.py`, reused b
 Never commit API keys or tokens. Supply them via environment variables or a `.env` file loaded on startup:
 
 - **Models:** `AJA_ACTIVE_MODEL`, `COPILOT_GITHUB_TOKEN`, `AJA_COPILOT_TOS_ACKNOWLEDGED`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
-- **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS` (mandatory on internet-facing hosts)
+- **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID` (plural alias `TELEGRAM_ALLOWED_USER_IDS` also accepted; mandatory on internet-facing hosts)
 - **Paths & Security:** `AJA_DATA_DIR`, `AJA_CONFIG_PATH`, `AJA_BATON_SECRET`, `AJA_EMBEDDING_BACKEND`
 
 See [docker/.env.vps.example](../../docker/.env.vps.example) for a complete VPS template.

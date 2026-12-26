@@ -9,7 +9,7 @@ Security policy (fail-safe, not fail-open):
   development setup where nothing is reachable remotely).
 
 Env contract:
-- Allowlists : TELEGRAM_ALLOWED_USER_ID / DISCORD_ALLOWED_USER_IDS / SLACK_ALLOWED_USER_IDS
+- Allowlists : TELEGRAM_ALLOWED_USER_ID (or TELEGRAM_ALLOWED_USER_IDS) / DISCORD_ALLOWED_USER_IDS / SLACK_ALLOWED_USER_IDS
 - Bot tokens : TELEGRAM_BOT_TOKEN|TELEGRAM_TOKEN / DISCORD_BOT_TOKEN|DISCORD_TOKEN / SLACK_BOT_TOKEN|SLACK_TOKEN
 
 Fallback chain: os.getenv first, then aja.config module attribute.
@@ -22,7 +22,7 @@ from typing import Optional, Tuple
 logger = logging.getLogger("aja.gateway.auth")
 
 PLATFORM_ALLOWLIST_ENVS = {
-    "telegram": ("TELEGRAM_ALLOWED_USER_ID",),
+    "telegram": ("TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_ALLOWED_USER_IDS"),
     "discord": ("DISCORD_ALLOWED_USER_IDS", "DISCORD_ALLOWED_USER_ID"),
     "slack": ("SLACK_ALLOWED_USER_IDS", "SLACK_ALLOWED_USER_ID"),
 }

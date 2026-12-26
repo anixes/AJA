@@ -158,7 +158,7 @@ Follow [Quick Start](#quick-start-10-minutes) — `aja serve` runs everything in
 
 ### Docker VPS (recommended for 24/7)
 ```bash
-cp docker/.env.vps.example docker/.env   # fill TELEGRAM_BOT_TOKEN + TELEGRAM_ALLOWED_USER_IDS
+cp docker/.env.vps.example docker/.env   # fill TELEGRAM_BOT_TOKEN + TELEGRAM_ALLOWED_USER_ID
 docker compose -f docker/docker-compose.vps.yml build
 docker compose -f docker/docker-compose.vps.yml up -d
 ```
@@ -174,7 +174,7 @@ Hand missions between your VPS and a home GPU worker via signed Arrow batons: [d
 AJA is designed to run at **$0/month**: cloud LLM calls are pay-per-token (pennies at personal scale), the local GPU worker uses hardware you already own, and the VPS fits within Oracle's or any free tier. Scheduled research and briefings run without human input.
 
 Key environment variables (see [docker/.env.vps.example](docker/.env.vps.example)):
-`TELEGRAM_BOT_TOKEN` · `TELEGRAM_ALLOWED_USER_IDS` (mandatory on internet-facing hosts — fails safe without it) · `COPILOT_GITHUB_TOKEN` · `AJA_BATON_SECRET` · `AJA_EMBEDDING_BACKEND`
+`TELEGRAM_BOT_TOKEN` · `TELEGRAM_ALLOWED_USER_ID` (plural alias `TELEGRAM_ALLOWED_USER_IDS` also accepted; mandatory on internet-facing hosts — fails safe without it) · `COPILOT_GITHUB_TOKEN` · `AJA_BATON_SECRET` · `AJA_EMBEDDING_BACKEND`
 
 ---
 

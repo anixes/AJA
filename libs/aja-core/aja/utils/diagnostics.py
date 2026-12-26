@@ -166,7 +166,11 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
     # (token configured + allowlist set = SECURE; token without allowlist =
     # fail-safe deny; no token = local-only, remote disabled anyway)
     try:
-        from aja.gateway.auth import get_platform_posture
+        from aja.gateway.auth import (
+            PLATFORM_ALLOWLIST_ENVS,
+            get_allowlist,
+            get_platform_posture,
+        )
 
         postures = []
         for platform in ("telegram", "discord", "slack"):
@@ -174,16 +178,17 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
             if token_set and allowlist_set:
                 postures.append(f"{platform}: token configured + allowlist set (SECURE)")
             elif token_set:
+                env_names = " or ".join(PLATFORM_ALLOWLIST_ENVS[platform])
                 postures.append(
                     f"{platform}: token configured + NO ALLOWLIST "
-                    f"({platform.upper()}_ALLOWED_USER_IDS unset - REMOTE USERS DENIED)"
+                    f"({env_names} unset - REMOTE USERS DENIED)"
                 )
             else:
                 postures.append(f"{platform}: no token (local-only)")
 
         tg_token_set, tg_allowlist_set = get_platform_posture("telegram")
         if tg_token_set and tg_allowlist_set:
-            tg_user = os.getenv("TELEGRAM_ALLOWED_USER_ID") or os.getenv("TELEGRAM_USER_ID") or "configured"
+            tg_user = get_allowlist("telegram") or "configured"
             secrets.append(f"Telegram Bot active (Authorized User ID: {tg_user})")
         elif not tg_token_set:
             secrets.append("Telegram Token missing (remote assistant disabled)")

@@ -38,8 +38,9 @@ PROVIDER_BASE_URLS: Dict[str, str] = {
     "together": "https://api.together.xyz/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "openai": "https://api.openai.com/v1",
-    "llama_cpp": os.getenv("LLAMA_CPP_URL", "http://localhost:8080/v1"),
-    "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434/v1"),
+    "llama_cpp": "http://localhost:8080/v1",
+    "ollama": "http://localhost:11434/v1",
+    "lm_studio": "http://localhost:1234/v1",
     "gate": "https://gateway.constellationgate.ai/v1",
     "constellation": "https://gateway.constellationgate.ai/v1",
 }
@@ -60,6 +61,7 @@ _NON_RETRYABLE_STATUS = (400, 401, 403, 404, 422)
 
 
 from aja.gateway.client_factory import (
+    PLACEHOLDER_API_KEY,
     aclose_cached_client,
     llm_timeout_s as _llm_timeout_s,
     backoff_sleep_seconds as _backoff_sleep_seconds,
@@ -124,8 +126,14 @@ class OpenAICompatAdapter:
     ):
         self.provider_name = (provider or "openai").lower()
         self.provider = self.provider_name
+        _env_url_override = {
+            "llama_cpp": os.getenv("LLAMA_CPP_URL"),
+            "ollama": os.getenv("OLLAMA_URL"),
+            "lm_studio": os.getenv("LM_STUDIO_URL"),
+        }.get(self.provider)
         self.base_url = (
             base_url
+            or (_env_url_override.strip() if _env_url_override and _env_url_override.strip() else "")
             or PROVIDER_BASE_URLS.get(self.provider)
             or ""
         ).rstrip("/")
@@ -151,7 +159,7 @@ class OpenAICompatAdapter:
                 (os.getenv(name) for name in env_names if os.getenv(name)), ""
             )
 
-        return raw_key or "no-key-required"
+        return raw_key or PLACEHOLDER_API_KEY
 
     # ---------------------------------------------------------------- client
 
@@ -160,14 +168,14 @@ class OpenAICompatAdapter:
         if self._client_getter is not None:
             return self._client_getter()
         extra_headers = {
-            "HTTP-Referer": "https://github.com/aja",
+            "HTTP-Referer": "https://github.com/anixes/AJA",
             "X-Title": "AJA Swarm Toolkit",
         }
         extra_headers.update(getattr(self, "extra_headers", {}) or {})
         self._owns_cached_client = True
         return get_async_openai_client(
             base_url=self.base_url,
-            api_key=self.api_key or "dummy-local-key",
+            api_key=self.api_key or PLACEHOLDER_API_KEY,
             extra_headers=extra_headers,
             timeout=_llm_timeout_s(),
         )
@@ -592,7 +600,7 @@ class OpenAICompatAdapter:
             try:
                 await aclose_cached_client(
                     self.base_url,
-                    self.api_key or "dummy-local-key",
+                    self.api_key or PLACEHOLDER_API_KEY,
                 )
             except Exception as exc:  # best-effort teardown
                 logger.debug("[%s] cached client close error: %s", self.provider, exc)

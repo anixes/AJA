@@ -17,7 +17,7 @@ from aja.gateway.auth import get_platform_posture, is_user_authorized
 PLATFORMS = ["telegram", "discord", "slack"]
 
 ALLOWLIST_ENVS = {
-    "telegram": ["TELEGRAM_ALLOWED_USER_ID"],
+    "telegram": ["TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_ALLOWED_USER_IDS"],
     "discord": ["DISCORD_ALLOWED_USER_IDS", "DISCORD_ALLOWED_USER_ID"],
     "slack": ["SLACK_ALLOWED_USER_IDS", "SLACK_ALLOWED_USER_ID"],
 }

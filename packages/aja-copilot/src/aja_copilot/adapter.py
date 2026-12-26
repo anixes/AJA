@@ -31,6 +31,12 @@ from aja.orchestration.providers.openai_compat import (
 )
 from aja.utils.redact import redact_secrets
 
+try:
+    from aja.gateway.client_factory import PLACEHOLDER_API_KEY
+except ImportError:
+    PLACEHOLDER_API_KEY = "no-key-required"
+
+
 logger = logging.getLogger(__name__)
 
 _AUTH_STATUS_TEXT_RE = re.compile(
@@ -92,7 +98,7 @@ class CopilotAdapter(OpenAICompatAdapter):
         return False
 
     def _resolve_api_key(self, api_key: str) -> str:
-        if api_key and api_key != "no-key-required":
+        if api_key and api_key != PLACEHOLDER_API_KEY:
             raw_token = api_key
         else:
             raw_token = os.getenv("COPILOT_GITHUB_TOKEN") or ""
@@ -113,7 +119,7 @@ class CopilotAdapter(OpenAICompatAdapter):
                 **getattr(self, "extra_headers", {}),
             }
 
-            raw_token = raw_key if raw_key and raw_key != "no-key-required" else ""
+            raw_token = raw_key if raw_key and raw_key != PLACEHOLDER_API_KEY else ""
             if raw_token and (self._token_is_exchanged or is_copilot_api_token(raw_token)):
                 return raw_token
             if not raw_token:
@@ -125,7 +131,7 @@ class CopilotAdapter(OpenAICompatAdapter):
                 return exchanged or raw_token
         except Exception as exc:
             logger.debug("Copilot auth resolution failed: %s", redact_secrets(str(exc)))
-        return raw_key or "no-key-required"
+        return raw_key or PLACEHOLDER_API_KEY
 
     def _refresh_copilot_auth(self) -> bool:
         """Invalidate cached copilot credentials and rebuild the client."""
@@ -731,33 +737,27 @@ def _register_copilot_model_specs() -> None:
         from aja.orchestration.providers import register_model_spec
         from aja.orchestration.providers.base import ModelSpec
 
-        for model_id in (
-            "copilot",
-            "copilot:default",
-            "copilot:gpt-4o",
-            "copilot:gpt-4o-mini",
-            "copilot:claude-3.5-sonnet",
-            "copilot-mini",
-            "copilot-fast",
-        ):
+        # Do not register a blanket cap on bare "copilot" so individual models
+        # resolve to their true context window rather than being throttled.
+        specs = (
+            ("copilot:gpt-4.1", 128_000, 16_384),
+            ("copilot:gpt-4o", 128_000, 16_384),
+            ("copilot:gpt-4o-mini", 128_000, 16_384),
+            ("copilot:gpt-5.4-nano", 400_000, 16_384),
+            ("copilot:claude-3.5-sonnet", 200_000, 8_192),
+            ("copilot-mini", 128_000, 16_384),
+            ("copilot-fast", 128_000, 16_384),
+        )
+        for model_id, context_window, max_output_tokens in specs:
             register_model_spec(
                 ModelSpec(
                     id=model_id,
-                    context_window=12288,
-                    max_output_tokens=4096,
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
                     supports_streaming=True,
                     supports_tools=True,
                 )
             )
-        register_model_spec(
-            ModelSpec(
-                id="copilot:gpt-4.1",
-                context_window=128000,
-                max_output_tokens=4096,
-                supports_streaming=True,
-                supports_tools=True,
-            )
-        )
     except Exception:
         pass
 

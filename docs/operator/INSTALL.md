@@ -35,7 +35,7 @@ aja doctor
 ## Method 2: Docker / VPS (Recommended for 24/7)
 
 ```bash
-cp docker/.env.vps.example docker/.env   # set TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS, AJA_ACTIVE_MODEL
+cp docker/.env.vps.example docker/.env   # set TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USER_ID, AJA_ACTIVE_MODEL
 docker compose -f docker/docker-compose.vps.yml build
 docker compose -f docker/docker-compose.vps.yml up -d
 ```

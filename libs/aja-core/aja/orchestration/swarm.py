@@ -58,11 +58,12 @@ class SwarmEngine:
     Unified Swarm Engine for AJA.
     Orchestrates workers, manages batons, and enforces Phase 6 verification logic.
     """
-    def __init__(self, provider: str = "nvidia", key: str = "dummy", model: str = "llama-3", dry_run: bool = False, presenter=None):
+    def __init__(self, provider: str = "nvidia", key: str = "", model: str = "llama-3", dry_run: bool = False, presenter=None):
         import os
         from aja.config import AJA_PLANNER_MODEL
+        from aja.gateway.client_factory import PLACEHOLDER_API_KEY
         
-        model_resolved = model if model != "llama-3" else (AJA_PLANNER_MODEL or "google:gemini-2.0-flash")
+        model_resolved = model if model != "llama-3" else (AJA_PLANNER_MODEL or "google:gemini-2.5-flash")
         
         if ":" in model_resolved:
             parts = model_resolved.split(":", 1)
@@ -79,7 +80,7 @@ class SwarmEngine:
             else:
                 self.provider = provider if provider != "nvidia" else os.getenv("AI_PROVIDER", "google")
                 
-        self.api_key = key if key != "dummy" else (os.getenv(f"{self.provider.upper()}_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "dummy")
+        self.api_key = key if (key and key not in (PLACEHOLDER_API_KEY, "dummy")) else (os.getenv(f"{self.provider.upper()}_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or PLACEHOLDER_API_KEY)
         self.dry_run = dry_run
 
         from aja.llm import get_gateway_for_model
@@ -617,8 +618,10 @@ if __name__ == "__main__":
 
     task_input = args.task or args.objective
 
+    from aja.gateway.client_factory import PLACEHOLDER_API_KEY
+
     provider = os.getenv("AI_PROVIDER", "nvidia")
-    key = os.getenv("AI_KEY", "dummy")
+    key = os.getenv("AI_KEY", PLACEHOLDER_API_KEY)
     model = os.getenv("AI_MODEL", "llama-3")
 
     engine = SwarmEngine(provider, key, model, dry_run=args.dry_run)

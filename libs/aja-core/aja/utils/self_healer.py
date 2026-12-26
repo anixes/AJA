@@ -2,6 +2,7 @@ import sys
 import os
 from pathlib import Path
 from typing import Optional, Any
+from aja.gateway.client_factory import PLACEHOLDER_API_KEY
 from aja.utils.health_check import run_health_check
 from aja.orchestration.gateway import LLMGateway
 from aja.llm import run_async_synchronously
@@ -20,7 +21,7 @@ class SelfHealer:
         model: str = "llama-3",
         gateway: Optional[Any] = None,
     ):
-        self.key = ai_key if ai_key is not None else os.getenv("AI_KEY", "dummy")
+        self.key = ai_key if ai_key is not None else os.getenv("AI_KEY", PLACEHOLDER_API_KEY)
         self.provider = provider
         self.model = model
         self.gateway = gateway
@@ -28,9 +29,9 @@ class SelfHealer:
     def heal(self, code: str, error_log: str = "") -> str:
         """
         Diagnoses and repairs code using LLM reasoning.
-        Raises ExecutionFailedError if running in dummy/unconfigured mode.
+        Raises ExecutionFailedError if running in placeholder/unconfigured mode.
         """
-        if self.key == "dummy" or not self.key:
+        if not self.key or self.key in (PLACEHOLDER_API_KEY, "dummy"):
             raise ExecutionFailedError(
                 "Self-healer requires a valid LLM key (AI_KEY). Dummy mode cannot safely heal code.",
                 component="SelfHealer",
@@ -60,17 +61,24 @@ class SelfHealer:
 
 # Module defaults
 PROVIDER = "nvidia"
-KEY = os.getenv("AI_KEY", "dummy")
+KEY = os.getenv("AI_KEY", PLACEHOLDER_API_KEY)
 MODEL = "llama-3"
 
-def heal_system(territory: str = "src/prod", healer: Optional[SelfHealer] = None) -> None:
+def heal_system(territory: str = ".", healer: Optional[SelfHealer] = None, extensions: Optional[tuple[str, ...]] = None) -> None:
     # 1. DETECT (Scoping to territory)
     print(f"[-] Territory Scan: {territory}")
 
     if healer is None:
         healer = SelfHealer(ai_key=KEY, provider=PROVIDER, model=MODEL)
 
-    files = list(Path(territory).glob("*.ts")) if os.path.isdir(territory) else [Path(territory)]
+    if extensions is None:
+        raw_ext = (os.getenv("AJA_SELF_HEAL_EXTENSIONS") or "").strip()
+        extensions = tuple(e.strip() for e in raw_ext.split(",") if e.strip()) if raw_ext else ("*.py", "*.ts")
+
+    if os.path.isdir(territory):
+        files = [f for pattern in extensions for f in Path(territory).glob(pattern)]
+    else:
+        files = [Path(territory)]
 
     for file_path in files:
         healthy, error_log = run_health_check(str(file_path))
@@ -108,5 +116,5 @@ def heal_system(territory: str = "src/prod", healer: Optional[SelfHealer] = None
 
 
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "src/prod"
+    target = sys.argv[1] if len(sys.argv) > 1 else "."
     heal_system(target)
