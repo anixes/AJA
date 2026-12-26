@@ -608,14 +608,15 @@ class LLMGateway:
                 if attempt >= retries:
                     return None
                 if self.provider == "copilot":
+                    # Never wipe Copilot auth/negative caches on transient errors
+                    # (e.g. HTTP 500); cache invalidation is reserved for 401/403
+                    # auth failures only.
                     try:
                         from aja_copilot.auth import (
                             get_copilot_api_token,
-                            invalidate_copilot_cache,
                             resolve_copilot_token,
                         )
 
-                        invalidate_copilot_cache()
                         raw_token, _ = resolve_copilot_token()
                         if raw_token:
                             self.api_key = get_copilot_api_token(raw_token) or raw_token
@@ -696,7 +697,10 @@ class LLMGateway:
                     ) from e
                 if yielded_any:
                     raise
-                logger.debug("[Gateway Facade] Adapter stream failed (%s), trying direct client stream", e)
+                logger.debug(
+                    "[Gateway Facade] Adapter stream failed (%s), trying direct client stream",
+                    redact_secrets(str(e)),
+                )
 
         # Fallback to direct client stream
         client = self._get_openai_client()
@@ -820,7 +824,7 @@ class LLMGateway:
                     raise
                 logger.debug(
                     "[Gateway Facade] Adapter stream_events failed (%s), trying direct client stream",
-                    e,
+                    redact_secrets(str(e)),
                 )
 
         # Fallback to direct OpenAI-compatible client stream

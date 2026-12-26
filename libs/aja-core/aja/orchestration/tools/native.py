@@ -1383,7 +1383,7 @@ class NativeToolRegistry:
         if err:
             return err
         try:
-            p = self._resolve_path(path, mode="write")
+            p = self._resolve_path(path, mode="read")
             if not p.exists():
                 return f"Error: File {path} does not exist."
             if p.is_dir():
@@ -1412,7 +1412,7 @@ class NativeToolRegistry:
             return err
         import subprocess
         try:
-            p = self._resolve_path(path, mode="write")
+            p = self._resolve_path(path, mode="read")
             if not p.exists():
                 return f"Error: Path {path} does not exist."
             

@@ -129,6 +129,38 @@ def show_help(agent_mode: bool = False):
                         }
                     ],
                 },
+                {
+                    "name": "models",
+                    "description": "Select and persist the active planner/worker model.",
+                },
+                {
+                    "name": "local",
+                    "description": "Discover and manage local LLM backends (Ollama, llama.cpp, LM Studio).",
+                },
+                {
+                    "name": "tui",
+                    "description": "Force launch the full-screen Textual TUI.",
+                },
+                {
+                    "name": "mcp",
+                    "description": "Expose or manage MCP server tools.",
+                },
+                {
+                    "name": "acp",
+                    "description": "Run the Agent Client Protocol (ACP) stdio server.",
+                },
+                {
+                    "name": "exec",
+                    "description": "Execute a one-shot helper command.",
+                },
+                {
+                    "name": "index-vault",
+                    "description": "Index Obsidian vault notes into the vector memory store.",
+                },
+                {
+                    "name": "reindex-embeddings",
+                    "description": "Rebuild stored vector embeddings for the active embedding model.",
+                },
             ],
             "rules": rules
             if rules
@@ -170,7 +202,13 @@ def show_help(agent_mode: bool = False):
 [yellow]briefing[/] <subcmd>  → Manage daily briefings (`status`, `enable`, `disable`, `now`)
 [yellow]healthcheck[/] [--quick] → Lightweight liveness probe (container-safe)
 
-[dim]Also available: mcp (MCP server tools), pickup <code> (internal baton resume).[/]
+[bold cyan]Models & Indexing[/]
+[green]models[/] \\[model]    → Select and persist the active model
+[green]local[/] \\[subcmd]    → Discover and manage local models (Ollama, llama.cpp, LM Studio)
+[yellow]index-vault[/]        → Index Obsidian vault notes into vector memory
+[yellow]reindex-embeddings[/] → Rebuild stored embeddings for the active model
+
+[dim]Also available: mcp (MCP server tools), acp (ACP stdio server), exec (helper), pickup <code> (internal baton resume).[/]
 
 [dim bold]Migrations (removed aliases):[/]
 [dim]  ws / daemon → aja serve · direct → aja chat[/dim]

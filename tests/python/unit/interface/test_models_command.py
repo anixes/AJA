@@ -49,6 +49,7 @@ def test_handle_models_command_interactive_single_prompt(tmp_path, monkeypatch):
 
     monkeypatch.setattr(models_cmd, "CONFIG_PATH", cfg_path)
     monkeypatch.setattr(models_cmd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(models_cmd.sys.stdin, "isatty", lambda: True)
 
     prompts = []
     expected_model = "copilot:gpt-4o-mini"
@@ -84,6 +85,7 @@ def test_handle_models_command_rejects_blank_custom_model(tmp_path, monkeypatch)
 
     monkeypatch.setattr(models_cmd, "CONFIG_PATH", cfg_path)
     monkeypatch.setattr(models_cmd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(models_cmd.sys.stdin, "isatty", lambda: True)
 
     custom_choice = str(len(models_cmd.CURATED_MODELS) + 2)
     answers = iter([custom_choice, "   "])

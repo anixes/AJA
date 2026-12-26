@@ -310,6 +310,9 @@ class ConversationCore:
                 )
             )
             return
+        if not text and not (msg.attachments or []):
+            yield Final(text="")
+            return
         try:
             session = await self._stage_intake(msg)
         except PermissionError as e:

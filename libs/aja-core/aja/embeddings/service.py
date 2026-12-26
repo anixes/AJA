@@ -102,7 +102,8 @@ class OnnxBackendUnavailable(RuntimeError):
 # Singleton instances to avoid reloading models
 _SENTENCE_MODEL = None
 _ONNX_MODEL = None
-_MODEL_LOADED = False
+_LOADED_BACKENDS: dict[str, str] = {}  # backend -> loaded model_key
+_MODEL_LOADED = False  # kept in sync with bool(_LOADED_BACKENDS) for compat
 
 # Cached SwarmSettings.embedding_backend value (None = not yet read).
 _CONFIG_BACKEND: Optional[str] = None
@@ -422,9 +423,10 @@ def _cache_put(text: str, vec: List[float], model_key: str = "", dim: int = 0) -
 
 def _reset_for_tests() -> None:
     """Drops cached singletons/config so env changes take effect (test helper)."""
-    global _SENTENCE_MODEL, _ONNX_MODEL, _MODEL_LOADED, _CONFIG_BACKEND, _CONFIG_MODEL, _SERVICE
+    global _SENTENCE_MODEL, _ONNX_MODEL, _LOADED_BACKENDS, _MODEL_LOADED, _CONFIG_BACKEND, _CONFIG_MODEL, _SERVICE
     _SENTENCE_MODEL = None
     _ONNX_MODEL = None
+    _LOADED_BACKENDS.clear()
     _MODEL_LOADED = False
     _CONFIG_BACKEND = None
     _CONFIG_MODEL = None
@@ -460,6 +462,7 @@ class EmbeddingService:
         self._configured_dim = dim
         self._model_name = model_name
         self._local_model = None
+        self._local_backend: Optional[str] = None
 
     @property
     def dim(self) -> int:
@@ -481,11 +484,21 @@ class EmbeddingService:
         if backend == "mock":
             return "mock-bag-of-words"
         self._load_model(backend=backend)
-        model_key = get_active_model()
-        spec = EMBEDDING_MODELS[model_key]
-        if backend == "onnx" and _ONNX_MODEL is not None:
+        model_key = self._model_name if self._model_name else get_active_model()
+        spec = EMBEDDING_MODELS.get(
+            model_key, {"st": model_key, "fastembed": model_key, "dim": 384}
+        )
+        if backend == "onnx" and (
+            self._local_backend == "onnx"
+            if self._model_name
+            else _ONNX_MODEL is not None
+        ):
             return f"fastembed/{spec['fastembed']}"
-        if _SENTENCE_MODEL is not None:
+        if backend == "sentence_transformers" and (
+            self._local_backend == "sentence_transformers"
+            if self._model_name
+            else _SENTENCE_MODEL is not None
+        ):
             return f"sentence-transformers/{spec['st']}"
         return "mock-bag-of-words"
 
@@ -506,14 +519,17 @@ class EmbeddingService:
         model_key = self._model_name if self._model_name else get_active_model()
         return is_model_cached(model_key)
 
-    def _cache_model_key(self) -> str:
-        return self._model_name if self._model_name else get_active_model()
+    def _cache_model_key(self, backend: Optional[str] = None) -> str:
+        resolved = (backend or get_active_backend()).strip().lower()
+        base = self._model_name if self._model_name else get_active_model()
+        return f"{resolved}:{base}"
 
     def embed(self, text: str) -> List[float]:
         """Convert text into a dense vector (cached, thread-safe)."""
         if not text or not text.strip():
             return [0.0] * self.dim
-        mkey = self._cache_model_key()
+        backend = get_active_backend()
+        mkey = self._cache_model_key(backend)
         cached = _cache_get(text, model_key=mkey, dim=self.dim)
         if cached is not None:
             return cached
@@ -527,7 +543,8 @@ class EmbeddingService:
         Empty/whitespace entries map to zero vectors without touching the
         backend. Results are stored in the shared cache.
         """
-        mkey = self._cache_model_key()
+        backend = get_active_backend()
+        mkey = self._cache_model_key(backend)
         results: List[Optional[List[float]]] = [None] * len(texts)
         missing: List[int] = []
         for i, text in enumerate(texts):
@@ -541,19 +558,29 @@ class EmbeddingService:
                 missing.append(i)
 
         if missing:
-            backend = get_active_backend()
             self._load_model(backend=backend)
             batch_texts = [texts[i] for i in missing]
-            active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
-            if _ONNX_MODEL is not None and not self._model_name:
+            onnx_model = (
+                self._local_model
+                if self._model_name and self._local_backend == "onnx"
+                else (_ONNX_MODEL if not self._model_name else None)
+            )
+            active_st = (
+                self._local_model
+                if self._model_name and self._local_backend == "sentence_transformers"
+                else (_SENTENCE_MODEL if not self._model_name else None)
+            )
+            if backend == "mock":
+                computed = [self._mock_embed(t) for t in batch_texts]
+            elif backend == "onnx" and onnx_model is not None:
                 import numpy as np
 
-                vectors = list(_ONNX_MODEL.embed(batch_texts))
+                vectors = list(onnx_model.embed(batch_texts))
                 computed = [
                     v.tolist() if isinstance(v, np.ndarray) else list(v)
                     for v in vectors
                 ]
-            elif active_st is not None:
+            elif backend == "sentence_transformers" and active_st is not None:
                 import numpy as np
 
                 vectors = active_st.encode(batch_texts)
@@ -570,6 +597,22 @@ class EmbeddingService:
                             "llama_cpp embedding backend returned no vector."
                         )
                     computed.append(vec)
+            elif onnx_model is not None:
+                import numpy as np
+
+                vectors = list(onnx_model.embed(batch_texts))
+                computed = [
+                    v.tolist() if isinstance(v, np.ndarray) else list(v)
+                    for v in vectors
+                ]
+            elif active_st is not None:
+                import numpy as np
+
+                vectors = active_st.encode(batch_texts)
+                computed = [
+                    v.tolist() if isinstance(v, np.ndarray) else list(v)
+                    for v in vectors
+                ]
             else:
                 computed = [self._mock_embed(t) for t in batch_texts]
             for i, vec in zip(missing, computed, strict=True):
@@ -578,30 +621,48 @@ class EmbeddingService:
 
         return [vec for vec in results if vec is not None]
 
+    def _is_backend_loaded(self, resolved_backend: str, model_key: str) -> bool:
+        if resolved_backend == "mock":
+            return True
+        if self._model_name:
+            return self._local_model is not None and self._local_backend == resolved_backend
+        if resolved_backend == "onnx":
+            return _LOADED_BACKENDS.get("onnx") == model_key and _ONNX_MODEL is not None
+        if resolved_backend == "sentence_transformers":
+            return (
+                _LOADED_BACKENDS.get("sentence_transformers") == model_key
+                and _SENTENCE_MODEL is not None
+            )
+        return _LOADED_BACKENDS.get(resolved_backend) == model_key
+
     def _load_model(self, backend: Optional[str] = None) -> None:
         global _SENTENCE_MODEL, _ONNX_MODEL, _MODEL_LOADED
-        if self._model_name and self._local_model is not None:
+        if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
             return
-        if not self._model_name and _MODEL_LOADED:
+
+        resolved_backend = (backend or get_active_backend()).strip().lower()
+        if resolved_backend == "mock":
+            return
+
+        model_key = self._model_name if self._model_name else get_active_model()
+        if self._is_backend_loaded(resolved_backend, model_key):
             return
 
         with _MODEL_LOAD_LOCK:
-            if self._model_name and self._local_model is not None:
-                return
-            if not self._model_name and _MODEL_LOADED:
-                return
-
             if os.environ.get("AJA_MOCK_EMBEDDINGS") == "1":
-                if not self._model_name:
-                    _MODEL_LOADED = True
+                return
+            resolved_backend = (backend or get_active_backend()).strip().lower()
+            if resolved_backend == "mock":
+                return
+            model_key = self._model_name if self._model_name else get_active_model()
+            if self._is_backend_loaded(resolved_backend, model_key):
                 return
 
-            resolved_backend = (backend or get_active_backend()).strip().lower()
-            model_key = self._model_name if self._model_name else get_active_model()
             spec = EMBEDDING_MODELS.get(model_key, {"st": model_key, "fastembed": model_key, "dim": 384})
+            offline = is_offline()
 
             try:
-                if resolved_backend == "onnx" and not self._model_name:
+                if resolved_backend == "onnx":
                     try:
                         # fastembed with MiniLM weights => vector-compatible with the
                         # sentence-transformers path (same model, same 384-dim output).
@@ -612,7 +673,7 @@ class EmbeddingService:
                         if os.environ.get("AJA_EMBEDDING_BACKEND") == "onnx" or _read_config_backend() == "onnx":
                             _raise_onnx_unavailable()
                         raise
-                    if not is_model_cached(model_key, backend=resolved_backend) and is_offline():
+                    if not is_model_cached(model_key, backend=resolved_backend) and offline:
                         raise OnnxBackendUnavailable(
                             f"Embedding model '{model_key}' ({spec['fastembed']}) weights are not cached locally "
                             f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
@@ -624,9 +685,24 @@ class EmbeddingService:
                         AJAPaths.get_models_dir() / "fastembed_cache"
                     )
                     logger.info("Loading ONNX embedding model (%s) via fastembed (cache=%s)...", spec["fastembed"], cache_dir)
-                    _ONNX_MODEL = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
-                elif resolved_backend == "sentence_transformers" or self._model_name:
-                    if not is_model_cached(model_key, backend=resolved_backend) and is_offline():
+                    if offline:
+                        try:
+                            onnx_inst = TextEmbedding(
+                                model_name=spec["fastembed"],
+                                cache_dir=cache_dir,
+                                local_files_only=True,
+                            )
+                        except TypeError:
+                            onnx_inst = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
+                    else:
+                        onnx_inst = TextEmbedding(model_name=spec["fastembed"], cache_dir=cache_dir)
+                    if self._model_name:
+                        self._local_model = onnx_inst
+                        self._local_backend = "onnx"
+                    else:
+                        _ONNX_MODEL = onnx_inst
+                elif resolved_backend == "sentence_transformers":
+                    if not is_model_cached(model_key, backend=resolved_backend) and offline:
                         raise OnnxBackendUnavailable(
                             f"Embedding model '{model_key}' ({spec['st']}) weights are not cached locally "
                             f"and the system is operating offline. Outbound download blocked to prevent socket hang. "
@@ -647,23 +723,27 @@ class EmbeddingService:
                         from sentence_transformers import SentenceTransformer
 
                         logger.info("Loading sentence-transformers model (%s)...", spec["st"])
-                        # Always prefer local cache to run 100% offline without phoning home
+                        # Always prefer local cache to run 100% offline without phoning home.
+                        # Never fall back to an online download when offline.
                         try:
                             st_inst = SentenceTransformer(spec["st"], local_files_only=True)
                         except TypeError:
                             st_inst = SentenceTransformer(spec["st"])
                         except Exception:
+                            if offline:
+                                raise
                             st_inst = SentenceTransformer(spec["st"])
 
                         if self._model_name:
                             self._local_model = st_inst
+                            self._local_backend = "sentence_transformers"
                         else:
                             _SENTENCE_MODEL = st_inst
                 elif resolved_backend == "llama_cpp":
+                    _LOADED_BACKENDS["llama_cpp"] = model_key
                     _MODEL_LOADED = True
                     return
-                else:  # explicit "mock" selection without the env flag
-                    _MODEL_LOADED = True
+                else:  # explicit "mock" or unknown fallback
                     return
             except OnnxBackendUnavailable:
                 raise
@@ -678,7 +758,8 @@ class EmbeddingService:
                     f"test mock with AJA_MOCK_EMBEDDINGS=1."
                 ) from e
             if not self._model_name:
-                _MODEL_LOADED = True
+                _LOADED_BACKENDS[resolved_backend] = model_key
+                _MODEL_LOADED = bool(_LOADED_BACKENDS)
 
     def _compute_embed_llama_cpp(self, text: str) -> Optional[List[float]]:
         url = os.getenv("LLAMA_CPP_EMBED_URL", "http://localhost:8080/v1/embeddings")
@@ -705,6 +786,8 @@ class EmbeddingService:
     def _compute_embed(self, text: str) -> List[float]:
         backend = get_active_backend()
         self._load_model(backend=backend)
+        if backend == "mock":
+            return self._mock_embed(text)
         if backend == "llama_cpp":
             vec = self._compute_embed_llama_cpp(text)
             if vec is not None:
@@ -715,16 +798,39 @@ class EmbeddingService:
                 return vec
             logger.debug("llama.cpp embeddings returned None, falling back to local model.")
 
-        active_st = self._local_model if self._local_model is not None else _SENTENCE_MODEL
-        if _ONNX_MODEL is not None and not self._model_name:
+        onnx_model = (
+            self._local_model
+            if self._model_name and self._local_backend == "onnx"
+            else (_ONNX_MODEL if not self._model_name else None)
+        )
+        active_st = (
+            self._local_model
+            if self._model_name and self._local_backend == "sentence_transformers"
+            else (_SENTENCE_MODEL if not self._model_name else None)
+        )
+        if backend == "onnx" and onnx_model is not None:
             import numpy as np
 
-            vec = next(iter(_ONNX_MODEL.embed([text])))
+            vec = next(iter(onnx_model.embed([text])))
+            if isinstance(vec, np.ndarray):
+                return vec.tolist()
+            return list(vec)
+        if backend == "sentence_transformers" and active_st is not None:
+            # sentence-transformers returns a numpy array, convert to standard python float list
+            import numpy as np
+
+            vec = active_st.encode(text)
+            if isinstance(vec, np.ndarray):
+                return vec.tolist()
+            return list(vec)
+        if onnx_model is not None:
+            import numpy as np
+
+            vec = next(iter(onnx_model.embed([text])))
             if isinstance(vec, np.ndarray):
                 return vec.tolist()
             return list(vec)
         if active_st is not None:
-            # sentence-transformers returns a numpy array, convert to standard python float list
             import numpy as np
 
             vec = active_st.encode(text)

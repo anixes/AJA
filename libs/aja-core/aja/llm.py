@@ -266,7 +266,27 @@ class ModelRouter(LLMGateway):
         return [await gw.embed(resolved_name, t) for t in texts]
 
     async def aclose(self) -> None:
-        pass
+        global _gateway
+        gateways = list(_gateway_cache.values()) + list(_provider_gateway_cache.values())
+        _gateway_cache.clear()
+        _provider_gateway_cache.clear()
+        _gateway = None
+        seen = set()
+        for gw in gateways:
+            gw_id = id(gw)
+            if gw_id in seen or gw is self:
+                continue
+            seen.add(gw_id)
+            close = getattr(gw, "aclose", None)
+            if close is not None:
+                with contextlib.suppress(Exception):
+                    await close()
+        try:
+            from aja.gateway.client_factory import clear_client_cache
+
+            clear_client_cache()
+        except Exception:
+            pass
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):

@@ -68,6 +68,10 @@ ASK_PATTERNS = {
 WINDOWS_DENY_PATTERNS = {
     "format-volume": re.compile(r"\bformat-volume\b|\bformat\b\s+[a-z]:", re.IGNORECASE),
     "registry-write": re.compile(r"\breg(?:\.exe)?\b\s+(?:add|delete|import)\b", re.IGNORECASE),
+    "cmd-root-delete": re.compile(
+        r"\b(?:del|rmdir|rd|erase)\b(?=.*\s/[sq]\b)(?=.*\s\"?(?:\\\\\?\\)?[a-z]:(?:[\\/]+(?:\*(?:\.\*)?)?|\*(?:\.\*)?)?\"?(?:\s|[&|;)\r\n]|$))",
+        re.IGNORECASE,
+    ),
 }
 
 WINDOWS_ASK_PATTERNS = {
@@ -83,6 +87,7 @@ WINDOWS_ASK_PATTERNS = {
 WINDOWS_PATTERN_REASONS = {
     "format-volume": "Filesystem formatting is blocked.",
     "registry-write": "Registry writes are blocked.",
+    "cmd-root-delete": "Root filesystem destructive deletion is strictly blocked.",
     "remove-item-force-recurse": "Recursive forced PowerShell deletion requires confirmation.",
     "stop-process-force": "Forced process termination requires confirmation.",
     "cmd-recursive-delete": "Recursive cmd deletion requires confirmation.",
@@ -500,11 +505,11 @@ def _classify_single(command: str) -> Dict[str, Any]:
     if deny_reasons:
         decision = "deny"
         level = "CRITICAL"
-        reasons = deny_reasons
+        reasons = list(dict.fromkeys(deny_reasons))
     elif ask_reasons:
         decision = "ask"
         level = "HIGH" if root in {"shutdown", "reboot", "taskkill"} or any("Recursive" in r for r in ask_reasons) else "MEDIUM"
-        reasons = ask_reasons
+        reasons = list(dict.fromkeys(ask_reasons))
     else:
         decision = "allow"
         level = "LOW"

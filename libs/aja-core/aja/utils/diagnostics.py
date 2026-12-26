@@ -228,7 +228,7 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
             if systemd_file.exists():
                 checks.append(("VPS Daemon", True, "systemd unit installed (/etc/systemd/system/aja.service)"))
             else:
-                checks.append(("VPS Daemon", True, "Standalone mode (run 'aja daemon start' or use systemd for 24/7 VPS)"))
+                checks.append(("VPS Daemon", True, "Standalone mode (run 'aja serve' or use systemd for 24/7 VPS)"))
     except Exception as e:
         checks.append(("VPS Daemon", True, f"Daemon check skipped: {e}"))
 

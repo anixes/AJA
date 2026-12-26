@@ -350,6 +350,7 @@ class CommandRegistry:
 
             print_error(f"Unknown command: '{raw_cmd}'")
             show_help(agent_mode=agent_mode)
+            sys.exit(2)
 
 
 # Global singleton registry instance

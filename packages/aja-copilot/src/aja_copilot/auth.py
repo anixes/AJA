@@ -484,6 +484,9 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
                 raise ValueError(f"Copilot JWT exchange cached failure: {fail_msg}")
             _exchange_failure_cache.pop(fp, None)
 
+        if os.environ.get("AJA_OFFLINE") == "1":
+            raise ValueError("Copilot JWT exchange skipped: AJA_OFFLINE=1")
+
         req = urllib.request.Request(
             _TOKEN_EXCHANGE_URL,
             method="GET",

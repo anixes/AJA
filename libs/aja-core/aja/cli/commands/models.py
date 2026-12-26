@@ -5,6 +5,7 @@ Interactive Copilot model selector for Swarm Planner / Single Agent Worker.
 """
 
 import logging
+import sys
 from typing import TYPE_CHECKING, Optional
 
 from rich.prompt import Prompt
@@ -23,10 +24,19 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
     if console is None:
         from aja.interface.modern import console  # type: ignore[no-redef]
 
-    if args:
+    if args.strip():
         parts = args.split()
         p_model = parts[0]
     else:
+        if not (sys.stdin is not None and sys.stdin.isatty()):
+            console.print(
+                "[yellow]Interactive model selection requires a TTY.[/yellow] "
+                "Specify a model directly, e.g.: [bold]aja models copilot:gpt-4.1[/bold]"
+            )
+            console.print("[bold]Curated models:[/bold]")
+            for mid, desc in CURATED_MODELS:
+                console.print(f"  - {mid} ({desc})")
+            return
         console.print(
             f"\n[bold cyan]Engine: Swarm Agents (Planner):[/] {AJA_PLANNER_MODEL}"
         )
@@ -66,6 +76,21 @@ def handle_models_command(args: str = "", console: Optional["Console"] = None) -
     p_model = p_model.strip()
     if not p_model:
         console.print("[yellow]Model name cannot be empty; keeping current model.[/yellow]")
+        return
+    if ":" in p_model and not p_model.split(":", 1)[1].strip():
+        console.print(
+            f"[red]Invalid model '{p_model}': model name after ':' cannot be empty.[/red]"
+        )
+        return
+    from aja.llm import KNOWN_PROVIDERS, resolve_provider_model
+
+    try:
+        resolve_provider_model(p_model, "hybrid", "", "")
+    except ValueError as e:
+        console.print(f"[red]Invalid model '{p_model}': {e}[/red]")
+        console.print(
+            f"[dim]Registered providers are: {', '.join(sorted(KNOWN_PROVIDERS))}[/dim]"
+        )
         return
 
     persist_active_model(p_model, config_path=CONFIG_PATH, data_dir=DATA_DIR)
