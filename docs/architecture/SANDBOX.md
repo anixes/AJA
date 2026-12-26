@@ -5,9 +5,9 @@ The sandbox boundary is now owned by `aja.runtime.execution`. Legacy helpers suc
 ## Execution Roots
 
 Commands run in an isolated local workspace by default.
-- In a git repository, AJA creates a detached git worktree under `.aja/workspaces/<session_id>`.
+- In a git repository, AJA creates a detached git worktree under `<DATA_DIR>/workspaces/<session_id>`.
 - If git worktrees are unavailable, AJA falls back to a temporary workspace copy.
-- Execution logs, manifests, and artifacts are stored under `.aja/executions/<session_id>`.
+- Execution logs, manifests, and artifacts are stored under `<DATA_DIR>/executions/<session_id>`.
 - The source workspace is not merged automatically. Operators must inspect the generated diff before applying changes.
 
 ### Fail-Closed Isolation

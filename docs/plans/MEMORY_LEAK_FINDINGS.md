@@ -1,3 +1,5 @@
+> **Status: Fix #2 DONE** (historical investigation record; retained for context).
+
 # Memory Leak / Hang Findings — aja_runtime_events
 
 Date: 2026-08-26 (overnight session)

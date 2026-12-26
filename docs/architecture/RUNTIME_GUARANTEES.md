@@ -6,7 +6,7 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 
 ---
 
-## 1. Event Journal Guarantees (`aja/runtime/journal/`)
+## 1. Event Journal Guarantees (`aja/runtime/mission_journal.py`, `aja/runtime/scheduler_journal.py`)
 
 - **Append-Only**: Journal files (`.jsonl`) are never mutated. Events are only ever appended.
 - **Schema Versioned**: Every event carries a `schema_version` field. `VersionedEventRehydrator` ensures forward-compatible replay across schema upgrades.
@@ -15,10 +15,10 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 
 ---
 
-## 2. Projection Guarantees (`aja/runtime/mission/reducer.py`)
+## 2. Projection Guarantees (`MissionReducer` in `aja/runtime/mission_journal.py`)
 
 - **Derived State Only**: LanceDB tables (`aja_missions`, `aja_tasks`) are read-projections only. They are never authoritative.
-- **Deterministic Rebuild**: `aja rebuild-projections` replays the full event journal through the pure `MissionReducer` and produces identical state to the live system. This is verified by `test_phase6_schema_versioning.py`.
+- **Deterministic Rebuild**: Replays the full event journal through the pure `MissionReducer` to reconstruct projection state (legacy `aja rebuild-projections` is deprecated in favor of `aja doctor` verification; note that the historical `test_phase6_schema_versioning.py` test file is no longer present in the repo).
 - **Pure Reducer**: The `MissionReducer` is a pure function. Given identical event sequences, it always produces identical state. No I/O, no randomness, no side effects.
 
 ---
@@ -35,7 +35,7 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 
 - **Persistence First**: No job is executed until its metadata is safely committed to the journal and `RuntimeTaskStore`.
 - **Journal-Rehydrated State**: Scheduler job states are always rehydrated from the event journal on startup — never from the projection alone.
-- **Interrupt Limits**: Any scheduled job running under `SwarmEngine.execute_direct` or `plan_and_execute_batons` is guaranteed to be interrupted if it exceeds a hard 3-minute execution limit.
+- **Interrupt Limits**: Any scheduled job running under `SwarmEngine.execute_direct` or `plan_and_execute_batons` is interrupted if it exceeds the hard execution limit (default 10 minutes / `600.0s`, configurable via `AJA_JOB_TIMEOUT_S`).
 - **Concurrency Locks**: A scheduled job sets an `active_run_id` lock in LanceDB. A job will never be triggered concurrently if the previous tick is still holding the lock.
 
 ---
@@ -44,7 +44,7 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 
 - **Zero-Copy Integrity**: The Arrow IPC buffer loaded into `_IN_MEMORY_BATONS` is immutable. Picking up a baton locally incurs exactly O(1) serialization overhead.
 - **Context Preservation**: A generated baton is guaranteed to contain the `trace_id` of the task that spawned it, ensuring lineage survives network transmission.
-- **Disk Fallback Durability**: In addition to the in-memory cache, batons are written to disk under `libs/aja-core/temp_batons/`. A process crash does not lose the baton.
+- **Disk Fallback Durability**: In addition to the in-memory cache, batons are written to disk under `<DATA_DIR>/batons/`. A process crash does not lose the baton.
 
 ---
 
@@ -63,7 +63,7 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 - **Cancellation Semantics**: Cancellation is idempotent. Multiple cancellation requests settle to one final terminal state.
 - **Workspace Semantics**: Commands run in an isolated worktree or temp copy by default. The live repository is not mounted read-write into Docker.
 - **Telemetry Semantics**: Stdout/stderr lines, lifecycle transitions, workspace diffs, and cleanup outcomes are emitted with trace correlation.
-- **Replay Semantics**: AJA records manifests, timelines (`timeline.jsonl`), stream logs, result files, process metadata, and workspace diffs under `.aja/executions/<session_id>/`. Replay is deterministic when driven through `ActivityContext` + journal rehydration.
+- **Replay Semantics**: AJA records manifests, timelines (`timeline.jsonl`), stream logs, result files, process metadata, and workspace diffs under `<DATA_DIR>/executions/<session_id>/` (and isolated worktrees under `<DATA_DIR>/workspaces/<session_id>/`). Replay is deterministic when driven through `ActivityContext` + journal rehydration.
 
 ---
 
@@ -77,6 +77,6 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 
 ## 9. Failure Semantics
 
-- **Crash Recovery**: If the Python process dies abruptly, any task in `in_progress` state without a recent heartbeat will be orphaned. On reboot, `aja rebuild-projections` or the scheduler startup will rehydrate correct state from the journal and mark the task available for retry.
+- **Crash Recovery**: If the Python process dies abruptly, any task in `in_progress` state without a recent heartbeat will be orphaned. On reboot, scheduler startup (or `aja doctor` checks; legacy `aja rebuild-projections` is deprecated) rehydrates state from the journal and marks the task available for retry.
 - **Rollback Limitation**: AJA does not automatically merge execution changes into the source workspace. Isolated execution roots are cleaned up after diff and artifact capture. Applying changes remains an explicit operator-approved action.
 - **No Silent State Corruption**: The combination of journal append-only semantics and `ReplayDivergenceError` ensures the system never silently accumulates incorrect state.

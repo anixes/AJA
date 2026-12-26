@@ -13,11 +13,11 @@ class ObsidianCapability(Capability):
         super().__init__()
         self.name = "obsidian"
         self.description = "Read, write, and search notes in a local Obsidian Vault with graph metadata."
-        self.vault_path = vault_path or os.environ.get("OBSIDIAN_VAULT_PATH")
+        self.vault_path = vault_path or os.environ.get("AJA_VAULT_PATH") or os.environ.get("OBSIDIAN_VAULT_PATH")
 
     def _get_note_path(self, note_name: str) -> Path:
         if not self.vault_path:
-            raise ValueError("OBSIDIAN_VAULT_PATH not set.")
+            raise ValueError("AJA_VAULT_PATH / OBSIDIAN_VAULT_PATH not set.")
         # Ensure name doesn't have .md twice and stays within vault_path
         clean_name = note_name.replace(".md", "")
         vault_root = Path(self.vault_path).resolve()
@@ -42,7 +42,7 @@ class ObsidianCapability(Capability):
 
     async def execute(self, action: str, **kwargs) -> CapabilityResult:
         if not self.vault_path:
-            return CapabilityResult(success=False, output="Error: Obsidian Vault path not configured. Set OBSIDIAN_VAULT_PATH.")
+            return CapabilityResult(success=False, output="Error: Obsidian Vault path not configured. Set AJA_VAULT_PATH or OBSIDIAN_VAULT_PATH.")
 
         try:
             if action == "write_note":

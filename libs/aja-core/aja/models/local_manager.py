@@ -933,7 +933,7 @@ class LocalModelManager:
             swarm.get("active_model")
             or models.get("planner")
             or (getattr(config_mod, "AJA_ACTIVE_MODEL", None) if config_mod else None)
-            or os.getenv("AJA_ACTIVE_MODEL", "google:gemini-2.0-flash")
+            or os.getenv("AJA_ACTIVE_MODEL", "copilot:gpt-4.1")
         )
         vision = (
             swarm.get("vision_model")

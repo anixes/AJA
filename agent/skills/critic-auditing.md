@@ -26,14 +26,19 @@ Iteration N:
 The Critic should use a *different* model from the Worker to provide genuine
 adversarial separation.
 
+> **Legacy Note:** In the current unified harness, prefer `AJA_ACTIVE_MODEL` /
+> `swarm_settings.active_model`. The role-specific env vars and `models.*` keys
+> below are retained only as legacy shims (`critic` is ignored at runtime in
+> favor of deterministic test verifiers).
+
 ```bash
-# .env or shell export
-AJA_CRITIC_MODEL=openai:o1-mini      # reasoning model for critique
-AJA_WORKER_MODEL=google:gemini-2.0-flash  # fast model for execution
-AJA_PLANNER_MODEL=openai:gpt-4o      # powerful model for planning
+# Legacy shims (.env or shell export)
+AJA_CRITIC_MODEL=openai:o1-mini      # legacy / ignored at runtime
+AJA_WORKER_MODEL=google:gemini-2.0-flash  # legacy shim
+AJA_PLANNER_MODEL=openai:gpt-4o      # legacy shim
 ```
 
-Or set in `aja.json`:
+Or legacy config in `aja.json`:
 ```json
 "models": {
   "planner": "openai:gpt-4o",
@@ -62,17 +67,10 @@ entries under the `critic` trace ID.
 
 ## 5. Calibrating Critic quality
 
-Use the `golden_tasks` LanceDB table to track evaluator accuracy over time:
-
-```python
-from aja.memory.secretary import get_aja_memory
-from aja.decision.calibration import run_calibration
-
-mem = get_aja_memory()
-run_calibration()   # re-runs all golden tasks and updates mismatch_count
-```
-
-If `mismatch_rate > 30 %`, the system logs `EVALUATOR_DRIFT_DETECTED`.
+Use the `golden_tasks` LanceDB table and `aja eval` to track evaluator accuracy
+over time. *(Note: the previously referenced `aja.decision.calibration.run_calibration`
+helper does not exist in the current codebase; run evaluation gates via
+`aja eval --baseline=<file>` instead.)*
 
 ## Rules
 - Never use the same model for Critic and Worker — identical system prompts defeat the purpose.

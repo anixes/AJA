@@ -1,3 +1,5 @@
+> **Status: DONE** (superseded historical implementation spec; retained for context).
+
 # Bridge.py Split — Phase 3 Spec (AppContext + extractions)
 
 Research date: 2026-08-26. Status: READY TO IMPLEMENT.

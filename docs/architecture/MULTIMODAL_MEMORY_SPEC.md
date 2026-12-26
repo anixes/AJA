@@ -2,7 +2,7 @@
 
 **Status:** APPROVED (Validated by Triad Architecture Council)  
 **Implementation:** `libs/aja-core/aja/memory/vector.py` (`MultimodalVectorMemory`)  
-**Storage Substrates:** Obsidian Vault (`E:\PersonalVault`) + LanceDB (`vault_multimodal_memory`)
+**Storage Substrates:** Configured Obsidian Vault (`AJA_VAULT_PATH`, or `OBSIDIAN_VAULT_PATH` / `[paths].vault_path` in `~/.aja/config.toml`) + LanceDB (`vault_multimodal_memory`)
 
 ---
 
@@ -25,10 +25,10 @@ AJA solves this by unifying **BGE-M3** and **EmbeddingGemma 2** into a **Dual-Ve
 │  MODALITY INGESTION                                                         │
 │   • Text, Code, Journals ──> BGE-M3 (1024D Dense + BM25 Sparse)             │
 │   • Photos, UI, Audio    ──> EmbeddingGemma 2 (768D MRL)                    │
-│   • Media Attachments    ──> E:\PersonalVault\Attachments/                  │
+│   • Media Attachments    ──> <VAULT_PATH>/Attachments/                        │
 │                                                                             │
 │  SEMANTIC VLM BRIDGE                                                        │
-│   • Image / Screenshot ──> Gemini 3.8 / Qwen-VL Vision Pipeline             │
+│   • Image / Screenshot ──> Configured VLM / Vision Model Pipeline           │
 │     ├── Raw OCR Extraction                                                  │
 │     ├── Dense Structural Scene/Diagram Description                          │
 │     └── Auto-generated Companion Note (Knowledge/Assets/)                   │
@@ -64,7 +64,7 @@ AJA defaults to **Pattern A (Fast Path)**. When the search yields $\ge 3$ confid
 
 ## 4. Obsidian Scribe Integration
 
-1. **Asset Storage:** Media files reside permanently in `E:\PersonalVault\Attachments/`.
+1. **Asset Storage:** Media files reside permanently in `<VAULT_PATH>/Attachments/`.
 2. **Companion Markdown Note:** When an image is indexed, AJA writes or links a companion note containing:
    ```markdown
    ---

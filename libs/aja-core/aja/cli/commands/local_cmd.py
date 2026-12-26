@@ -62,6 +62,13 @@ def cmd_local(args: str = "", console: Optional["Console"] = None) -> None:
             else:
                 console.print(f"[bold yellow]! {msg}[/bold yellow]")
             return
+        elif sub == "stop":
+            success, msg = LocalModelManager.stop_llama_server()
+            if success:
+                console.print(f"[bold green]✔ {msg}[/bold green]")
+            else:
+                console.print(f"[bold yellow]! {msg}[/bold yellow]")
+            return
         elif sub in ("list", "ls"):
             _display_models_table(console, LocalModelManager.discover_models())
             return

@@ -1,3 +1,6 @@
+> [!WARNING] **Superseded / Historical Remediation Plan**
+> This plan captures a past remediation round. For current verified repo state, CI status, and active handover notes, see [`CONTEXT.md`](CONTEXT.md).
+
 # 🏛️ Triad Architecture Council: AJA Core Remediation Plan
 
 > **Authority**: Triad Architecture Council (GLM-5.3-Flash 320B MoE & Qwen3.8-Flash ~180B MoE via Constellation Gateway)  

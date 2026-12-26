@@ -143,13 +143,13 @@ class ObsidianVaultStore:
         Initialize the Obsidian VaultStore.
         
         Args:
-            vault_path: Optional custom path for the vault. If None, checks OBSIDIAN_VAULT_PATH,
-                        then falls back to DATA_DIR/vault.
+            vault_path: Optional custom path for the vault. If None, checks AJA_VAULT_PATH,
+                        then OBSIDIAN_VAULT_PATH, then falls back to DATA_DIR/vault.
             namespace: Optional subfolder namespace for AJA memories (e.g. 'AJA').
             default_author: Default author identity for written notes (e.g. 'aja', 'antigravity').
         """
         self._default_author = default_author
-        env_vault = os.environ.get("OBSIDIAN_VAULT_PATH")
+        env_vault = os.environ.get("AJA_VAULT_PATH") or os.environ.get("OBSIDIAN_VAULT_PATH")
         if vault_path is not None:
             self._vault_path = Path(vault_path)
             self._namespace = namespace

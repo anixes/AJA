@@ -1,5 +1,5 @@
 > [!WARNING] **Superseded Historical Snapshot (Oct 2026)**
-> This document reflects an older `native-worker-3` / PKB / Constellation Triad snapshot (Constellation `*-free` models are retired). For current repo state, verified models, CI status, and handover notes, see [`CONTEXT.md`](CONTEXT.md).
+> This document reflects an older `native-worker-3` / PKB / Constellation Triad snapshot (Constellation `*-free` models are retired and `cli.main` is obsolete; use `aja` / `aja.cli.registry`). For current repo state, verified models, CI status, and handover notes, see [`CONTEXT.md`](CONTEXT.md).
 
 # 🧠 AJA System Context & Session Handover
 **Timestamp**: 2026-10-23T20:18:00+05:30  

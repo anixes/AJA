@@ -100,10 +100,10 @@ Run: `git commit -am "feat(providers): establish clean ProviderAdapter SPI and d
 **Files:**
 - Modify: `libs/aja-core/aja/orchestration/providers/openai_compat.py:90-145`
 - Modify: `libs/aja-core/aja/orchestration/providers/__init__.py`
-- Test: `tests/python/unit/test_gateway_agnosticism.py`
+- Test: `tests/python/unit/gateway/test_gateway_agnosticism.py`
 
 **Step 1: Write the failing test**
-In `tests/python/unit/test_gateway_agnosticism.py`, add `test_openai_compat_contains_zero_copilot_symbols`:
+In `tests/python/unit/gateway/test_gateway_agnosticism.py`, add `test_openai_compat_contains_zero_copilot_symbols`:
 
 ```python
 import inspect
@@ -117,7 +117,7 @@ def test_openai_compat_contains_zero_copilot_symbols():
 ```
 
 **Step 2: Run test to verify it fails**
-Run: `python -m pytest tests/python/unit/test_gateway_agnosticism.py::test_openai_compat_contains_zero_copilot_symbols -v`
+Run: `python -m pytest tests/python/unit/gateway/test_gateway_agnosticism.py::test_openai_compat_contains_zero_copilot_symbols -v`
 Expected: FAIL (`copilot` occurrences found in `openai_compat.py`).
 
 **Step 3: Write minimal implementation**
@@ -129,7 +129,7 @@ In `libs/aja-core/aja/orchestration/providers/__init__.py`:
 - Remove `"copilot"` from `_register_defaults()` loop (since `CopilotAdapter` is the exclusive handler for `"copilot"`).
 
 **Step 4: Run test to verify it passes**
-Run: `python -m pytest tests/python/unit/test_gateway_agnosticism.py::test_openai_compat_contains_zero_copilot_symbols -v`
+Run: `python -m pytest tests/python/unit/gateway/test_gateway_agnosticism.py::test_openai_compat_contains_zero_copilot_symbols -v`
 Expected: PASS.
 
 **Step 5: Commit**
@@ -179,7 +179,7 @@ Run: `git commit -am "refactor(orchestration): make context windows registry-dri
 ### Task 4: AST Guard & Import Linter Contract Tests
 
 **Files:**
-- Modify: `tests/python/unit/test_gateway_agnosticism.py`
+- Modify: `tests/python/unit/gateway/test_gateway_agnosticism.py`
 
 **Step 1: Write failing test**
 Add comprehensive AST audit inspecting `gateway.py`, `openai_compat.py`, and `context_window.py` ensuring zero literal string or identifier occurrences of `"copilot"`.
@@ -202,7 +202,7 @@ def test_core_ast_zero_copilot_leakage():
 ```
 
 **Step 2: Run test to verify it fails if any leak remains**
-Run: `python -m pytest tests/python/unit/test_gateway_agnosticism.py::test_core_ast_zero_copilot_leakage -v`
+Run: `python -m pytest tests/python/unit/gateway/test_gateway_agnosticism.py::test_core_ast_zero_copilot_leakage -v`
 Expected: PASS (or fail identifying exact leaked lines).
 
 **Step 3: Fix any detected leaks and commit**

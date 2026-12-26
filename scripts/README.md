@@ -1,3 +1,38 @@
+# Scripts Directory
+
+Operational, onboarding, VPS deployment, release certification, and diagnostic scripts for AJA.
+
+## Quickstart & Runtime Entry Scripts
+| Script | Purpose |
+|--------|---------|
+| `scripts/quickstart.sh` | Interactive POSIX clone-to-chat setup (venv, install, `.env`, `aja doctor`, `aja serve`) |
+| `scripts/quickstart.ps1` | Interactive Windows PowerShell equivalent of `quickstart.sh` |
+| `scripts/start_aja.py` | Local launcher helper for starting AJA components |
+
+## VPS Deployment (`scripts/vps/`)
+| File | Purpose |
+|------|---------|
+| `scripts/vps/install.sh` | Automated bare-metal Linux VPS installer (systemd user, venv, native build, logrotate, `aja-ctl`) |
+| `scripts/vps/aja-ctl` | Management CLI installed at `/usr/local/bin/aja-ctl` (`status`, `logs`, `restart`, `stop`, `start`, `update`, `doctor`, `shell`) |
+| `scripts/vps/aja.service` | `systemd` service unit running `aja serve` as unprivileged `aja` user |
+| `scripts/vps/logrotate.aja` | `/etc/logrotate.d/aja` log rotation config |
+
+*(For Docker Compose VPS deployment, see [`docs/operator/VPS.md`](../docs/operator/VPS.md). For systemd deployment, see [`docs/deployment/vps.md`](../docs/deployment/vps.md).)*
+
+## Release, Profiling, Evaluation & Diagnostics
+| Script | Purpose |
+|--------|---------|
+| `scripts/release_check.py` | Canonical local release validator (detailed below) |
+| `scripts/eval_harness.py` | Evaluation harness runner |
+| `scripts/profile_mission.py` | Micro-suite & mission profiler (redirects `AJA_DATA_DIR` to temp dir) |
+| `scripts/verify_rag.py` | RAG / retrieval verification helper |
+| `scripts/diag_mem.py` | Memory diagnostic utility |
+| `scripts/diag_schema.py` | Schema diagnostic utility |
+| `scripts/forensics_probe.py` | Runtime forensics probe |
+| `scripts/reinit_db.py` | Database re-initialization helper (use with caution) |
+
+---
+
 # Local CI Simulation & Release Certification Workflow
 
 This directory contains `release_check.py`, the canonical local release validator for AJA. This script replicates the GitHub Actions CI environment deterministically on your local machine to catch packaging, runtime, and integration failures *before* pushing to GitHub.

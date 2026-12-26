@@ -5,7 +5,7 @@ Numbers are wall-clock via `time.perf_counter`, one warmup pass excluded.
 
 ## Running the benchmarks
 
-Benchmarks carry the `benchmark` marker and carry the enchmark marker and run by default (filter with -m 'not benchmark' to exclude):
+Benchmarks carry the `benchmark` marker (declared in `pyproject.toml`) and run by default (filter with `-m "not benchmark"` to exclude):
 
 ```bash
 py -3.12 -m pytest tests/python/benchmarks -m benchmark          # only benchmarks
@@ -13,9 +13,6 @@ py -3.12 -m pytest tests/python -m "not benchmark"               # normal suite 
 py -3.12 -m pytest tests/python/benchmarks -m benchmark -s      # show [perf] numbers
 ```
 
-> ⚠️ **pyproject.toml needs** `benchmark: Performance baseline measurements` added to
-> `[tool.pytest.ini_options].markers`. Until then pytest emits a harmless
-> `PytestUnknownMarkWarning`.
 
 ## Running the profiler
 
@@ -53,12 +50,11 @@ full 8-command compound batch; typical single commands classify in well under 2 
 
 ## Notes & surprises found while measuring
 
-1. **Cold-start trap in serial runs**: `AJAMemory._init_tables` triggers
+1. **Cold-start trap in unisolated runs**: `AJAMemory._init_tables` triggers
    `rebuild_all_mission_projections()` when it creates the `aja_missions` table on a fresh
-   DB. Without xdist's `AJA_DATA_DIR` isolation this replays the *operator's entire mission
-   history* (took >100 s on this host). The benchmarks therefore redirect both
-   `secretary.DATA_DIR` and `mission_journal.DATA_DIR` to `tmp_path`, making them hermetic.
-   Under the standard parallel suite (`-n 8`) conftest isolation already prevents this.
+   DB. Under pytest, `tests/python/conftest.py` isolates `AJA_DATA_DIR` unconditionally
+   (both serial and xdist runs). The benchmarks also explicitly redirect both
+   `secretary.DATA_DIR` and `mission_journal.DATA_DIR` to `tmp_path`, keeping them hermetic.
 2. **Journal emit cost is projection-dominated**: the JSONL append itself is microseconds;
    nearly all of the ~38 ms is the write-through LanceDB projection rebuild (`read_events`
    → reducer → table search/update). Cost also grows with event count since projections

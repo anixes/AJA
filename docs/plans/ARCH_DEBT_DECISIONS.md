@@ -1,3 +1,5 @@
+> **Status: Item 3 DONE · Item 2 OPEN · Item 1 partial** (historical decision analysis; retained for context).
+
 # Architecture Debt — Decision-Ready Analysis
 
 Research date: 2026-08-26. For owner review; each item has a decision gate.

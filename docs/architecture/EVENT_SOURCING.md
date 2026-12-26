@@ -8,7 +8,7 @@ This document describes AJA's event-sourcing model introduced in the V1 release.
 
 **The `.jsonl` event journal is the single source of truth.**
 
-LanceDB tables (`aja_missions`, `aja_tasks`) are strictly **read-projections** — derived views rebuilt deterministically from journal events. They are never authoritative. If a projection is corrupted or out of sync, `aja rebuild-projections` will reconstruct it correctly from the journal.
+LanceDB tables (`aja_missions`, `aja_tasks`) are strictly **read-projections** — derived views rebuilt deterministically from journal events. They are never authoritative. Run `aja doctor` to verify journal/projection health (the legacy `aja rebuild-projections` command is deprecated).
 
 This is the same principle used by Apache Kafka, Event Store, and Temporal:
 > *State is derived. Events are facts.*
@@ -17,7 +17,7 @@ This is the same principle used by Apache Kafka, Event Store, and Temporal:
 
 ## 2. Journal Format
 
-Journals are stored as append-only `.jsonl` files under `.aja/journals/`.
+Journals are stored as append-only `.jsonl` files under `<DATA_DIR>/missions/` (`mission_*.jsonl`) and `<DATA_DIR>/scheduler/` (`scheduler_journal.jsonl`).
 
 Each line is a JSON object with the following required fields:
 
@@ -67,7 +67,7 @@ Each line is a JSON object with the following required fields:
 
 ## 4. MissionReducer (Pure Function)
 
-The `MissionReducer` in `aja/runtime/mission/reducer.py` is a **pure function** that takes a sequence of events and produces a mission state. It has no I/O, no randomness, and no side effects.
+The `MissionReducer` in `aja/runtime/mission_journal.py` is a **pure function** that takes a sequence of events and produces a mission state. It has no I/O, no randomness, and no side effects.
 
 ```python
 def reduce(events: list[JournalEvent]) -> MissionState:
@@ -77,13 +77,13 @@ def reduce(events: list[JournalEvent]) -> MissionState:
     return state
 ```
 
-**Guarantee**: Given identical event sequences, the reducer always produces identical state. This is the foundation of the `rebuild-projections` CLI command.
+**Guarantee**: Given identical event sequences, the reducer always produces identical state. This is the foundation of deterministic projection rebuilds (legacy `aja rebuild-projections`).
 
 ---
 
 ## 5. VersionedEventRehydrator
 
-Defined in `aja/runtime/journal/event_schema.py`, the `VersionedEventRehydrator` handles schema migrations so that old journal events are correctly replayed even after schema upgrades.
+Defined in `aja/runtime/event_schema.py`, the `VersionedEventRehydrator` handles schema migrations so that old journal events are correctly replayed even after schema upgrades.
 
 ```python
 rehydrator = VersionedEventRehydrator()
@@ -124,14 +124,18 @@ async with ActivityContext(step_id="step-001", journal=journal) as ctx:
 
 ---
 
-## 7. Projection Rebuild CLI
+## 7. Projection Rebuild CLI (Deprecated)
 
 ```bash
+# Preferred verification command:
+aja doctor
+
+# Deprecated alias (still wired with deprecation notice in cli/registry.py):
 python -m aja rebuild-projections
 ```
 
 This command:
-1. Scans all journal files under `.aja/journals/`.
+1. Scans all mission journal files under `<DATA_DIR>/missions/` (`mission_*.jsonl`).
 2. Replays every event through `VersionedEventRehydrator` + `MissionReducer`.
 3. Drops and recreates the `aja_missions` and `aja_tasks` LanceDB tables.
 4. Validates that the rebuilt state is consistent.
@@ -165,12 +169,11 @@ All scenarios pass in the 223-test regression suite.
 
 | Module | Role |
 |---|---|
-| `aja/runtime/journal/` | Journal I/O, append, read |
-| `aja/runtime/journal/event_schema.py` | `JournalEvent`, `VersionedEventRehydrator`, `EVENT_SCHEMAS`, `MIGRATIONS` |
-| `aja/runtime/mission/reducer.py` | `MissionReducer` — pure function |
+| `aja/runtime/mission_journal.py` | Mission journal I/O (`MissionJournal`) and pure `MissionReducer` |
+| `aja/runtime/scheduler_journal.py` | Scheduler event journal (`<DATA_DIR>/scheduler/scheduler_journal.jsonl`) |
+| `aja/runtime/event_schema.py` | `JournalEvent`, `VersionedEventRehydrator`, `EVENT_SCHEMAS`, `MIGRATIONS` |
 | `aja/runtime/execution/activity.py` | `ActivityContext`, `set_activity_context`, `ReplayDivergenceError` |
 | `aja/runtime/execution/rehydrator.py` | Session-level rehydration entry point |
-| `libs/aja-core/aja/main.py` | `rebuild-projections` CLI command |
-| `tests/python/test_phase6_schema_versioning.py` | Schema versioning and projection rebuild tests |
-| `tests/python/test_phase5_event_sourced_mission.py` | Event-sourced mission lifecycle tests |
-| `tests/python/test_phase3_event_sourcing.py` | Core journal + reducer tests |
+| `libs/aja-core/aja/cli/registry.py` | Dispatches deprecated `rebuild-projections` alias |
+
+*(Historical note: the previously listed `tests/python/test_phase3_event_sourcing.py`, `test_phase5_event_sourced_mission.py`, and `test_phase6_schema_versioning.py` files are no longer present in the repository.)*

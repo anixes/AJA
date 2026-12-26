@@ -53,13 +53,27 @@ libs/aja-core/aja/
 │   ├── atomic_write.py        # Safe atomic file writes
 │   └── stripper.py            # Token/command normalization
 ├── cli/                       # CLI entrypoint & subcommands
-│   ├── registry.py            # Dispatches `aja`, `aja tui`, `aja chat`, `aja serve`, `aja run`, etc.
-│   └── commands/              # doctor, help_cmd, local_cmd, models, run, setup, status
+│   ├── registry.py            # Dispatches all 17 user-facing commands + hidden/deprecated aliases
+│   └── commands/              # acp_cmd, briefing_cmd, doctor, eval_cmd, exec_cmd, help_cmd,
+│                              # index_vault, local_cmd, mcp_cmd, models, pickup, projections,
+│                              # reindex_embeddings, run, serve_cmd, setup, status
+├── acp/                       # Agent Client Protocol (ACP) stdio server for Zed/JetBrains
+├── api/                       # HTTP/WebSocket bridge API (`aja.api.bridge`)
+├── assistant/                 # Daily briefing composer & personal operator helpers
+├── calendar/                  # Google Calendar OAuth & bi-temporal graph sync
+├── embeddings/                # auto, ONNX (fastembed), llama_cpp, sentence-transformers & mock backends
+├── evals/                     # Evaluation harness & golden task gates
+├── memory/                    # ObsidianVaultStore, VaultIndexer, VectorMemory, ExperienceStore
+├── retrieval/                 # Retrieval & ranking utilities
+├── tui/                       # TUI support package
 ├── gateway/                   # Remote messaging & approval routing
 ├── scheduler/                 # Cron scheduling
 ├── skills/                    # SkillStore persistence
 ├── models/                    # Local model discovery (Ollama, llama.cpp, LM Studio)
 ├── workspace/                 # ContextVar workspace isolation
+├── paths.py                   # Centralized cross-platform path resolution (AJAPaths)
+├── config.py                  # Runtime config loader & model defaults
+├── config_schema.py           # Pydantic AJAConfig & SwarmSettings schema
 └── llm.py                     # Unified provider gateway & resolution
 ```
 
@@ -72,7 +86,7 @@ libs/aja-core/aja/
 | `libs/aja-core/` | Core Python runtime, TUI/REPL, gateway, scheduler, and security policies. |
 | `packages/aja-copilot/` | GitHub Copilot provider adapter, device-code auth, token lifecycle, and tests. |
 | `packages/aja-native/` | Lean Rust PyO3 extension providing the offline `cl100k_base` tokenizer (`count_tokens`, `count_tokens_batch`). |
-| `docker/` | Production VPS Dockerfile, Compose manifest, `aja.vps.json`, and `.env.vps.example`. |
+| `docker/` | VPS Dockerfile, `docker-compose.yml`, `docker-compose.vps.yml`, `docker-compose.prod.yml`, `aja.vps.json`, and `.env.vps.example`. |
 | `web/` | Thin browser proxy/UI client. |
 | `tests/python/` | Unit, integration, regression, and E2E pytest suites. |
 | `tools/` | Developer utilities (including `tools/copilot_healthcheck.py`). |

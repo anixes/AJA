@@ -22,7 +22,7 @@ Additionally, the Orchestrator does not print to the console. It emits structure
 
 ## 3. Security Audits
 
-All commands passing through the security classifiers trigger a structured audit log (`log_security_event`) written to `.aja/security_audit.log`, ensuring every terminal execution decision is historically reviewable.
+All commands passing through the security classifiers trigger a structured audit log (`log_security_event`) written to `<DATA_DIR>/security_audit.log`, ensuring every terminal execution decision is historically reviewable.
 
 ---
 
@@ -69,7 +69,7 @@ Each event carries the monotonic `sequence` ID, `epoch`, active `trace_id`, opti
 
 ## 6. Execution Replay & Visualization
 
-Every execution writes a replay manifest under `.aja/executions/<session_id>`:
+Every execution writes a replay manifest under `<DATA_DIR>/executions/<session_id>`:
 - `manifest.json`: command, backend, environment metadata, workspace metadata, PID snapshot.
 - `timeline.jsonl`: strictly ordered and sequenced lifecycle and stream event journal.
 - `stdout.log` / `stderr.log`: durable stream output.

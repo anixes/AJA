@@ -60,7 +60,7 @@ docs/assets/
   demo-tui.gif
 ```
 
-Embed in `README.md`:
+Embed in `README.md` *(example placeholder path — asset not yet recorded in this repo)*:
 
 ```markdown
 ![AJA web research mission](docs/assets/demo-research.gif)

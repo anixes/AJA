@@ -16,12 +16,23 @@ This document codifies the **Pre-Committed Exit Strategy**: objective, non-negot
 
 ---
 
-## 2. Core Architectural Invariant: Zero Core Coupling
+## 2. Core Architectural Invariant: Target Zero Core Coupling (Transition Debt Tracked)
 
-Under the decoupled provider SPI architecture established in Phase 1 & 2:
-1. **Core Gateway Independence:** Neither `libs/aja-core` nor the primary `aja` CLI contains any vendor-specific import, dictionary, model heuristic, or token-handling code for Copilot.
-2. **Clean Removal Guarantee:** In the event of deprecation or deletion, removing the directory `packages/aja-copilot/` and its pyproject entry point leaves the core AJA platform 100% operational with zero regressions or dangling dependencies.
-3. **AST Agnosticism Enforcement:** Continuous CI enforcement (`tests/python/unit/test_gateway_agnosticism.py`) prevents vendor symbols from ever being reintroduced into core files.
+The target provider SPI architecture keeps vendor-specific logic isolated inside `packages/aja-copilot/`, and CI tracks core isolation via `tests/python/unit/gateway/test_gateway_agnosticism.py`.
+
+**Current Reality (tracked transition debt, 2026-12):**
+1. **Partial Core Coupling Remains:** `libs/aja-core/aja/` still contains 133 lines referencing `copilot` across 23 files — primarily:
+   - `libs/aja-core/aja/llm.py` (30 lines)
+   - `libs/aja-core/aja/orchestration/gateway.py` (28 lines)
+   - `libs/aja-core/aja/interface/tui_widgets/model_catalog.py` (25 lines)
+   - `libs/aja-core/aja/orchestration/providers/copilot_adapter.py` (6 lines)
+   - `libs/aja-core/aja/orchestration/adapters.py` (6 lines)
+   - `libs/aja-core/aja/copilot_auth.py` (5 lines)
+   - `libs/aja-core/aja/models/model_spec.py` (4 lines)
+   - `libs/aja-core/aja/config.py` (default active model `copilot:gpt-4.1`), plus small references in `cli/`, `calendar/auth.py`, `interface/`, `orchestration/swarm.py`, `utils/`, and `api/bridge.py`.
+   - `pyproject.toml` lines 62 (`copilot = ["aja-copilot"]`), 63 (included in `all`), and 94 (`copilot = "aja.llm:CopilotModelProvider"`).
+2. **Removal Requirement:** Excising `packages/aja-copilot/` cleanly requires first draining the remaining core references listed above so that removing the package and its `pyproject.toml` entry point leaves core AJA 100% operational with zero dangling references.
+3. **AST Agnosticism Check:** `tests/python/unit/gateway/test_gateway_agnosticism.py::test_core_ast_zero_copilot_leakage` enforces zero Copilot leakage in the pure core modules (`openai_compat.py` and `context_window.py`). Extending this guard across the remaining 23 files is pending draining the transition debt above.
 
 ---
 
@@ -78,8 +89,8 @@ While `aja-copilot` remains active, the following security controls are non-nego
 
 | Control | Implementation | Audit Test |
 | :--- | :--- | :--- |
-| **Token Redaction** | `TokenRedactionFilter` & `SecretStr` scrubbing all token prefixes (`gho_`, `ghp_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `tid=`, JWTs) | `test_copilot_redaction.py` |
-| **Circuit Breaker** | 3-strike 401/403 lockout with 300s backoff and canary recovery | `test_copilot_circuit_breaker.py` |
-| **Token Storage** | Local OS Keyring preferred; NTFS ACL-restricted `.env` fallback (chmod 0600 on POSIX) | `test_copilot_token_storage.py` |
-| **TOS Gating** | Explicit consent prompt requiring `AJA_COPILOT_TOS_ACKNOWLEDGED=1` or `~/.aja/copilot.json` | `test_copilot_tos_gate.py` |
+| **Token Redaction** | `TokenRedactionFilter` & `SecretStr` scrubbing all token prefixes (`gho_`, `ghp_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `tid=`, JWTs) | `packages/aja-copilot/tests/test_copilot_redaction.py` |
+| **Circuit Breaker** | 3-strike 401/403 lockout with 300s backoff and canary recovery | `packages/aja-copilot/tests/test_copilot_circuit_breaker.py` |
+| **Token Storage** | Local OS Keyring preferred; NTFS ACL-restricted `.env` fallback (chmod 0600 on POSIX) | `tests/python/unit/gateway/test_copilot_token_storage.py` (plus `packages/aja-copilot/tests/test_copilot_token_manager.py`) |
+| **TOS Gating** | Explicit consent prompt requiring `AJA_COPILOT_TOS_ACKNOWLEDGED=1` or `~/.aja/copilot.json` | `packages/aja-copilot/tests/test_copilot_tos_gate.py` |
 | **Automated Probe** | Weekly CI run of `tools/copilot_healthcheck.py` to detect silent schema drift | CI Scheduled Job |

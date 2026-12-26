@@ -79,9 +79,9 @@ dev     = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/aja-runtime/aja"
-Repository = "https://github.com/aja-runtime/aja"
-Documentation = "https://github.com/aja-runtime/aja/tree/main/docs"
+Homepage = "https://github.com/anixes/AJA"
+Repository = "https://github.com/anixes/AJA"
+Documentation = "https://github.com/anixes/AJA/tree/master/docs"
 
 [project.scripts]
 aja = "aja.main:main"

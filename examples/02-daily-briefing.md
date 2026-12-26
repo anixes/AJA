@@ -2,7 +2,7 @@
 
 **Capability**: Composed daily briefing — tasks, reminders, calendar, research digests
 **Difficulty**: Beginner
-**Prerequisites**: `aja serve` (or any long-running process) so cron can fire; optional Google Calendar via `aja calendar connect`
+**Prerequisites**: `aja serve` (or any long-running process) so cron can fire; optional Google Calendar configured via `GOOGLE_CALENDAR_CLIENT_SECRET` and `aja.calendar.auth.connect_calendar()` (see `docs/operator/CALENDAR.md`)
 
 ## Objective
 
@@ -16,11 +16,11 @@ Get one structured morning message with overdue tasks, today's schedule, pending
 aja briefing enable --at "0 7 * * *"
 ```
 
+Available `aja briefing` subcommands: `status`, `enable [--at <cron|duration>] [--slot morning|evening]`, `disable [--slot morning|evening]`, and `now`.
+
 2. (Optional) Connect your calendar so briefings include events:
 
-```bash
-aja calendar connect
-```
+   Follow `docs/operator/CALENDAR.md` to configure `GOOGLE_CALENDAR_CLIENT_SECRET` and run `aja.calendar.auth.connect_calendar()` (`aja calendar` is not yet registered as a CLI subcommand).
 
 3. Start the daemon:
 
@@ -50,4 +50,4 @@ The briefing composer queries task storage, CronScheduler reminders, and the bi-
 
 - **No briefing arrived**: confirm `aja serve` was running at the scheduled time.
 - **Re-running enable duplicates?** No — registration is idempotent.
-- **Calendar section empty**: run `aja calendar connect` or check token expiry.
+- **Calendar section empty**: verify Google Calendar OAuth setup via `docs/operator/CALENDAR.md` (and check token expiry).

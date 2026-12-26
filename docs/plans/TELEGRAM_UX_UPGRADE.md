@@ -1,3 +1,5 @@
+> **Status: Implemented** (see [`docs/clients/TELEGRAM.md`](../clients/TELEGRAM.md) for current behavior).
+
 # Telegram Interface Upgrade Plan — Hermes/OpenClaw-Grade
 
 Research date: 2026-08-26 (overnight session)

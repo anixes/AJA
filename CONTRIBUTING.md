@@ -39,7 +39,7 @@ Production wheels land in `target/wheels/`:
 maturin build --release --manifest-path packages/aja-native/Cargo.toml
 ```
 
-Pre-commit hooks are not currently configured; run `ruff check` and `ruff format` manually before submitting.
+Pre-commit hooks are configured in `.pre-commit-config.yaml`; you can also run `ruff check` and `ruff format` manually before submitting.
 
 ## 3. Running Tests
 
@@ -91,7 +91,18 @@ Other markers: `unit`, `integration`, `planning`, `slow`, `e2e`, `live_web` (see
 ## 6. Pull Request Process
 
 1. **Branch naming**: `feat/<short-desc>`, `fix/<issue-ref>`, `docs/<topic>`, `chore/<topic>`.
-2. **Read `AGENTS.md` first** — it contains architecture context, recent phases, verification commands, and known traps (e.g. xdist worker isolation).
+2. **Read [`CONTEXT.md`](CONTEXT.md) first** — it contains current verified architecture context, recent phases, verification commands, and known traps (e.g. xdist worker isolation).
 3. **Tests required**: new behavior needs tests; run the full parallel suite locally before pushing.
-4. **Keep scope tight**: don't leave temporary baton files behind; temp artifacts belong in `libs/aja-core/temp_batons` or system tmp.
+4. **Keep scope tight**: don't leave temporary baton files behind; temp artifacts belong in `<DATA_DIR>/batons` or system tmp.
 5. **PR description**: what changed, why, how it was verified (include test counts).
+
+---
+
+## 7. Architectural & Runtime Rules
+
+- **No Blocking Calls in Async**: Never place blocking operations (sync HTTP, heavy JSON parsing, `time.sleep()`) directly in an `async` function; use `await asyncio.to_thread(func)` or `asyncio.sleep()`.
+- **No New Global Mutable State**: Persist state via `LanceRuntimeTaskStore` (the only tightly locked exception is `_IN_MEMORY_BATONS` in `handover.py`).
+- **Client/Runtime Separation**: Code inside `aja/runtime/`, `aja/scheduler/`, or `aja/observability/` must never import presentation layers (`aja/tui/`, `aja/gateway/`, etc.); emit to `RuntimeEventSink` instead.
+- **Sandbox Scrutiny**: Changes to `sandbox.py` / `ExecutionManager` require strict review — do not bypass isolation bounds without a validated fallback.
+- **Tracing Mandatory**: New subsystems must inherit the active `trace_id` from `TraceContextManager` and log via `telemetry.py`.
+- **Avoid Speculative Abstractions**: Build concrete solutions for the runtime, IPC layer, and scheduler that exist today.

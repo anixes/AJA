@@ -17,29 +17,31 @@ export AJA_BATON_SECRET=$(python -c "import secrets; print(secrets.token_hex(32)
 # use the identical value on both machines
 ```
 
-2. On the orchestrator VPS, capture the mission baton:
+2. On the orchestrator VPS, capture the mission baton (via the Python API or HTTP bridge `POST /runtime/batons`):
 
-```bash
-aja run "Long-running analysis mission..." 
-# then capture:
-aja baton capture --mission=<MISSION_ID>
+```python
+from aja.runtime.handover import BatonManager
+
+mgr = BatonManager()
+code = mgr.capture(objective, orchestrator_state)
+print("Baton code:", code)  # e.g. K3X9QZ
 ```
 
-This prints a 6-character code (e.g. `K3X9QZ`) and persists columnar Arrow state.
+This prints a 6-character code (e.g. `K3X9QZ`) and persists columnar Arrow state under `DATA_DIR/batons/`.
 
-3. Transmit to the worker host:
+3. Transmit to the worker host (POSTs signed payload to the worker's `/baton/receive` endpoint):
 
-```bash
-aja baton transmit K3X9QZ --to https://home-worker.example.com:8443
+```python
+ok = mgr.transmit_baton(code, "https://home-worker.example.com:8443/baton/receive")
 ```
 
-4. On the home GPU worker, pick it up:
+4. On the home GPU worker, pick it up (internal CLI helper or Python API):
 
 ```bash
-aja baton pickup K3X9QZ
+aja pickup K3X9QZ
 ```
 
-The worker resumes with full conversation history and continues execution locally.
+The worker resumes with full conversation history and continues execution locally. (Note: `aja baton` is not a CLI subcommand; use `BatonManager`, `POST /runtime/batons` / `/baton/receive`, and hidden `aja pickup <code>`.)
 
 ## Expected Output
 

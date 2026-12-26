@@ -14,6 +14,15 @@ These are highly stable interfaces intended for consumption by external clients,
 - **`RuntimeEventSink`** (`aja/runtime/events.py`)
   - **Ownership**: Observability Layer.
   - **Guarantee**: Clients can safely poll this sink to build live dashboards or WebSocket streams.
+- **`ConversationCore`** (`aja/core/conversation.py`)
+  - **Ownership**: Unified Interactive Conversation Layer.
+  - **Guarantee**: Emits typed `CoreEvent` objects (`Delta`, `ThinkingDelta`, `ToolStarted`, `ToolFinished`, `ApprovalRequested`, `Error`, `Final`) consumed identically by the Textual TUI, REPL, and gateways.
+- **HTTP/WS Bridge** (`aja.api.bridge`)
+  - **Ownership**: External Transport Layer.
+  - **Guarantee**: Exposes HTTP/WebSocket endpoints including `/baton/receive` (HMAC-SHA256 verified) and `/runtime/batons`; secured by `AJA_API_TOKEN` / `AJA_ALLOWED_ORIGINS`.
+- **ACP Server** (`aja.acp`)
+  - **Ownership**: Editor Integration Protocol Layer.
+  - **Guarantee**: JSON-RPC stdio server (`aja acp`) conforming to the Agent Client Protocol for Zed and JetBrains IDEs.
 
 ## Semi-Stable APIs
 These interfaces are safe to use within the AJA core codebase but should not be directly exposed to external, out-of-process consumers yet.

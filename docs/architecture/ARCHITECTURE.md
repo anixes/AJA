@@ -12,7 +12,7 @@ AJA enforces a clean separation between **Clients & Gateways**, the **Cognitive 
 graph TD
     subgraph Clients & Gateways
         CLI[Terminal CLI / aja ws]
-        TUI[Curses Dashboard]
+        TUI[Textual TUI]
         TG[Telegram Remote Gateway]
         HTTP[HTTP / API]
     end
@@ -89,7 +89,7 @@ projection.upsert(new_state)   ← LanceDB read-projection update
 **Key invariants:**
 1. No event is ever mutated or deleted from the journal.
 2. The `MissionReducer` is a pure function: `(events[]) → state`.
-3. `aja rebuild-projections` can always reconstruct all LanceDB tables from scratch.
+3. `aja doctor` verifies journal/projection health (legacy `aja rebuild-projections` is deprecated).
 
 ### Durable Activity Execution
 
@@ -136,5 +136,5 @@ Rust owns the lean offline `cl100k_base` BPE tokenizer (`count_tokens` and `coun
 1. **Event Journal Supremacy**: The `.jsonl` journal is immutable and authoritative. LanceDB tables are projections only.
 2. **Explicit Data Ownership**: No global mutable state exists outside the journal and the strictly-locked `_IN_MEMORY_BATONS` buffer.
 3. **Protocolized Persistence**: The orchestration engine does not know about LanceDB; it speaks to a `RuntimeTaskStore` protocol.
-4. **Deterministic Constraints**: Tasks are bounded by time (hard 3-minute timeouts) and resources (sandbox constraints). Nondeterminism introduced by LLM planners is caged by the deterministic runtime loop. See [Resource Governance](file:///d:/AgenticAI/Project1(no-name)/docs/architecture/GOVERNANCE.md) for enforcement details.
+4. **Deterministic Constraints**: Tasks are bounded by time (default 10-minute / `600.0s` scheduled job timeout via `_DEFAULT_JOB_TIMEOUT_S` / `AJA_JOB_TIMEOUT_S`; `ExecutionPolicy.max_timeout` defaults to `900.0s`) and resources (sandbox constraints). Nondeterminism introduced by LLM planners is caged by the deterministic runtime loop. See [Resource Governance](GOVERNANCE.md) for enforcement details.
 5. **Fail-Fast Divergence**: Any mismatch between live execution and journal replay is a `ReplayDivergenceError` — the system never silently lies about state.

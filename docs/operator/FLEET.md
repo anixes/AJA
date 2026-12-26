@@ -61,7 +61,7 @@ dispatched across runs.
 2. Start the bridge:
 
 ```bash
-python -m aja gateway   # or your process manager equivalent
+aja serve   # or your process manager equivalent (runs gateway + bridge)
 ```
 
 3. Confirm posture with `aja doctor` — the startup checks verify the baton
@@ -91,8 +91,8 @@ Or let the autonomous loop consume it — workers poll `DATA_DIR/batons/`.
 
 The full loop (capture → transmit-format → signed receive → pickup, including
 rejection of unsigned/tampered transfers) is covered in
-`tests/python/integration/test_fleet_loop.py`.
+`tests/python/integration/runtime/test_fleet_loop.py`.
 
 ```bash
-py -3.12 -m pytest tests/python/integration/test_fleet_loop.py -q
+python -m pytest tests/python/integration/runtime/test_fleet_loop.py -q
 ```

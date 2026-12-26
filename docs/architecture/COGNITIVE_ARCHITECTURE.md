@@ -32,40 +32,43 @@ AJA avoids using a single database as a catch-all memory store. Instead, each me
 │ Memory Substrate  │ Storage Medium          │ Primary Function              │
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Working Memory    │ Coroutine RAM / Context │ Sub-goals, hypotheses,        │
-│                   │ (`WorkingMemory`)       │ observation scratchpad        │
+│                   │ *(design concept)*      │ observation scratchpad        │
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Bi-Temporal Graph │ SQLite + FTS5           │ Entity-relationship graph     │
 │ Memory            │ (`temporal_graph.db`)   │ with valid_time/valid_to      │
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Episodic Memory   │ LanceDB Vector Tables   │ Trajectory post-mortems,      │
-│                   │ (`aja_episodic`)        │ vector similarity recall      │
+│                   │ (`aja_episodes`,        │ vector similarity recall      │
+│                   │  `core_experiences`)    │                               │
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Procedural Memory │ Filesystem Tree         │ Executable Python/Bash skills │
 │                   │ (`~/.aja/skills/`)      │ (agentskills.io standard)     │
 ├───────────────────┼─────────────────────────┼───────────────────────────────┤
 │ Hybrid Multimodal │ LanceDB + Obsidian Vault│ Dual-vector (BGE-M3 1024D +   │
-│ Vault Memory      │ (`vault_multimodal`)    │ Gemma 768D) with Pattern A+   │
+│ Vault Memory      │ (`vault_multimodal_     │ Gemma 768D) with Pattern A+   │
+│                   │  memory`)               │                               │
 └───────────────────┴─────────────────────────┴───────────────────────────────┘
 ```
 
-### A. Working Memory (`WorkingMemory`)
+> **Implementation Status Note:** Symbols named `WorkingMemory`, `EpisodeReflection`, `SkillCompiler`, `ProceduralSkill`, `aja_episodic`, and `aja_episodic_reflections` in the design prose below are **conceptual targets** not present as classes/tables in the current codebase. Implemented equivalents are `aja_episodes`, `core_experiences` (`aja/memory/experience_store.py`), `SkillStore` (`aja/skills/skill_store.py`), `BiTemporalEntityGraph` (`aja/cognitive/temporal_graph.py`), and `vault_multimodal_memory` (`aja/memory/vault_indexer.py`).
+
+### A. Working Memory *(conceptual)*
 - Lives in volatile, coroutine-isolated memory (`ContextVar`).
 - Tracks the active mission goal, sub-goal stack, scratchpad thoughts, and immediate tool observations.
 - Uses sliding window compaction to avoid context window degradation during long-running tasks.
 
 ### B. Bi-Temporal Entity Graph (`BiTemporalEntityGraph`)
-- Stored deterministically in `~/.aja/state/temporal_graph.db` with SQLite WAL mode and FTS5 full-text indexing.
+- Stored deterministically in `<DATA_DIR>/temporal_graph.db` (falling back to `~/.aja/state/temporal_graph.db` only if `DATA_DIR` is unavailable) with SQLite WAL mode and FTS5 full-text indexing.
 - Tracks dual timelines (`valid_from` / `valid_to` vs `recorded_at`).
 - Supports point-in-time historical queries (`get_entity_history`) and non-destructive fact invalidation, eliminating temporal vector collisions.
 
-### C. Episodic Memory (`EpisodeReflection`)
-- Stored in LanceDB vector tables (`aja_episodic_reflections`).
+### C. Episodic Memory *(conceptual target `EpisodeReflection`; implemented via `aja_episodes` & `core_experiences`)*
+- Stored in LanceDB vector tables (`aja_episodes`, `core_experiences`; conceptual target name: `aja_episodic_reflections`).
 - Encapsulates past task trajectories, key lessons learned, error post-mortems, and successful strategies.
 - Queried via cosine similarity to recall relevant past experiences before generating plans.
 
-### D. Procedural Memory (`ProceduralSkill` & `SkillCompiler`)
+### D. Procedural Memory *(conceptual targets `ProceduralSkill` & `SkillCompiler`; implemented via `SkillStore`)*
 - Stored in standard directory trees (`~/.aja/skills/<skill_name>/`).
-- Synthesized automatically from winning missions by the `SkillCompiler`.
 - Adheres to the open **agentskills.io** format (`SKILL.md` frontmatter + markdown documentation + executable Python/Bash scripts).
 
 ### E. Hybrid Multimodal Vault Memory (`MultimodalVectorMemory` & `ObsidianVaultStore`)
@@ -74,7 +77,7 @@ AJA avoids using a single database as a catch-all memory store. Instead, each me
   - `bge_vector` (1024D float32): Dense + BM25 sparse representation via `BAAI/bge-m3` for deep text, code snippets, notes, and exact technical entities.
   - `gemma_vector` (768D float32): Cross-modal representation via `EmbeddingGemma 2` for screenshots, diagrams, photos, and voice notes.
 - **Pattern A+ Retrieval:** Fast-path modality routing (text $\to$ BGE-M3, media $\to$ Gemma) with automatic fallback to **Reciprocal Rank Fusion (RRF with $k=60$)** when primary confidence is sparse.
-- **Semantic VLM Bridge:** Visual media ingested through Gemini 3.8 / Qwen-VL to extract OCR text and dense structural descriptions, guaranteeing text queries recall visual assets with 100% precision.
+- **Semantic VLM Bridge:** Visual media ingested through the configured vision/VLM model to extract OCR text and dense structural descriptions, enabling text queries to recall visual assets.
 - Detailed design: [docs/architecture/MULTIMODAL_MEMORY_SPEC.md](MULTIMODAL_MEMORY_SPEC.md).
 
 ---

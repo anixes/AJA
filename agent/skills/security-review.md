@@ -49,26 +49,37 @@ the `MissionJournal` — fully auditable and replay-safe.
 
 ### Default scope map
 
-| Scope                | Default decision |
-|----------------------|-----------------|
-| `shell.*`            | `allow`         |
-| `python.*`           | `allow`         |
-| `mcp.*`              | `ask`           |
-| `browser.read`       | `allow`         |
-| `browser.navigate`   | `ask`           |
-| `browser.interact`   | `ask`           |
-| `desktop.interact`   | `ask`           |
-| `fs.read.global`     | `ask`           |
-| `fs.write.global`    | `ask`           |
+| Scope                  | Default decision |
+|------------------------|-----------------|
+| `shell.*`              | `allow`         |
+| `shell.destructive`    | `ask`           |
+| `shell.exec.dangerous` | `ask`           |
+| `python.*`             | `allow`         |
+| `notify.*`             | `allow`         |
+| `mobile.*`             | `allow`         |
+| `mcp.*`                | `ask`           |
+| `web.read`             | `allow`         |
+| `web.search`           | `allow`         |
+| `browser.read`         | `allow`         |
+| `browser.navigate`     | `ask`           |
+| `browser.interact`     | `ask`           |
+| `desktop.interact`     | `ask`           |
+| `fs.read.global`       | `allow`         |
+| `fs.write.global`      | `ask`           |
+| `fs.read.sensitive`    | `ask`           |
+| `fs.write.sensitive`   | `ask`           |
 
 Override in `aja.json` under `permission_policy.scopes`.
 
 ## Layer 3 — Path boundary enforcement (`NativeToolRegistry._validate_path`)
 
-File-operation tools (`read_file`, `write_file`, `delete_path`, etc.) reject paths
-outside `PROJECT_ROOT` unless `allow_out_of_bounds_paths: true` is set in
-`aja.json` (default: `false`). Out-of-bounds access escalates to
-`PermissionEngine.authorize("fs.read.global")`.
+File-operation tools (`read_file`, `write_file`, `delete_path`, etc.) check
+sensitive secret paths (`.env`, `.ssh`, `.aws`, `.pem`, `.key`, etc.) against
+`fs.{mode}.sensitive` first. For out-of-bounds paths (outside the active
+workspace root; read operations may also access `PROJECT_ROOT`),
+`_validate_path()` hard-denies immediately when `allow_out_of_bounds_paths` is
+`false` (the default). Only when `allow_out_of_bounds_paths` is `true` does it
+escalate to `PermissionEngine.authorize("fs.{mode}.global")`.
 
 **Never set `allow_out_of_bounds_paths: true` in production.**
 
@@ -88,7 +99,7 @@ for e in denied: print(e)
 
 Edit `libs/aja-core/aja/security/command_guard.py` and add your pattern to the
 appropriate risk tier. Then add a regression test in
-`tests/python/unit/test_agent_security_audit.py`.
+`tests/python/unit/security/test_agent_security_audit.py`.
 
 ## Rules
 - All three layers must remain active simultaneously — disabling one does not make the others stronger.

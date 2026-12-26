@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation & Cleanup (Dec 2026)
+- **Cleanup milestones (`09d82a8` → `761a8cc`):** Slimmed `packages/aja-native` to an offline `cl100k_base` tokenizer (Arrow IPC in `pyarrow`), stabilized TUI/streaming/fallback chain ordering, eliminated hardcodes across config/security/gateway, fixed Windows trailing-backslash stripping, resolved live dogfood SSL (`certifi`), standalone `compose_briefing()` defaults, Windows operator hints, and deduped approval logs.
+- **Docs accuracy & CLI/schema alignment:** Added `docs/README.md` and `docs/operator/VAULT_MEMORY.md`, expanded `OPERATOR.md` to all 17 CLI commands, aligned VPS defaults to `copilot:gpt-4.1`, honestly documented remaining Copilot core coupling as transition debt, consolidated `CONTRIBUTING.md`, updated architecture/spec docs & plan status banners, wired `aja local stop`, and unified `AJA_VAULT_PATH` precedence.
+
 ### Added
 #### Phase 18 — 10-Subagent Technical Debt Audit & Reliability Hardening
 - **Subprocess File Descriptor Hygiene**: Closed parent file handle in `daemon_manager.py` within `try/finally` block to prevent descriptor leaks across child worker spawns.
@@ -38,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dynamic Context Providers**: `context_providers.py` resolving `@file:<path>`, `@symbol:<name>` (AST definition extractor finding classes/functions without reading full files), `@diff` (git diff with Windows-safe UTF-8 decoding), and `@diagnostics`; wired into `DirectSession._turn`.
 
 #### Phase 14 — Offline llama.cpp Integration & GBNF Grammar Constraints
-- **Local Model Auto-Discovery & CUDA Auto-Launcher**: `local_manager.py` scanning `E:\Models` for GGUF files, auto-tuning GPU layer offload (`-ngl 99` / `-ngl 28`) on GTX 1650 Ti 4GB VRAM, and spawning `llama-server.exe` with `--jinja` and `-c 8192`.
+- **Local Model Auto-Discovery & CUDA Auto-Launcher**: `local_manager.py` scanning `AJA_MODELS_DIR` (cross-platform, previously hardcoded to a local drive path) for GGUF files, auto-tuning GPU layer offload (`-ngl 99` / `-ngl 28`) on GTX 1650 Ti 4GB VRAM, and spawning `llama-server.exe` with `--jinja` and `-c 8192`.
 - **Interactive Local Model CLI**: `aja local` and `/local` Rich table selector for one-click local model activation.
 - **Native llama.cpp Vector Embeddings**: `http://localhost:8080/v1/embeddings` integration in `embeddings/service.py` (`VALID_BACKENDS = ["llama_cpp", ...]`) enabling 0 MB RAM offline embeddings.
 - **GBNF Grammar Tool Constraints**: `models/gbnf.py` compiling OpenAI tool schemas into strict GGML BNF grammar rules and `anyOf` JSON schemas, mathematically eliminating markdown wrapping and JSON schema hallucinations during local tool calling.

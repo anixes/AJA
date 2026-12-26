@@ -1,3 +1,6 @@
+> [!WARNING] **Superseded / Historical Plan**
+> This document describes an earlier visual indicator milestone. `OceanCognitiveIndicator` was subsequently **removed** and is explicitly asserted absent in `tests/python/unit/interface/test_jury_council_findings.py`. For current TUI architecture and repo state, see [`CONTEXT.md`](CONTEXT.md) and [`docs/operator/OPERATOR.md`](docs/operator/OPERATOR.md).
+
 # Project: The Apex Kinetic Engine & Abyssal Oceanic Visual System
 
 ## Architecture

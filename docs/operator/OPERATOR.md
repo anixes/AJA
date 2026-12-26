@@ -4,21 +4,31 @@ AJA is a local-first personal AI operator and durable execution runtime built fo
 
 ---
 
-## 1. CLI Entrypoints
+## 1. CLI Entrypoints (17 User-Facing Commands)
 
 | Command | Purpose |
 |---------|---------|
-| `aja` | Launch the full-screen Textual TUI (default on interactive TTYs) |
+| `aja` | Launch the full-screen Textual TUI (default on interactive TTYs; REPL on non-TTY or `--repl`) |
 | `aja tui` | Force the full-screen Textual TUI |
 | `aja chat` | Lightweight streaming `TerminalREPL` (good for SSH / piped streams) |
 | `aja serve` | 24/7 headless daemon (Telegram/Discord gateway + cron scheduler + autonomy loop) |
-| `aja run "<objective>"` | Execute a one-shot mission (`--swarm`, `--dry-run`, `--bg`, `--model`) |
-| `aja setup` | Interactive configuration wizard |
-| `aja doctor` | System diagnostics (`--ci` for quiet keyless checks, `--fix` for auto-remediation) |
+| `aja run "<objective>"` | Execute a one-shot mission (`--dry-run`, `--bg`, `--swarm`, `--no-plan`, `--model`/`-m <id>`) |
 | `aja status` | Active batons, tasks, and runtime status |
-| `aja healthcheck --quick` | Lightweight container liveness probe (no LanceDB open) |
+| `aja doctor` | System diagnostics (`--ci` for quiet keyless checks, `--fix` for auto-remediation) |
+| `aja setup` | Interactive configuration wizard |
+| `aja briefing <subcmd>` | Manage morning/evening daily briefings (`status`, `enable [--at <cron\|duration>] [--slot morning\|evening]`, `disable [--slot morning\|evening]`, `now`) |
+| `aja eval <case>` | Evaluation framework (`--mode=list`, `--mission=<id>`, `--baseline=<file>` gate) |
+| `aja healthcheck [--quick]` | Lightweight container liveness probe (no LanceDB open) |
+| `aja models [model]` | Select and persist the active model |
+| `aja local [subcmd]` | Discover and manage local LLM backends (`ls`/`list`, `start [eng] [model]`, `stop`, `mode <local\|cloud\|hybrid\|swarm>`, or `<model_uri>`) |
+| `aja index-vault` | Index Obsidian vault notes into vector memory (`--force`/`-f`, `--vault=PATH`) |
+| `aja reindex-embeddings` | Rebuild stored vector embeddings (`mission_semantic`, `aja_episodes`, `aja_territory_knowledge`) |
+| `aja mcp` | Expose or manage MCP server tools |
+| `aja acp` | Run the Agent Client Protocol (ACP) stdio server |
 
-> **Note:** Legacy aliases `aja ws`, `aja workspace`, `aja daemon`, and `aja ui`/`aja live` map to `aja serve`, `aja chat`, or `aja tui` with a deprecation notice.
+**Hidden / internal helpers:** `aja exec` (helper), `aja pickup <code>` (internal fleet baton resume).
+
+> **Deprecated / legacy aliases:** `ws` / `workspace` / `workspaces` / `daemon` → `aja serve`; `live` / `direct` / `repl` → `aja chat`; `ui` → `aja tui`; `rebuild-projections` → `aja doctor` (emits a deprecation notice).
 
 ---
 

@@ -87,6 +87,24 @@ def show_help(agent_mode: bool = False):
                             "required": False,
                             "description": "Run in background process group",
                         },
+                        {
+                            "name": "--swarm",
+                            "type": "boolean",
+                            "required": False,
+                            "description": "Run mission with multi-agent swarm coordination",
+                        },
+                        {
+                            "name": "--no-plan",
+                            "type": "boolean",
+                            "required": False,
+                            "description": "Skip HTN planning phase and execute directly",
+                        },
+                        {
+                            "name": "--model",
+                            "type": "string",
+                            "required": False,
+                            "description": "Override the active model for this run (alias: -m)",
+                        },
                     ],
                 },
                 {
@@ -100,6 +118,20 @@ def show_help(agent_mode: bool = False):
                 {
                     "name": "doctor",
                     "description": "Run environment readiness and diagnostics checks.",
+                    "parameters": [
+                        {
+                            "name": "--ci",
+                            "type": "boolean",
+                            "required": False,
+                            "description": "Non-interactive CI mode; exit non-zero on failure",
+                        },
+                        {
+                            "name": "--fix",
+                            "type": "boolean",
+                            "required": False,
+                            "description": "Attempt automatic remediation for fixable checks",
+                        },
+                    ],
                 },
                 {
                     "name": "serve",
@@ -192,10 +224,10 @@ def show_help(agent_mode: bool = False):
 [green]tui[/]                  → Force full-screen Textual TUI
 [green]chat[/]                 → Lightweight streaming REPL (SSH / pipes / minimal terminals)
 [green]serve[/]              → Headless 24/7 daemon (gateway + cron + autonomy)
-[green]run[/] <objective> [--dry-run] [--bg] → One-shot autonomous mission
+[green]run[/] <objective> [--dry-run] [--bg] [--swarm] [--no-plan] [--model|-m <id>] → One-shot autonomous mission
 
 [bold cyan]System & Ops[/]
-[yellow]doctor[/] [--ci]      → Diagnostics (incl. projection verification)
+[yellow]doctor[/] [--ci] [--fix] → Diagnostics (incl. projection verification & auto-fix)
 [yellow]setup[/]              → Configuration wizard
 [yellow]status[/]             → System status (missions, workers, batons)
 [yellow]eval[/] <case>        → Evaluation framework (`--mode=list`, `--baseline=<f>` gate)

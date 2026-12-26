@@ -57,16 +57,18 @@ python -m aja pickup <code>
 ## 5. Monitor live execution
 
 ```bash
-python -m aja tui          # curses dashboard — live HTN DAG + logs + metrics
+python -m aja tui          # Textual TUI dashboard — live HTN DAG + logs + metrics
 python -m aja exec list    # list all sessions and their statuses
 ```
 
-## Model roles
+## Model roles (legacy shims)
+Prefer unified `AJA_ACTIVE_MODEL` / `swarm_settings.active_model`. The role-specific env vars below are legacy shims (and `AJA_CRITIC_MODEL` is ignored at runtime in favor of deterministic test verifiers):
+
 | Role    | Env var               | Responsibility                        |
 |---------|-----------------------|---------------------------------------|
-| Planner | `AJA_PLANNER_MODEL`   | HTN plan generation, goal decomposition |
-| Worker  | `AJA_WORKER_MODEL`    | Atomic task execution                 |
-| Critic  | `AJA_CRITIC_MODEL`    | Adversarial review of worker output   |
+| Planner | `AJA_PLANNER_MODEL`   | Legacy shim for `AJA_ACTIVE_MODEL`    |
+| Worker  | `AJA_WORKER_MODEL`    | Legacy shim for `AJA_ACTIVE_MODEL`    |
+| Critic  | `AJA_CRITIC_MODEL`    | Legacy / ignored at runtime           |
 
 Set these in `.env` or export before launching.
 

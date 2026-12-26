@@ -3,8 +3,9 @@ AJA CLI Command Registry
 ========================
 Dispatches subcommands to modular command implementations.
 
-Consolidated user-facing surface (8 commands):
-    aja            -> interactive chat REPL
+Consolidated user-facing surface (17 commands):
+    aja            -> interactive TUI (TTY) or chat REPL
+    aja tui        -> force full-screen Textual TUI
     aja chat       -> force terminal REPL mode
     aja serve      -> headless 24/7 daemon (gateway + cron + autonomy)
     aja run        -> one-shot mission
@@ -12,7 +13,15 @@ Consolidated user-facing surface (8 commands):
     aja setup      -> configuration wizard
     aja status     -> system status
     aja eval       -> evaluation framework
-Plus low-priority helpers: mcp, pickup (internal), healthcheck.
+    aja briefing   -> daily morning/evening briefings
+    aja healthcheck -> lightweight container liveness probe
+    aja models     -> select and persist active model
+    aja local      -> discover and manage local LLM backends
+    aja index-vault -> index Obsidian vault notes into vector memory
+    aja reindex-embeddings -> rebuild stored vector embeddings
+    aja mcp        -> expose or manage MCP server tools
+    aja acp        -> run Agent Client Protocol (ACP) stdio server
+Plus hidden helpers: exec, pickup (internal baton resume).
 """
 
 import sys
@@ -27,7 +36,6 @@ _MIGRATION_HINTS: Dict[str, str] = {
     "workspaces": "use 'aja serve'",
     "live": "use 'aja' (default full-screen TUI) or 'aja chat' (lightweight REPL)",
     "ui": "use 'aja' (default full-screen TUI) or 'aja chat' (lightweight REPL)",
-    "tui": "use 'aja' (default full-screen TUI) or 'aja chat' (lightweight REPL)",
     "direct": "use 'aja chat'",
     "daemon": "use 'aja serve'",
     "rebuild-projections": "use 'aja doctor' (projections verified as part of diagnostics)",
@@ -39,7 +47,6 @@ _ALIASES: Dict[str, str] = {
     "workspaces": "serve",
     "live": "chat",
     "ui": "tui",
-    "tui": "tui",
     "direct": "chat",
     "daemon": "serve",
     "repl": "chat",

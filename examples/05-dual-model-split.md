@@ -16,17 +16,25 @@ Run missions where planning happens on a strong cloud model while execution turn
 llama-server -m ./models/LFM2.5-1.2B-Q4_K_M.gguf --jinja --port 8080
 ```
 
-2. Configure the split via environment variables:
+2. Configure the active model (preferred) or legacy role shims via environment variables:
 
 ```bash
-export AJA_PLANNER_MODEL=copilot:gpt-4o-mini
+# Preferred unified model selector:
+export AJA_ACTIVE_MODEL=copilot:gpt-4.1
+
+# Legacy shims (default to AJA_ACTIVE_MODEL when unset):
+export AJA_PLANNER_MODEL=copilot:gpt-4.1
 export AJA_WORKER_MODEL=llama_cpp:LFM2.5-1.2B
 ```
 
-3. Set the operating mode to hybrid (in `aja.json` or settings):
+3. Set the operating mode to hybrid (in `aja.json`, nested under `swarm_settings`):
 
 ```json
-{ "operating_mode": "hybrid" }
+{
+  "swarm_settings": {
+    "operating_mode": "hybrid"
+  }
+}
 ```
 
 4. Run a mission:

@@ -15,7 +15,7 @@ AJA is not a drop-in alternative for libraries like LangChain or LlamaIndex. It 
 While the `cron_scheduler.py` and `TraceStore` aim for strict determinism, execution currently relies on external factors (like Docker availability and host workspace state). Exact replayability and step-backward rollback remain aspirational until full copy-on-write filesystem overlays are implemented.
 
 ## 5. Not Fully Isolated Execution (Yet)
-The `sandbox.py` subsystem mounts the host workspace natively into the Docker container (`-v HOST:WORKDIR`). A destructive command run by an agent inside the sandbox can still affect the host codebase. AJA does not yet provide true ephemeral workspaces.
+When Docker is available, `ExecutionManager` mounts an **isolated execution root** (detached git worktree or temp copy), not the live project root (see [`SANDBOX.md`](SANDBOX.md) and [`RUNTIME_GUARANTEES.md`](RUNTIME_GUARANTEES.md)). However, when falling back to local host subprocesses without Docker, commands targeting absolute paths or external services can still cause host-level side effects.
 
 ## 6. Not a Distributed Cloud Orchestrator
 While `handover.py` supports HTTP transmission of Arrow batons to remote workers, AJA is overwhelmingly optimized for single-node, **local-first** execution. It is not designed to replace Kubernetes or Temporal for massive parallel cloud scale.

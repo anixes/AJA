@@ -67,11 +67,12 @@ OPENAI_API_KEY="..."
 ## 3. Running the Gateway
 
 Start the standalone gateway server:
-```powershell
-py -3.12 -m aja.gateway.server
+```bash
+python -m aja.gateway.server
 ```
+*(On Windows with multiple Python installs, you can use `py -3.12 -m aja.gateway.server`.)*
 
 Or start the unified supervised daemon:
-```powershell
-aja daemon start
+```bash
+aja serve
 ```

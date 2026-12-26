@@ -10,8 +10,8 @@ Upgrade AJA into a "premium" high-performance orchestration framework—compleme
 - **Action**: Refactored planning models to Pydantic for runtime type safety and ultra-fast JSON serialization.
 
 ### Phase 2: Premium Terminal Experience [DONE]
-- **Tech**: Python curses, HTN DAG renderer, Theme Skins
-- **Action**: Replaced the former React web dashboard with a premium local curses TUI (`aja tui`) rendering the live HTN plan tree, tailing logs, and metrics panels with switchable theme skins.
+- **Tech**: Python Textual (`AJATuiApp`), modular widgets (`tui_widgets/`)
+- **Action**: Replaced the former React web dashboard and legacy curses prototype with a full-screen Textual TUI (`aja` / `aja tui`) with inline autocomplete, modals, diff cards, and approval gates.
 
 ### Phase 3: Hardened Security Gate [DONE]
 - **Tech**: Python, CommandGuard (`aja/security/command_guard.py`)
@@ -23,7 +23,7 @@ Upgrade AJA into a "premium" high-performance orchestration framework—compleme
 
 ### Phase 5: High-Performance Memory (Dual-Brain) [DONE]
 - **Tech**: LanceDB, Apache Arrow, Columnar Store
-- **Action**: Replaced legacy LanceDB/Arrow with a unified **Unified Arrow Memory** (LanceDB). Provides O(1) semantic search and zero-copy structured data retrieval.
+- **Action**: Replaced legacy stores with **Unified Arrow Memory** (LanceDB). Provides fast semantic search and zero-copy structured data retrieval.
 
 ### Phase 6: Native Tokenizer Core [DONE]
 - **Tech**: Rust, PyO3, `tiktoken-rs` (offline vendored `cl100k_base`)
@@ -47,7 +47,7 @@ Upgrade AJA into a "premium" high-performance orchestration framework—compleme
 
 ### Phase 11: Monorepo Infrastructure & Hardening [DONE]
 - **Tech**: Pytest, Monorepo Architecture, Deterministic Mocking
-- **Action**: Consolidated all core logic into `libs/aja-core`, normalized namespaces to `aja.*`, and implemented sub-second test-time mocks for embeddings. Purged legacy SQLite artifacts and enforced strict LanceDB/Arrow usage across the stack.
+- **Action**: Consolidated all core logic into `libs/aja-core`, normalized namespaces to `aja.*`, and implemented sub-second test-time mocks for embeddings. Standardized vector/mission projections on LanceDB/Arrow while retaining SQLite WAL + FTS5 where it excels (bi-temporal knowledge graph `temporal_graph.db`).
 
 ### Phase 12: Self-Healing HTN & Consensus Planning [DONE]
 - **Tech**: HTN Sanitizer, Multi-Run Consensus, Semantic Healing
@@ -102,7 +102,7 @@ The following 6-phase roadmap was completed to bring AJA to V1 certification wit
 
 ### Phase 4: Projection Rebuild & Chaos Resilience [DONE]
 - **Goal**: State can always be reconstructed from scratch.
-- **Action**: Implemented `aja rebuild-projections` CLI. Chaos tests verify crash recovery, concurrent lock semantics, and cross-test isolation.
+- **Action**: Implemented projection rebuild tooling (legacy `aja rebuild-projections`, now deprecated in favor of `aja doctor` verification). Chaos tests verify crash recovery, concurrent lock semantics, and cross-test isolation.
 
 ### Phase 5: Scheduler Event Sourcing [DONE]
 - **Goal**: Scheduler job state is journal-rehydrated, not projection-first.
@@ -110,7 +110,7 @@ The following 6-phase roadmap was completed to bring AJA to V1 certification wit
 
 ### Phase 6: Schema Versioning & Migration [DONE]
 - **Goal**: Old journals replay correctly after schema upgrades.
-- **Action**: Implemented `event_schema.py` with `JournalEvent`, versioned `EVENT_SCHEMAS`, `MIGRATIONS` table, and `VersionedEventRehydrator`. Verified with `test_phase6_schema_versioning.py`.
+- **Action**: Implemented `event_schema.py` with `JournalEvent`, versioned `EVENT_SCHEMAS`, `MIGRATIONS` table, and `VersionedEventRehydrator`. *(Historical note: the previously listed `test_phase6_schema_versioning.py` test file is no longer present in the repo.)*
 
 ### V1 Certification Result
 - **Test suite**: 223 passed, 2 skipped, 0 failures

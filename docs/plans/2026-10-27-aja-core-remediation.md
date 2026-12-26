@@ -1005,7 +1005,7 @@ git commit -m "ci: add automated No-Lies invariant static gate"
 
 ## Execution Handoff
 
-Plan complete and saved to [`remediation_implementation_plan.md`](file:///C:/Users/Asus/.gemini/antigravity-ide/brain/4f4f40c3-8686-4b6f-b5c3-d4c38441eb5b/remediation_implementation_plan.md). Two execution options:
+Plan complete and saved locally in an external planning artifact (`remediation_implementation_plan.md`). Two execution options:
 
 **1. Subagent-Driven (this session)** — I dispatch a fresh subagent per task, review between tasks, fast iteration.
 **2. Parallel Session (separate)** — Open new session with `executing-plans`, batch execution with checkpoints.

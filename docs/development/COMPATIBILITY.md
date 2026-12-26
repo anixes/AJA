@@ -14,8 +14,7 @@ Because AJA evolved from a chatbot-style assistant, there are legacy LLM "person
 - New runtime features must never rely on legacy presentation surfaces.
 
 ## 3. Worker Baton Compatibility
-The Apache Arrow schema used in `BatonManager` is currently brittle. If the schema changes (e.g., adding new fields to `MissionBatonPayload`), workers running on older versions will fail to deserialize the baton.
-- Until we implement versioned baton schemas, coordinate updates across all distributed workers simultaneously.
+`BatonManager` uses **Columnar Baton Schema v2** by default (`aja/runtime/handover.py`), with legacy v1 output selectable via `AJA_BATON_SCHEMA=1` and backward-compatible readers for legacy single-column / 6-column IPC payloads (`write_baton_ipc` / `read_baton_ipc`). See [`docs/architecture/IPC_AND_BATONS.md`](../architecture/IPC_AND_BATONS.md).
 
 ## 4. Documentation Archiving
-When architectural components are completely replaced (e.g., the old Phase 1-28 planning docs), they are not deleted. They are moved to `docs/archive/` to preserve historical design context. Future contributors use this archive to understand *why* certain runtime decisions were made.
+When architectural components or plans are superseded, keep them tracked in git with a clear `Superseded / Historical` status banner in place (note: `docs/archive/` is gitignored in `.gitignore`, so moving tracked files there would remove them from version control).

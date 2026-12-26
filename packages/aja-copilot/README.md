@@ -13,5 +13,7 @@ pip install aja-copilot
 When installed, AJA automatically discovers and registers the `copilot` provider via entry points:
 
 ```bash
-aja --model copilot:gpt-4o
+aja run "Your objective" --model copilot:gpt-4.1
+# or set the active model for interactive sessions:
+AJA_ACTIVE_MODEL=copilot:gpt-4.1 aja
 ```

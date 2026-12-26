@@ -64,7 +64,7 @@ Optional config in `aja.json`:
   restricted to your user only (icacls on Windows, chmod 600 on POSIX), so
   headless hosts without a keyring backend still work.
 - Access tokens auto-refresh and rotated refresh tokens are re-persisted.
-- Revocation: `aja calendar disconnect` deletes both stored copies; you can
+- Revocation: call `disconnect_calendar()` from `aja.calendar.auth` to delete both stored copies (`aja calendar` CLI is not yet registered); you can
   additionally revoke at https://myaccount.google.com/permissions.
 - Scope requested is calendar-only; no drive/gmail scopes are requested.
 

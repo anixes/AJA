@@ -1,3 +1,5 @@
+> **Status: DONE** (superseded historical implementation spec; retained for context).
+
 # Exec Approvals Spec — Per-Command Telegram Inline Approvals
 
 Research date: 2026-08-26. Status: READY TO IMPLEMENT.

@@ -3,8 +3,10 @@
 **Updated:** 2026-12-26
 **Source Conversation ID:** `a1148334-a1c9-4f98-9340-cce672b02acb`
 **Branch:** `master` (synced with `origin/master`)
-**Code Baseline:** `master` `9383595` + unstaged dogfood fixes (SSL verification, briefing standalone defaults, Windows guidance & deduped approval log, no-retry approval errors)
+**Code Baseline:** `master` `761a8cc` + documentation cleanup & small CLI/schema alignment pass (uncommitted)
 **Product Focus:** Self-hosted personal & VPS operator (`aja serve` + Telegram + cron + vault memory + `aja` TUI), with coding/scripting as a secondary capability.
+
+> **New operator guides:** See [`docs/README.md`](docs/README.md) for the full docs index and [`docs/operator/VAULT_MEMORY.md`](docs/operator/VAULT_MEMORY.md) for Obsidian/Vault memory setup.
 
 ---
 
@@ -27,7 +29,7 @@
 ### Local Verification Snapshot (2026-12-26)
 - **Ruff CI gate:** green (`All checks passed!`) on `libs/aja-core` and `packages/aja-copilot/src`.
 - **`git diff --check`:** clean (exit 0).
-- **Targeted unit pytest (`-m "not live_web and not e2e"`):** **166/166 passed** in sandbox (`test_web_tools.py`, `test_briefing.py`, `test_briefing_cmd.py`, `test_cognitive_prompts.py`, `test_activity_runtime.py`, `test_activity_backends.py`, `test_parallel_permissions.py`, `test_agent_security_audit.py`, `test_command_guard.py`, `test_direct_loop_async_tools.py`, `test_wave1_hardcodes.py`, `test_wave2_hardcodes.py`), plus **2/2 passed** LanceDB tests outside sandbox (`test_native_tool_registry_expansion.py::test_query_past_experiences`, `test_bugfixes_batch.py::test_fetch_recent_tasks`).
+- **Targeted unit pytest (`-m "not live_web and not e2e"`):** **166/166 passed** in sandbox (`test_web_tools.py`, `test_briefing.py`, `test_briefing_cmd.py`, `test_cognitive_prompts.py`, `test_activity_runtime.py`, `test_activity_backends.py`, `test_parallel_permissions.py`, `tests/python/unit/security/test_agent_security_audit.py`, `test_command_guard.py`, `test_direct_loop_async_tools.py`, `test_wave1_hardcodes.py`, `test_wave2_hardcodes.py`), plus **2/2 passed** LanceDB tests outside sandbox (`test_native_tool_registry_expansion.py::test_query_past_experiences`, `test_bugfixes_batch.py::test_fetch_recent_tasks`).
 - **Live dogfood verification scorecard (`copilot:gpt-4.1`, outside sandbox, zero `403` JWT warnings):**
   - **Scenario 4 (SysAdmin Python + C: disk):** PASS — zero `wmic` (used `powershell -NoProfile -Command "Get-PSDrive -Name C ..."`), fell back to `sys.executable` (`Python 3.12.10`), `pending_approval_log_count=1`, zero retries on blocked PowerShell call, `jwt_403_log_count=0`.
   - **Scenario 5 (`python fib.py` in temp dir):** PASS — `pending_approval_log_count=1` (down from 3×), zero hallucinated `shell`/`bash`/`terminal` retries, informed operator execution awaits approval, `jwt_403_log_count=0`.

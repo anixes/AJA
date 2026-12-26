@@ -12,7 +12,7 @@ The global resource limits are defined under the `execution_policy` block in `aj
 
 | Config Field | Default Value | Description |
 |---|---|---|
-| `max_timeout` | `300.0` | Absolute hard execution ceiling in seconds per task. |
+| `max_timeout` | `900.0` | Absolute hard execution ceiling in seconds per task. |
 | `max_memory` | `"1024m"` | Absolute physical memory limit (e.g., `"512m"`, `"2g"`). |
 | `max_cpus` | `2.0` | CPU allocation limits (e.g., `2.0` for 2 full cores). |
 | `allow_network_default` | `False` | Sandbox network access restriction. |

@@ -21,7 +21,21 @@ export AJA_DATA_DIR=/var/lib/aja
 
 ## `aja.json`
 
-Validated against `AJAConfig` (`libs/aja-core/aja/config.py`). If both `<PROJECT_ROOT>/aja.json` and `<DATA_DIR>/aja.json` exist and disagree on `active_model`, AJA logs a config-drift warning and prefers the writable workspace config (unless `AJA_CONFIG_PATH` is set).
+Validated against `AJAConfig` (`libs/aja-core/aja/config_schema.py`). If both `<PROJECT_ROOT>/aja.json` and `<DATA_DIR>/aja.json` exist and disagree on `active_model`, AJA logs a config-drift warning and prefers the writable workspace config (unless `AJA_CONFIG_PATH` is set).
+
+> **Two config env vars:**
+> - `AJA_CONFIG_PATH` points to the runtime JSON config (`aja.json`).
+> - `AJA_CONFIG_FILE` points to the user paths TOML config (`~/.aja/config.toml`, with `[paths]` entries such as `vault_path`, `models_dir`, `llama_server_path`, `obscura_path`).
+
+Key `swarm_settings` fields (nested inside `"swarm_settings"` — **not** top-level):
+- `active_model`: canonical model ID (e.g. `"copilot:gpt-4.1"`)
+- `operating_mode`: `"local" | "cloud" | "hybrid" | "swarm"` (`"offline"`/`"online"` aliases accepted)
+- `offline_mode`: boolean
+- `sandbox_mode`: `"local" | "docker"`
+- `allow_out_of_bounds_paths`: boolean (default `false`)
+- `embedding_backend`: `"auto" | "onnx" | "llama_cpp" | "sentence_transformers" | "mock"`
+- `embedding_model`: e.g. `"all-MiniLM-L6-v2"`, `"bge-small-en-v1.5"`, `"bge-m3"`
+- `fallback_chain`: ordered list of fallback model IDs
 
 ### Example `aja.json`
 
@@ -64,8 +78,9 @@ The shared model catalog (`aja/interface/tui_widgets/model_catalog.py`, reused b
 
 Never commit API keys or tokens. Supply them via environment variables or a `.env` file loaded on startup:
 
-- **Models:** `AJA_ACTIVE_MODEL`, `COPILOT_GITHUB_TOKEN`, `AJA_COPILOT_TOS_ACKNOWLEDGED`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
-- **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID` (plural alias `TELEGRAM_ALLOWED_USER_IDS` also accepted; mandatory on internet-facing hosts)
-- **Paths & Security:** `AJA_DATA_DIR`, `AJA_CONFIG_PATH`, `AJA_BATON_SECRET`, `AJA_EMBEDDING_BACKEND`
+- **Models & routing:** `AJA_ACTIVE_MODEL` (takes precedence over `AJA_MODEL`), `AJA_MODEL_CHAIN`, `AJA_FALLBACK_MODELS`, `AJA_OFFLINE`, `COPILOT_GITHUB_TOKEN`, `AJA_COPILOT_TOS_ACKNOWLEDGED`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GATE_API_KEY` / `GATEWAY_KEY`
+- **Telegram:** `TELEGRAM_BOT_TOKEN` (legacy alias `TELEGRAM_TOKEN`), `TELEGRAM_ALLOWED_USER_ID` (plural alias `TELEGRAM_ALLOWED_USER_IDS` also accepted; mandatory on internet-facing hosts)
+- **Paths & local tools:** `AJA_DATA_DIR`, `AJA_CONFIG_PATH` (`aja.json`), `AJA_CONFIG_FILE` (`config.toml`), `AJA_VAULT_PATH` (checked before `OBSIDIAN_VAULT_PATH`), `AJA_MODELS_DIR`, `AJA_LLAMA_SERVER_PATH`, `AJA_OBSCURA_PATH`, `AJA_EMBEDDING_BACKEND`
+- **Security & API bridge:** `AJA_BATON_SECRET`, `AJA_API_TOKEN`, `AJA_ALLOWED_ORIGINS`
 
 See [docker/.env.vps.example](../../docker/.env.vps.example) for a complete VPS template.

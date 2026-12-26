@@ -13,7 +13,7 @@ In AJA Runtime, a **Worker** is an isolated entity responsible for taking a conc
 ### Sandboxed Subprocess Workers
 - **Location**: `aja/runtime/sandbox.py`
 - **Semantics**: Processes spawned to handle raw bash/shell execution.
-- **Guarantees**: Strict resource bounds via Docker (`--memory=256m`, `--cpus=0.5`). 
+- **Guarantees**: Strict resource bounds via Docker (`--memory=256m`, `--cpus=0.5`) when enabled (`force_docker=True` / `sandbox_mode="docker"`), with local subprocess execution as the default fallback (`force_docker=False`).
 
 ### Distributed Remote Workers
 - **Location**: Interacted via `transmit_baton` in `handover.py`.

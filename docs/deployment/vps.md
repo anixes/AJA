@@ -1,4 +1,9 @@
-# AJA VPS & Cloud Deployment Guide
+# AJA VPS & Cloud Deployment Guide (systemd / prod Compose)
+
+> **Which VPS guide?** This guide covers automated **systemd** installation via
+> `scripts/vps/install.sh` and `docker/docker-compose.prod.yml`. For the lightweight
+> **Docker Compose** runbook (`docker/docker-compose.vps.yml`, Hetzner/Oracle ARM64), see
+> [`docs/operator/VPS.md`](../operator/VPS.md).
 
 This guide provides step-by-step instructions for deploying **AJA** onto a Linux Virtual Private Server (VPS) such as **DigitalOcean, Hetzner, AWS EC2, Linode, or Vultr** as a secure, 24/7 always-on autonomous coding and DevOps assistant.
 
@@ -64,19 +69,19 @@ After the installation completes, configure your credentials in `/opt/aja/.env` 
    ```bash
    sudo nano /opt/aja/.env
    ```
-   Add your credentials:
+   Add your credentials (note: `TELEGRAM_TOKEN` is still accepted as a legacy alias):
    ```ini
-   TELEGRAM_TOKEN="1234567890:ABC-DEF-GHI-..."
+   TELEGRAM_BOT_TOKEN="1234567890:ABC-DEF-GHI-..."
    TELEGRAM_ALLOWED_USER_ID="123456789"
    ```
 
 ### 2. Configure LLM Provider in `/opt/aja/aja.json`
 ```json
 {
-  "operating_mode": "hybrid",
-  "offline_mode": false,
   "swarm_settings": {
-    "active_model": "copilot:gpt-4o",
+    "operating_mode": "hybrid",
+    "offline_mode": false,
+    "active_model": "copilot:gpt-4.1",
     "allow_out_of_bounds_paths": false,
     "sandbox_mode": "local"
   }

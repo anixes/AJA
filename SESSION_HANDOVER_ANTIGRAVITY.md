@@ -1,3 +1,6 @@
+> [!WARNING] **Superseded / Historical Handover (Oct 2026)**
+> This document reflects an older `native-worker-3` session workflow. For current repo state, verified models, CI status, and handover notes, see [`CONTEXT.md`](CONTEXT.md).
+
 # 🛸 Antigravity Session Handover & Collaborative Workflow Guide
 
 > **Target Audience**: Future Antigravity sessions and autonomous pair-programming agents resuming work on this repository.  

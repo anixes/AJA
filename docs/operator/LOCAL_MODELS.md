@@ -6,8 +6,8 @@ AJA provides first-class support for offline, local execution using **`llama.cpp
 
 ## 1. Key Capabilities
 
-* **GGUF Model Scanner**: Automatically detects GGUF models on disk (e.g. `E:\Models`), extracting parameter counts (`7B`, `E2B`, `1.6B`) and quantization types (`Q3_K_M`, `Q4_K_M`, `Q8_0`).
-* **CUDA Auto-Launcher**: Automatically resolves `llama-server.exe` (e.g. from `E:\Llama-Turbo-Bin\llama-server.exe`), calculates optimal GPU offloading (`-ngl 99` for models $\le$ 3.2 GB; `-ngl 28` for 7B models on 4GB VRAM), and spawns the background server with Jinja ChatML templates (`--jinja`) and 8k context (`-c 8192`).
+* **GGUF Model Scanner**: Automatically detects GGUF models on disk under `AJA_MODELS_DIR` (or `~/.aja/config.toml` `[paths].models_dir`, falling back to `DATA_DIR/models`), extracting parameter counts (`7B`, `E2B`, `1.6B`) and quantization types (`Q3_K_M`, `Q4_K_M`, `Q8_0`).
+* **CUDA Auto-Launcher**: Automatically resolves `llama-server` via `AJA_LLAMA_SERVER_PATH`, `[paths].llama_server_path`, or `PATH` auto-discovery, calculates optimal GPU offloading (`-ngl 99` for models $\le$ 3.2 GB; `-ngl 28` for 7B models on 4GB VRAM), and spawns the background server with Jinja ChatML templates (`--jinja`) and 8k context (`-c 8192`).
 * **Native llama.cpp Vector Embeddings**: Direct vector computation via `http://localhost:8080/v1/embeddings`, bypassing heavy PyTorch / Hugging Face model downloads and consuming 0 MB extra RAM.
 * **GBNF Grammar-Constrained Tool Calling**: Enforces GGML BNF (GBNF) grammar constraints during sampling, mathematically eliminating syntax, markdown formatting, and JSON parameter hallucination errors.
 
@@ -56,7 +56,7 @@ From Telegram or CLI:
 
 ### Multimodal Vision & mmproj Projector Auto-Discovery
 For local vision models (e.g. `LFM2.5-VL-1.6B-Q4_K_M.gguf`), `llama-server` requires a matching multimodal projector (`--mmproj`).
-AJA automatically scans the model directory for matching projectors (such as `E:\Models\mmproj-LFM2.5-VL-1.6B-F16.gguf`) and auto-attaches `--mmproj <path>` during engine launch.
+AJA automatically scans the model directory for matching projectors (e.g., `<AJA_MODELS_DIR>/mmproj-LFM2.5-VL-1.6B-F16.gguf`) and auto-attaches `--mmproj <path>` during engine launch.
 
 ### Configuration (`aja.json`)
 ```json
@@ -65,17 +65,12 @@ AJA automatically scans the model directory for matching projectors (such as `E:
     "operating_mode": "hybrid",
     "active_model": "llama_cpp:LFM2.5-VL-1.6B-Q4_K_M.gguf",
     "vision_model": "llama_cpp:LFM2.5-VL-1.6B-Q4_K_M.gguf",
-    "models": {
-      "planner": "copilot:gpt-4o",
-      "worker": "llama_cpp:qwen2.5-coder-7b-instruct-q3_k_m.gguf"
-    }
-  },
-  "embeddings": {
-    "backend": "llama_cpp",
-    "endpoint": "http://localhost:8080/v1/embeddings"
+    "embedding_backend": "auto",
+    "embedding_model": "all-MiniLM-L6-v2"
   }
 }
 ```
+> Note: legacy `swarm_settings.models.{planner,worker}` keys are deprecated in favor of `swarm_settings.active_model`. Embeddings are configured inside `swarm_settings` (`embedding_backend`: `"auto" | "onnx" | "llama_cpp" | "sentence_transformers" | "mock"`, `embedding_model`), not at the top level.
 
 ---
 

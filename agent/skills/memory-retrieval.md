@@ -37,16 +37,10 @@ for r in results:
 
 ## 3. Territory knowledge (RAG chunks)
 
-Use when you need to find code or documentation indexed from the workspace.
-
-```python
-from aja.memory.secretary import get_aja_memory
-
-mem = get_aja_memory()
-chunks = mem.search_territory("Arrow IPC baton serialization", limit=10)
-for chunk in chunks:
-    print(chunk["path"], chunk["content"][:200])
-```
+Use the `aja_territory_knowledge` LanceDB table or Vault tools (`search_vault`)
+when you need to find indexed code, docs, or notes. *(Note: `mem.search_territory(...)`
+is not implemented on `AJAMemory`; query the table directly via `mem.db.open_table("aja_territory_knowledge")`
+or use `search_vault` for Obsidian memory.)*
 
 ## 4. Failure memory
 
@@ -61,4 +55,4 @@ known = failure_memory.search("subprocess timeout", limit=3)
 ## Rules
 - Always prefer `get_aja_memory()` singleton — never instantiate `AJAMemory` directly.
 - Semantic search requires the embedding model to be loaded; expect ~1 s on first call.
-- `aja_territory_knowledge` vectors are rebuilt with `python -m aja rebuild-projections`.
+- Vectors in `mission_semantic`, `aja_episodes`, and `aja_territory_knowledge` are rebuilt with `aja reindex-embeddings`.

@@ -24,6 +24,8 @@ class PermissionPolicyConfig(BaseModel):
             "shell.destructive": "ask",
             "shell.exec.dangerous": "ask",
             "python.*": "allow",
+            "notify.*": "allow",
+            "mobile.*": "allow",
             "mcp.*": "ask",
             # Web research tools (Phase 6): read-only GETs, allowed by default
             # so autonomous research missions run unattended.
@@ -168,7 +170,7 @@ class SwarmSettings(BaseModel):
     embedding_backend: str = Field(
         default="auto",
         description=(
-            "Embedding backend: 'auto' | 'sentence_transformers' | 'onnx' | 'mock'. "
+            "Embedding backend: 'auto' | 'sentence_transformers' | 'onnx' | 'llama_cpp' | 'mock'. "
             "'auto' prefers the ONNX runtime (fastembed, vector-compatible MiniLM "
             "weights) when installed, else sentence-transformers. Overridable via "
             "the AJA_EMBEDDING_BACKEND env var; AJA_MOCK_EMBEDDINGS=1 forces mock."

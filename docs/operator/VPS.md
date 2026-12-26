@@ -1,4 +1,9 @@
-# AJA on a VPS — Runbook
+# AJA on a VPS — Runbook (Docker Compose)
+
+> **Which VPS guide?** This runbook covers **Docker Compose** (`docker/docker-compose.vps.yml`,
+> slim ONNX image, recommended for Hetzner/Oracle ARM64). For bare-metal **systemd**
+> provisioning via `scripts/vps/install.sh` (or `docker/docker-compose.prod.yml`), see
+> [`docs/deployment/vps.md`](../deployment/vps.md).
 
 Run `aja serve` (Telegram/Discord + CronScheduler + autonomous goal loop in one
 process) on a cheap always-on VPS. Polling adapters are **outbound-only** — no
@@ -55,8 +60,10 @@ docker logs -f aja            # expect startup checks → adapters connected
 docker compose -f docker/docker-compose.vps.yml exec aja aja healthcheck --quick
 ```
 
-> **Note:** `docker/.env.vps.example` defaults to `AJA_ACTIVE_MODEL=copilot:gpt-4o` with
-> `AJA_COPILOT_TOS_ACKNOWLEDGED=1` (mounted alongside the Node-free `docker/aja.vps.json`).
+> **Note:** `docker/.env.vps.example` defaults to `AJA_ACTIVE_MODEL=copilot:gpt-4.1` (matching
+> `aja/config.py`) and leaves `AJA_COPILOT_TOS_ACKNOWLEDGED=1` **commented out** for explicit opt-in
+> after reviewing GitHub Copilot terms. Uncomment it in `docker/.env` if using Copilot (mounted
+> alongside the Node-free `docker/aja.vps.json`).
 > If you switch providers (e.g. `google:gemini-2.5-flash` or `openai:gpt-4o`), update
 > `AJA_ACTIVE_MODEL` and provide the corresponding API key in `docker/.env`.
 

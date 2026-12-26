@@ -79,7 +79,7 @@ Step Execution Request
 8. Timeout or cancellation triggers graceful process-tree termination, followed by forced cleanup.
 9. A workspace diff and artifact inventory are captured.
 10. The isolated workspace is cleaned up.
-11. `ExecutionResult`, `manifest.json`, `timeline.jsonl` (deterministic event journal), `stdout.log`, `stderr.log`, and `workspace_diff.json` remain under `.aja/executions/<session_id>`.
+11. `ExecutionResult`, `manifest.json`, `timeline.jsonl` (deterministic event journal), `stdout.log`, `stderr.log`, and `workspace_diff.json` remain under `<DATA_DIR>/executions/<session_id>`.
 
 ## Compatibility
 

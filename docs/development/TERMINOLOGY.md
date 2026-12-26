@@ -22,7 +22,7 @@ A serialized, immutable snapshot of execution state and context (via Apache Arro
 The LanceDB-backed subsystem (`cron_scheduler.py`) responsible for deterministic, time-bound task triggering.
 
 ### 6. Execution Environment / Sandbox
-The bounded OS-level environment (`sandbox.py`) where a Worker executes shell commands. Typically a Docker container with restricted CPU, Memory, and Network.
+The bounded OS-level environment (`sandbox.py` / `ExecutionManager`) where a Worker executes shell commands. Uses a Docker container with restricted CPU, memory, and network when enabled (`force_docker=True` or requested), with an isolated local subprocess fallback (`force_docker: bool = False` by default).
 
 ### 7. Task / Job
 A concrete objective persisted in the `LanceRuntimeTaskStore` with an associated state (`scheduled`, `in_progress`, `completed`, `failed`).
