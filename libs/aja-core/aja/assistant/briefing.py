@@ -53,9 +53,9 @@ def _parse_due_date(value: Any) -> Optional[datetime]:
 
 
 def _default_memory():
-    from aja.memory.secretary import AJAMemory
+    from aja.memory.secretary import get_aja_memory
 
-    return AJAMemory()
+    return get_aja_memory()
 
 
 def _default_scheduler():
@@ -158,6 +158,8 @@ def _reminder_lines(scheduler, now: datetime) -> List[str]:
 def _priority_lines(memory) -> List[str]:
     from aja.api.services.priority_engine import run_priority_engine
 
+    if memory is None:
+        memory = _default_memory()
     result = run_priority_engine(memory)
     lines = []
     for task in result.get("top3") or []:
@@ -172,6 +174,8 @@ def _priority_lines(memory) -> List[str]:
 def _research_lines(scheduler, now: datetime) -> List[str]:
     from aja.scheduler.cron_scheduler import is_research_goal
 
+    if scheduler is None:
+        scheduler = _default_scheduler()
     cutoff = time.time() - _RESEARCH_WINDOW_H * 3600
     lines = []
     for goal, meta in _load_jobs(scheduler):
@@ -198,11 +202,30 @@ def compose_briefing(
     sections: List[str] = []
     counts: Dict[str, int] = {}
 
+    _mem = memory
+    _mem_resolved = memory is not None
+    _sched = scheduler
+    _sched_resolved = scheduler is not None
+
+    def _resolve_memory():
+        nonlocal _mem, _mem_resolved
+        if not _mem_resolved:
+            _mem = _default_memory()
+            _mem_resolved = True
+        return _mem
+
+    def _resolve_scheduler():
+        nonlocal _sched, _sched_resolved
+        if not _sched_resolved:
+            _sched = _default_scheduler()
+            _sched_resolved = True
+        return _sched
+
     # Overdue + Today tasks -------------------------------------------------
     n_today = 0
     try:
         overdue_lines, today_task_lines, n_overdue, n_tasks_today, failed = _task_sections(
-            memory, now
+            _resolve_memory(), now
         )
     except Exception as e:
         logger.warning("Briefing task ingredient unavailable: %s", e)
@@ -236,7 +259,7 @@ def compose_briefing(
 
     # Reminders ---------------------------------------------------------------
     try:
-        reminder_lines = _reminder_lines(scheduler, now)
+        reminder_lines = _reminder_lines(_resolve_scheduler(), now)
     except Exception as e:
         logger.warning("Briefing reminder ingredient unavailable: %s", e)
         reminder_lines = None  # type: ignore[assignment]
@@ -247,7 +270,7 @@ def compose_briefing(
 
     # Priority Focus -----------------------------------------------------------
     try:
-        priority_lines = _priority_lines(memory)
+        priority_lines = _priority_lines(_resolve_memory())
     except Exception as e:
         logger.warning("Briefing priority ingredient unavailable: %s", e)
         priority_lines = None  # type: ignore[assignment]
@@ -258,7 +281,7 @@ def compose_briefing(
     # Overnight Research -------------------------------------------------------
     if include_news:
         try:
-            research_lines = _research_lines(scheduler, now)
+            research_lines = _research_lines(_resolve_scheduler(), now)
         except Exception as e:
             logger.warning("Briefing research ingredient unavailable: %s", e)
             research_lines = None  # type: ignore[assignment]

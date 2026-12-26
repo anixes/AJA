@@ -195,6 +195,164 @@ class TestFetchUrl:
         assert dns_calls["n"] == 1
         assert connected_addresses == [("93.184.216.34", 80)]
 
+    def test_build_ssl_context_loads_certifi_and_verifies(self):
+        import ssl
+
+        fake_ctx = MagicMock(spec=ssl.SSLContext)
+        fake_ctx.verify_mode = ssl.CERT_REQUIRED
+        fake_ctx.check_hostname = True
+        fake_certifi = MagicMock()
+        fake_certifi.where.return_value = "/fake/cacert.pem"
+
+        with (
+            patch("ssl.create_default_context", return_value=fake_ctx),
+            patch.dict("sys.modules", {"certifi": fake_certifi}),
+        ):
+            ctx = web._build_ssl_context()
+
+        assert ctx is fake_ctx
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+        fake_ctx.load_verify_locations.assert_called_once_with(cafile="/fake/cacert.pem")
+
+    def test_build_ssl_context_falls_back_without_certifi(self):
+        import builtins
+        import ssl
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "certifi":
+                raise ImportError("no certifi")
+            return real_import(name, *args, **kwargs)
+
+        with patch.object(builtins, "__import__", side_effect=fake_import):
+            ctx = web._build_ssl_context()
+
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+
+    def test_fetch_url_passes_verifying_ssl_context_to_https_handler(self):
+        import ssl
+
+        captured_ctx = {}
+
+        def fake_build_opener(*handlers):
+            https_handler = next(h for h in handlers if h.__class__.__name__ == "_PinnedHTTPSHandler")
+            captured_ctx["ctx"] = https_handler._context
+            return self._mock_opener(self._serve("<html><title>TLS</title><body>ok</body></html>"))
+
+        target_url = "https://example.com/"
+        with (
+            patch("socket.getaddrinfo", return_value=_FAKE_PUBLIC_DNS),
+            patch("urllib.request.build_opener", side_effect=fake_build_opener),
+        ):
+            data = web.fetch_url(target_url)
+
+        assert data["title"] == "TLS"
+        assert isinstance(captured_ctx["ctx"], ssl.SSLContext)
+        assert captured_ctx["ctx"].verify_mode == ssl.CERT_REQUIRED
+        assert captured_ctx["ctx"].check_hostname is True
+
+    def test_fetch_url_redirect_re_pins_and_keeps_verifying_ssl_context(self):
+        import io
+        import ssl
+        import urllib.request
+
+        captured = {}
+
+        def fake_build_opener(*handlers):
+            redirect_handler = next(h for h in handlers if h.__class__.__name__ == "_SafeRedirectHandler")
+            https_handler = next(h for h in handlers if h.__class__.__name__ == "_PinnedHTTPSHandler")
+            captured["ctx"] = https_handler._context
+
+            class _FakeOpener:
+                def open(self_inner, req, timeout=None):
+                    # Simulate an http:// -> https:// cross-host redirect.
+                    redirected = redirect_handler.redirect_request(
+                        req,
+                        io.BytesIO(),
+                        302,
+                        "Found",
+                        {"Location": "https://redirect.example.org/page"},
+                        "https://redirect.example.org/page",
+                    )
+                    captured["redirected_url"] = redirected.full_url
+                    return _FakeResp()
+
+            class _FakeResp:
+                headers = MagicMock(
+                    get_content_type=lambda: "text/html",
+                    get_content_charset=lambda: "utf-8",
+                )
+
+                def __enter__(self_r):
+                    return self_r
+
+                def __exit__(self_r, *a):
+                    return False
+
+                def geturl(self_r):
+                    return "https://redirect.example.org/page"
+
+                def read(self_r, n=-1):
+                    return b"<html><title>Redirected</title><body>ok</body></html>"
+
+            return _FakeOpener()
+
+        dns_hosts = []
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            dns_hosts.append(host)
+            return _FAKE_PUBLIC_DNS
+
+        with (
+            patch("socket.getaddrinfo", side_effect=fake_getaddrinfo),
+            patch("urllib.request.build_opener", side_effect=fake_build_opener),
+        ):
+            data = web.fetch_url("http://example.com/")
+
+        assert data["title"] == "Redirected"
+        assert data["url"] == "https://redirect.example.org/page"
+        assert captured["redirected_url"] == "https://redirect.example.org/page"
+        assert dns_hosts == ["example.com", "redirect.example.org"]
+        assert isinstance(captured["ctx"], ssl.SSLContext)
+        assert captured["ctx"].verify_mode == ssl.CERT_REQUIRED
+        assert captured["ctx"].check_hostname is True
+
+    def test_search_brave_imports_urllib_parse_and_uses_verifying_ssl_context(self, monkeypatch):
+        import json
+        import ssl
+
+        monkeypatch.setenv("BRAVE_API_KEY", "test-key")
+        captured = {}
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {"web": {"results": [{"title": "R", "url": "https://r.example", "description": "d"}]}}
+                ).encode("utf-8")
+
+        def fake_urlopen(req, timeout=None, context=None):
+            captured["url"] = req.full_url
+            captured["context"] = context
+            return _Resp()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            results = web._search_brave("hello world", 3)
+
+        assert results == [{"title": "R", "url": "https://r.example", "snippet": "d"}]
+        assert "q=hello%20world" in captured["url"]
+        assert isinstance(captured["context"], ssl.SSLContext)
+        assert captured["context"].verify_mode == ssl.CERT_REQUIRED
+        assert captured["context"].check_hostname is True
+
 
 @pytest.mark.live_web
 def test_live_search_smoke():

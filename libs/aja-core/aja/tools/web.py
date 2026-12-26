@@ -30,13 +30,36 @@ _STRIP_TAGS = [
 ]
 
 
+def _build_ssl_context():
+    """Return a verifying SSLContext, loading certifi's CA bundle when available.
+
+    Never disables TLS verification. On Windows Python installs where OpenSSL's
+    default verify paths lack root/intermediate certificates, loading certifi
+    prevents CERTIFICATE_VERIFY_FAILED errors while preserving OS/env trust roots.
+    """
+    import ssl
+
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if cafile:
+            ctx.load_verify_locations(cafile=cafile)
+    except ImportError:
+        pass
+    except Exception as e:
+        logger.debug("Could not load certifi CA bundle (%s); using default SSL context.", e)
+    return ctx
+
+
 def _http_get(url: str, timeout: float = _FETCH_TIMEOUT_S) -> str:
     """Minimal GET returning decoded text; raises on HTTP errors."""
     import urllib.request
     import urllib.error
 
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
         charset = resp.headers.get_content_charset() or "utf-8"
         return resp.read().decode(charset, errors="replace")
 
@@ -84,7 +107,7 @@ def _search_serper(query: str, max_results: int) -> List[Dict[str, Any]]:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S, context=_build_ssl_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return [
         {"title": r.get("title", ""), "url": r.get("link", ""), "snippet": r.get("snippet", "")}
@@ -95,6 +118,7 @@ def _search_serper(query: str, max_results: int) -> List[Dict[str, Any]]:
 def _search_brave(query: str, max_results: int) -> List[Dict[str, Any]]:
     import json
     import os
+    import urllib.parse
     import urllib.request
 
     req = urllib.request.Request(
@@ -104,7 +128,7 @@ def _search_brave(query: str, max_results: int) -> List[Dict[str, Any]]:
             "Accept": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S, context=_build_ssl_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return [
         {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("description", "")}
@@ -122,7 +146,7 @@ def _search_bing(query: str, max_results: int) -> List[Dict[str, Any]]:
         f"https://api.bing.microsoft.com/v7.0/search?q={urllib.parse.quote(query)}&count={max_results}",
         headers={"Ocp-Apim-Subscription-Key": os.environ["BING_API_KEY"]},
     )
-    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+    with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S, context=_build_ssl_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return [
         {"title": r.get("name", ""), "url": r.get("url", ""), "snippet": r.get("snippet", "")}
@@ -148,7 +172,7 @@ def _search_duckduckgo(query: str, max_results: int) -> List[Dict[str, Any]]:
             headers={"User-Agent": _USER_AGENT},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S, context=_build_ssl_context()) as resp:
             charset = resp.headers.get_content_charset() or "utf-8"
             html = resp.read().decode(charset, errors="replace")
         # Result anchors look like: <a rel="nofollow" class="result__a" href="...">
@@ -325,10 +349,11 @@ def fetch_url(url: str, max_chars: int = 8000) -> Dict[str, Any]:
             _pin_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+    ssl_context = _build_ssl_context()
     opener = urllib.request.build_opener(
         _SafeRedirectHandler(),
         _PinnedHTTPHandler(),
-        _PinnedHTTPSHandler(),
+        _PinnedHTTPSHandler(context=ssl_context),
     )
     max_chars = max(200, min(int(max_chars), _MAX_FETCH_CHARS))
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})

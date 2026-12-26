@@ -157,6 +157,21 @@ def load_project_guidelines(workspace_path: Optional[Path] = None) -> Optional[s
     return None
 
 
+def _os_runtime_hint() -> Optional[str]:
+    """Return concise OS-specific runtime guidance for the active host."""
+    if os.name != "nt":
+        return None
+    return (
+        "## Windows Runtime Guidance\n"
+        "- **System queries**: `wmic` is deprecated/removed on modern Windows 11. "
+        "Prefer PowerShell cmdlets such as `Get-PSDrive` (disk) and "
+        "`Get-CimInstance` (OS, CPU, memory, and hardware), invoked via "
+        "`powershell -NoProfile -Command \"...\"` when running from `cmd.exe`.\n"
+        f"- **Python execution**: Use the active interpreter path (`\"{sys.executable}\"`) "
+        "or `py` when bare `python` is not aliased on `PATH`."
+    )
+
+
 def build_system_prompt(
     goal: Optional[str] = None,
     specialist_name: Optional[str] = None,
@@ -238,6 +253,11 @@ def build_system_prompt(
 - **CPU Cores**: `{os.cpu_count() or 1}`
 """
         sections.append(facts_summary.strip())
+
+    # 6b. OS-Specific Runtime Guidance
+    os_hint = _os_runtime_hint()
+    if os_hint:
+        sections.append(os_hint)
 
     # 7. CoALA Procedural Skills
     if available_skills:

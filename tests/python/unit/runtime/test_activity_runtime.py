@@ -153,4 +153,104 @@ async def test_command_guard_denial(journal):
     assert result.success is False
     assert result.error is not None
     assert "CommandGuard blocked" in result.error
+    assert "do NOT retry" in result.error
+    assert "shell" in result.error
+
+
+@pytest.mark.anyio
+async def test_shell_command_classifies_only_once_per_run(journal, monkeypatch, caplog):
+    """A single shell activity must emit CommandGuard telemetry only once, not 3x."""
+    import logging
+    import aja.orchestration.activity_rt as ar_mod
+    from aja.security.permissions import PermissionEngine
+
+    calls = []
+    real_classify = ar_mod.classify_command
+
+    def _counting_classify(cmd):
+        calls.append(cmd)
+        return real_classify(cmd)
+
+    monkeypatch.setattr(ar_mod, "classify_command", _counting_classify)
+    # Deny ask-scope prompts cleanly without blocking on stdin.
+    engine = PermissionEngine(approval_provider=lambda scope, reason, timeout_s: False)
+    runtime = ActivityRuntime(journal=journal, permission_engine=engine)
+    activity = Activity(
+        tool="run_shell_command",
+        args={"cmd": "python fib.py"},
+        activity_type=ActivityType.SHELL,
+        trace_id="test-trace-dedupe",
+        retry_policy=RetryPolicy.NONE,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="aja.telemetry"):
+        result = await runtime.run(activity)
+
+    assert calls == ["python fib.py"]
+    pending_warnings = [r for r in caplog.records if "PENDING APPROVAL" in r.getMessage()]
+    assert len(pending_warnings) == 1
+    assert result.success is False
+    assert "awaiting user approval" in (result.error or "")
+    assert "do NOT retry" in (result.error or "")
+    assert "shell" in (result.error or "") and "bash" in (result.error or "")
+
+
+def test_native_run_shell_command_pending_approval_message_forbids_retry(monkeypatch):
+    from aja.orchestration.tools.native import NativeToolRegistry
+    from aja.security.permissions import PermissionEngine
+
+    class _FakeEngine:
+        def authorize(self, scope, reason=""):
+            return PermissionEngine(
+                approval_provider=lambda s, r, t: False
+            ).authorize(scope, reason=reason)
+
+    reg = NativeToolRegistry(engine=_FakeEngine())
+    out = reg.run_shell_command("python fib.py")
+    assert out.startswith("Security Error:")
+    assert "awaiting user approval" in out
+    assert "Do NOT retry" in out
+    assert "shell" in out and "bash" in out and "terminal" in out
+
+
+@pytest.mark.anyio
+async def test_non_shell_permission_ask_omits_shell_alias_hint(journal):
+    from aja.security.permissions import PermissionEngine, PermissionPolicy
+
+    policy = PermissionPolicy(scopes={"desktop.interact": "ask"})
+    engine = PermissionEngine(policy=policy, approval_provider=lambda s, r, t: False)
+    runtime = ActivityRuntime(journal=journal, permission_engine=engine)
+    activity = Activity(
+        tool="desktop.click",
+        args={"x": 1, "y": 2},
+        activity_type=ActivityType.DESKTOP,
+        trace_id="test-trace-nonshell",
+        retry_policy=RetryPolicy.NONE,
+    )
+    result = await runtime.run(activity)
+    assert result.success is False
+    assert "awaiting user approval" in (result.error or "")
+    assert "do NOT retry this action" in (result.error or "")
+    assert "terminal" not in (result.error or "")
+
+
+@pytest.mark.anyio
+async def test_run_python_treats_pending_shell_security_error_as_failure(journal, monkeypatch):
+    from aja.orchestration.tools.native import NativeToolRegistry
+
+    async def _fake_execute_async(self, name, args):
+        return "Security Error: Command is awaiting user approval (not yet executed)."
+
+    monkeypatch.setattr(NativeToolRegistry, "execute_async", _fake_execute_async)
+    runtime = ActivityRuntime(journal=journal)
+    activity = Activity(
+        tool="run_shell_command",
+        args={"cmd": "python fib.py"},
+        activity_type=ActivityType.PYTHON,
+        trace_id="test-trace-py-secerr",
+        retry_policy=RetryPolicy.NONE,
+    )
+    result = await runtime._run_python(activity)
+    assert result.success is False
+    assert "awaiting user approval" in (result.error or "")
 

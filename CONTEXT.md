@@ -3,31 +3,38 @@
 **Updated:** 2026-12-26
 **Source Conversation ID:** `a1148334-a1c9-4f98-9340-cce672b02acb`
 **Branch:** `master` (synced with `origin/master`)
-**Code Baseline:** `165b2e0` + polish/streaming Waves 1–3 (default `copilot:gpt-4.1`, tech-debt cleanup, true token-by-token streaming)
+**Code Baseline:** `master` `9383595` + unstaged dogfood fixes (SSL verification, briefing standalone defaults, Windows guidance & deduped approval log, no-retry approval errors)
 **Product Focus:** Self-hosted personal & VPS operator (`aja serve` + Telegram + cron + vault memory + `aja` TUI), with coding/scripting as a secondary capability.
 
 ---
 
 ## 1. Current Verified State
 
-### Recent Commit Baseline (`09d82a8`, `84944a3`, `165b2e0`) + Polish & Streaming Waves 1–3
+### Recent Commit Baseline (`09d82a8`–`9383595`) + Unstaged Dogfood Fixes
 - **`09d82a8`:** Slimmed `packages/aja-native` to an offline `cl100k_base` tokenizer (Arrow baton IPC and trajectory math live in Python `pyarrow`).
 - **`84944a3`:** Tech-debt cleanup and `fallback_chain` ordering fixes (`setup.py`, `atomic_write_model_config`, `resolve_model_chain`, `models.py`, `add_error_card`, `scoped.py`, `test_e2e_workflows.py`, `CONTEXT_HANDOVER.md` banner).
 - **`165b2e0`:** Eliminated Turn-1 cold-start stalls and fixed probe/env/embedding bugs across `config.py`, `conversation.py`, `embeddings/service.py`, `recall.py`, `tui_app.py`, `local_manager.py`, `gateway.py`, and `aja-copilot`.
-- **Unstaged Waves 1–3 (this pass):**
-  - Switched default model from `copilot:gpt-4o-mini` to `copilot:gpt-4.1` (`aja.json`, `config.py`, `llm.py`, `doctor.py`, `adapters.py`, `model_catalog.py`, docs).
-  - Removed unused `libs/aja-core/aja/orchestration/tools/sys_tools.py`, added `inspect_host_hardware` to `SysAdminAgent.allowed_tools`, aligned `resolve_model_chain` to check `AJA_ACTIVE_MODEL` before `AJA_MODEL`, and refreshed `doctor/checks.py` `.env` loading and hints.
-  - Wired end-to-end true token-by-token streaming across provider adapters, `CopilotAdapter`, `LLMGateway`, `ModelRouter`, `direct_loop.py` (`on_delta`, `_IncrementalThinkSplitter`, `_has_usable_stream_events` ignoring unconfigured `MagicMock`/`AsyncMock` attrs, zero-chunk/no-tool-call fallback safety, Anthropic/OpenAI usage accumulation), and `ConversationCore._exec_chat` (skipping post-hoc 3-word chunking when streamed and whitespace-normalized `<think>` dedup).
-  - Fixed multi-turn interleaving bugs in `tui_app.py` (`ToolStarted` clears `_active_assistant_msg`) and `repl.py` (`_end_stream()` clears `_stream_parts`).
-- **Last full GitHub Actions CI run:** `5070738` — `Publish Docker Image` (`51651961772`) and all 5 `AJA Runtime CI/CD` (`51651961611`) jobs green; Waves 1–3 verified locally via Ruff, targeted pytest, `aja doctor --ci`, and live `copilot:gpt-4.1` streaming probes (not yet committed/pushed).
+- **`e5d700a` / `c5f2b78` / `0d4b573`:** Waves 1–2 P1/P2 fixes across sessions, streaming, Copilot circuit breaker, `scoped.py`, embeddings, `direct_loop.py` touched-file tracking, and `command_guard.py`.
+- **`6a5c7d0`:** Hardened critical, high, and portability hardcodes across config, security, gateway, Telegram, and `aja-copilot` (with regression suites `test_wave1_hardcodes.py` and `test_wave2_hardcodes.py`).
+- **`9383595`:** Fixed Windows trailing backslash handling in `aja/security/stripper.py` and isolated shell-guard test (`test_wave2_hardcodes.py`).
+- **Unstaged Dogfood Fixes (on `9383595`, awaiting review — NOT committed/pushed):**
+  1. **`fetch_url` / `search_web` TLS verification on Windows Python 3.12** (`libs/aja-core/aja/tools/web.py`): added `_build_ssl_context()` loading `certifi.where()` into `ssl.create_default_context()` (always verifying; never disables TLS verification) with clean fallback to `ssl.create_default_context()` when `certifi` is absent. Passed to `_PinnedHTTPSHandler(context=ssl_context)` and `urlopen(..., context=...)`. Also added missing `import urllib.parse` in `_search_brave()`.
+  2. **`compose_briefing()` standalone defaults** (`libs/aja-core/aja/assistant/briefing.py`): `_default_memory()` now delegates to `get_aja_memory()`, `_priority_lines()` and `_research_lines()` default `None` safely, and `compose_briefing()` resolves `memory` and `scheduler` lazily once per call inside ingredient `try/except` blocks (preserving injected mocks/tests).
+  3. **Windows 11 operator guidance & deduped `PENDING APPROVAL` log:** added `_os_runtime_hint()` in `libs/aja-core/aja/cognitive/prompts.py` (appended on `os.name == "nt"` even when `semantic_summary` is provided, preferring PowerShell `Get-PSDrive` / `Get-CimInstance` via `powershell -NoProfile -Command "..."` over deprecated `wmic` and using `sys.executable` or `py`). Eliminated 3× duplicate `classify_command()` calls in `ActivityRuntime.run()` (`libs/aja-core/aja/orchestration/activity_rt.py`) by classifying once and passing `classification` into `_authorize()` and `_run_shell()`.
+  4. **Explicit no-retry approval/blocked messages:** updated denied and pending-approval messages in `activity_rt.py` (shell-specific alias warning only for `ActivityType.SHELL`, generic no-retry for non-shell activities), `tools/native.py` (preserving the `"Security Error:"` prefix so `ActivityRuntime._run_python()` recognizes it as a failure), and `tools/executor.py` to state that execution is awaiting user approval (or blocked by policy) and must NOT be retried under another tool name (`shell` / `bash` / `terminal`).
+- **Latest GitHub Actions CI run (`9383595`):** `AJA Runtime CI/CD` run `51958144189` — **all 5/5 jobs GREEN** (`Intent Routing Regression`, `Build Wheels` on Ubuntu & Windows, `Runtime Integration` on Ubuntu & Windows).
 
 ### Local Verification Snapshot (2026-12-26)
 - **Ruff CI gate:** green (`All checks passed!`) on `libs/aja-core` and `packages/aja-copilot/src`.
-- **Targeted pytest (Wave 3):** 313/313 passing (`test_conversation_streaming.py`, `test_conversation_core.py`, `test_conversation_purity.py`, `test_direct_loop_streaming.py`, `test_tui_app.py`, `test_tui_opencode_parity.py`, `test_repl_v2.py`, `test_remediation_phases.py`, `packages/aja-copilot/tests`).
-- **`aja doctor --ci` from `~`:** `"status": "ok"`, `active_model: "copilot:gpt-4.1"` (`status: true`).
-- **Live `copilot:gpt-4.1` streaming smoke probe from `~`:**
-  - Direct `LLMGateway.chat_stream_events`: 4 chunks, `ttft=3.703s`, `total=3.844s`, `stream_options={"include_usage": True}` returned `usage={'prompt_tokens': 24, 'completion_tokens': 4, 'total_tokens': 28}` natively.
-  - `ConversationCore` multi-turn tool call (`get_datetime`): `ToolStarted(get_datetime) -> ToolFinished(get_datetime,ok=True) -> Delta (31 chunks) -> Final`, `first_delta=3.766s`, `final=4.125s` (`gap=0.359s`), `usage=(prompt=6711, completion=42, total=6753)`, `errors=[]`. (Earlier cold-start probe saw `13.142s` single-turn / `25.151s` multi-turn `first_delta`.)
+- **`git diff --check`:** clean (exit 0).
+- **Targeted unit pytest (`-m "not live_web and not e2e"`):** **166/166 passed** in sandbox (`test_web_tools.py`, `test_briefing.py`, `test_briefing_cmd.py`, `test_cognitive_prompts.py`, `test_activity_runtime.py`, `test_activity_backends.py`, `test_parallel_permissions.py`, `test_agent_security_audit.py`, `test_command_guard.py`, `test_direct_loop_async_tools.py`, `test_wave1_hardcodes.py`, `test_wave2_hardcodes.py`), plus **2/2 passed** LanceDB tests outside sandbox (`test_native_tool_registry_expansion.py::test_query_past_experiences`, `test_bugfixes_batch.py::test_fetch_recent_tasks`).
+- **Live dogfood verification scorecard (`copilot:gpt-4.1`, outside sandbox, zero `403` JWT warnings):**
+  - **Scenario 4 (SysAdmin Python + C: disk):** PASS — zero `wmic` (used `powershell -NoProfile -Command "Get-PSDrive -Name C ..."`), fell back to `sys.executable` (`Python 3.12.10`), `pending_approval_log_count=1`, zero retries on blocked PowerShell call, `jwt_403_log_count=0`.
+  - **Scenario 5 (`python fib.py` in temp dir):** PASS — `pending_approval_log_count=1` (down from 3×), zero hallucinated `shell`/`bash`/`terminal` retries, informed operator execution awaits approval, `jwt_403_log_count=0`.
+  - **Scenario 6 (`fetch_url("https://example.com")` direct & live `ConversationCore`):** PASS — direct returned `title='Example Domain'`, `url='https://example.com'`, `content_len=156` (previously `CERTIFICATE_VERIFY_FAILED`); live model invoked `fetch_url` and summarized Example Domain cleanly, `jwt_403_log_count=0`.
+  - **Scenario 7 (`compose_briefing()` standalone):** PASS — rendered cleanly with `> 0 overdue · 0 today · 0 reminders` and zero `(unavailable)` / `NoneType` errors.
+- **Unverified in this pass:** live `@pytest.mark.live_web` tests (DDG returned `403` in sandbox earlier) and full repository pytest suite outside the targeted suites.
+- **`aja doctor --ci` (prior baseline) & streaming smoke:** `"status": "ok"`, `active_model: "copilot:gpt-4.1"` (`status: true`).
 
 ### Local Environment Notes (Windows)
 - **Active Python for pytest:** `C:\Users\Asus\AppData\Local\Programs\Python\Python312\python.exe` (Textual `8.2.6`, Rich `15.0.0`).
@@ -80,14 +87,14 @@ Decomposed monolithic `tui_app.py` (2,779 lines) into `libs/aja-core/aja/interfa
 
 ## 3. Known Caveats & Out-of-Scope Items
 - **No global `--auto` toggle or auto model router:** `[BUILD]` still gates risky commands via `CommandGuard`/`ApprovalGateCard` (pressing `a` allows a shell prefix for the current session). `hybrid` mode only auto-routes vision calls.
-- **Turn-1 cold-start vs warm TTFT:** warm `ConversationCore` multi-turn probe reached `first_delta` in `3.766s` (`final=4.125s`), comparable to raw `LLMGateway` (`3.703s`); an earlier cold-start probe saw `13.142s` single-turn / `25.151s` multi-turn (likely Copilot JWT/network jitter; note `Copilot JWT exchange denied (403)` logged once during exchange before falling through).
+- **Turn-1 cold-start vs warm TTFT:** warm `ConversationCore` multi-turn probe reached `first_delta` in `3.766s` (`final=4.125s`), comparable to raw `LLMGateway` (`3.703s`); an earlier cold-start probe saw `13.142s` single-turn / `25.151s` multi-turn (likely Copilot JWT/network jitter).
 - **Unverified in live interactive session:** full visual multi-turn `copilot:gpt-4.1` TUI loop across exit/relaunch, `copilot:gpt-5.4-nano` inside full `direct_loop` via `/responses`, `Ctrl+X e` `$EDITOR` suspend, live Ollama/LM Studio scan, and non-Copilot live streaming endpoints (Anthropic/Google/OpenAI).
 - **Historical files / minor notes:** `CONTEXT_HANDOVER.md` remains in the repo as a superseded historical reference pointing to `CONTEXT.md`. Local `llama-server` and `obscura_browser` binaries are not installed in this Windows environment (non-fatal preflight flags in `aja doctor --ci`).
 
 ---
 
 ## 4. Recommended Next Steps (Fresh Chat)
-1. **Commit and push Waves 1–3** after reviewing the diff and confirming GitHub Actions CI is green.
+1. **Review the unstaged dogfood fixes** (`git diff`), then commit and push to `master`.
 2. **Deploy `aja serve` on a VPS** using `docker/docker-compose.vps.yml` and `docs/operator/VPS.md` (Telegram + cron + disk/Docker health checks + vault notes).
 3. **Dogfood 1–2 real daily workflows** in the TUI/REPL to verify live visual streaming feel and multi-turn ergonomics before adding new features.
-4. **Optional tweaks when ready:** profile `ConversationCore` Turn-1 setup overhead (`13.1s` vs `2.8s` raw gateway), or add an opt-in `--auto` flag / lightweight model router.
+4. **Optional tweaks when ready:** profile `ConversationCore` Turn-1 setup overhead, or add an opt-in `--auto` flag / lightweight model router.

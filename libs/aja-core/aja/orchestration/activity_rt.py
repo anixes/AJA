@@ -76,15 +76,20 @@ class ActivityRuntime:
         self._desktop_backend = desktop_backend
 
     async def run(self, activity: Activity) -> ActivityResult:
+        classification: Optional[Dict[str, Any]] = None
         if activity.activity_type == ActivityType.SHELL:
-            from aja.security.command_guard import classify_command
             classification = classify_command(activity.args.get("cmd", ""))
             if classification.get("decision") == "deny":
                 result = ActivityResult(
                     tool=activity.tool,
                     success=False,
                     data=None,
-                    error="CommandGuard blocked: " + "; ".join(classification.get("reasons", [])),
+                    error=(
+                        "CommandGuard blocked: "
+                        + "; ".join(classification.get("reasons", []))
+                        + ". Execution was blocked by policy — do NOT retry this command "
+                        "under another tool name (such as 'shell', 'bash', or 'terminal')."
+                    ),
                     authorized_scope="shell.blocked",
                     permission_decision="deny",
                 )
@@ -106,13 +111,30 @@ class ActivityRuntime:
                     })
                 return result
 
-        authorization = self._authorize(activity)
+        authorization = self._authorize(activity, classification=classification)
         if not authorization.allowed:
+            no_retry_hint = (
+                "do NOT retry this command under another tool name "
+                "(such as 'shell', 'bash', or 'terminal')."
+                if activity.activity_type == ActivityType.SHELL
+                else "do NOT retry this action under another tool name."
+            )
+            if authorization.decision == "ask":
+                err_msg = (
+                    f"Permission pending/not granted for scope {authorization.scope}: {authorization.reason}. "
+                    f"Execution is awaiting user approval (or was not approved) — {no_retry_hint} "
+                    "Inform the operator and wait for approval or guidance."
+                )
+            else:
+                err_msg = (
+                    f"Permission denied for scope {authorization.scope}: {authorization.reason}. "
+                    f"Execution was blocked by policy — {no_retry_hint}"
+                )
             result = ActivityResult(
                 tool=activity.tool,
                 success=False,
                 data=None,
-                error=f"Permission denied for scope {authorization.scope}: {authorization.reason}",
+                error=err_msg,
                 authorized_scope=authorization.scope,
                 permission_decision=authorization.decision,
                 grant_id=authorization.grant_id,
@@ -144,7 +166,7 @@ class ActivityRuntime:
             if activity.activity_type in (ActivityType.PYTHON, ActivityType.MOBILE):
                 result = await self._run_python(activity)
             elif activity.activity_type in (ActivityType.SHELL, ActivityType.DOCKER):
-                result = await self._run_shell(activity)
+                result = await self._run_shell(activity, classification=classification)
             elif activity.activity_type == ActivityType.MCP:
                 result = await self._run_mcp(activity)
             elif activity.activity_type == ActivityType.BROWSER:
@@ -185,15 +207,15 @@ class ActivityRuntime:
                 })
             raise
 
-    def _authorize(self, activity: Activity):
-        from aja.security.command_guard import classify_command
+    def _authorize(self, activity: Activity, classification: Optional[Dict[str, Any]] = None):
         from aja.security.permissions import PermissionEngine, required_scope_for_shell
 
         engine = self._permission_engine or PermissionEngine()
         scope = activity.metadata.get("required_scope")
         reason = activity.metadata.get("permission_reason", "")
         if activity.activity_type == ActivityType.SHELL:
-            classification = classify_command(activity.args.get("cmd", ""))
+            if classification is None:
+                classification = classify_command(activity.args.get("cmd", ""))
             scope = required_scope_for_shell(activity.args.get("cmd", ""), classification)
             reason = "; ".join(classification.get("reasons", []))
         elif not scope:
@@ -217,17 +239,27 @@ class ActivityRuntime:
             reason=reason,
         )
 
-    async def _run_shell(self, activity: Activity) -> ActivityResult:
+    async def _run_shell(
+        self,
+        activity: Activity,
+        classification: Optional[Dict[str, Any]] = None,
+    ) -> ActivityResult:
         import os
         # Gap 2: CommandGuard on args.cmd (not raw LLM text)
         cmd = activity.args.get("cmd", "")
-        classification = classify_command(cmd)
+        if classification is None:
+            classification = classify_command(cmd)
         if classification["decision"] == "deny":
             return ActivityResult(
                 tool=activity.tool,
                 success=False,
                 data=None,
-                error="CommandGuard blocked: " + "; ".join(classification["reasons"])
+                error=(
+                    "CommandGuard blocked: "
+                    + "; ".join(classification["reasons"])
+                    + ". Execution was blocked by policy — do NOT retry this command "
+                    "under another tool name (such as 'shell', 'bash', or 'terminal')."
+                ),
             )
 
         # Gap 1: Update persisted CWD after 'cd' commands

@@ -65,7 +65,14 @@ class ToolExecutor:
         """Returns an error dict when the command must not run, else None."""
         classification = classify_command(command)
         if classification["decision"] == "deny":
-            return {"status": "error", "message": "Command blocked: " + "; ".join(classification["reasons"])}
+            return {
+                "status": "error",
+                "message": (
+                    "Command blocked by policy: "
+                    + "; ".join(classification["reasons"])
+                    + ". Do NOT retry this command under another tool name (such as 'shell', 'bash', or 'terminal')."
+                ),
+            }
         elif classification["decision"] == "ask":
             from aja.config import CONFIG
             sandbox = getattr(CONFIG.swarm_settings, "sandbox_mode", "local")
@@ -80,7 +87,15 @@ class ToolExecutor:
                 granted = result.allowed
 
             if not granted:
-                return {"status": "error", "message": "Command blocked by security policy: " + "; ".join(classification["reasons"])}
+                return {
+                    "status": "error",
+                    "message": (
+                        "Command is awaiting user approval (not yet executed) or was denied by security policy: "
+                        + "; ".join(classification["reasons"])
+                        + ". Do NOT retry this command under another tool name (such as 'shell', 'bash', or 'terminal'). "
+                        "Inform the operator and wait for approval or guidance."
+                    ),
+                }
         return None
 
     @staticmethod

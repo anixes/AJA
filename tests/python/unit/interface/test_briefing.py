@@ -345,3 +345,61 @@ def test_rendered_example_fixture_snapshot(seeded_tasks, tmp_path):
     lines = text.splitlines()
     assert lines[0].startswith("🌅 AJA Briefing — ")
     assert any(line.startswith("> ") and line.count("·") == 2 for line in lines)
+
+
+def test_compose_briefing_standalone_defaults_resolve_once(seeded_tasks, monkeypatch):
+    import aja.assistant.briefing as briefing_mod
+
+    mem_calls = 0
+    sched_calls = 0
+    mem = make_memory(seeded_tasks)
+    sched = make_scheduler()
+    job = sched.add_job("research ai news", "0 3 * * *", research=True)
+    meta = json.loads(sched.store.get_task(job["task_id"])["metadata_json"])
+    meta["last_report"] = "Fresh report"
+    meta["last_run"] = time.time() - 600
+    sched.store.update_task(job["task_id"], {"metadata_json": json.dumps(meta)})
+
+    def _fake_default_memory():
+        nonlocal mem_calls
+        mem_calls += 1
+        return mem
+
+    def _fake_default_scheduler():
+        nonlocal sched_calls
+        sched_calls += 1
+        return sched
+
+    monkeypatch.setattr(briefing_mod, "_default_memory", _fake_default_memory)
+    monkeypatch.setattr(briefing_mod, "_default_scheduler", _fake_default_scheduler)
+
+    text = compose_briefing()
+    assert "(unavailable)" not in text
+    assert "## 🔴 Overdue" in text
+    assert "## 🎯 Priority Focus" in text
+    assert "## 🌍 Overnight Research" in text
+    assert "Fresh report" in text
+    assert mem_calls == 1
+    assert sched_calls == 1
+
+    # Direct helper calls with None also default cleanly instead of crashing on NoneType.
+    assert briefing_mod._priority_lines(None)
+    assert any("Fresh report" in line for line in briefing_mod._research_lines(None, datetime.now()))
+    assert mem_calls == 2
+    assert sched_calls == 2
+
+
+def test_default_memory_uses_get_aja_memory(monkeypatch):
+    import aja.assistant.briefing as briefing_mod
+    import aja.memory.secretary as secretary_mod
+
+    sentinel = object()
+    called = {"n": 0}
+
+    def _fake_get_aja_memory():
+        called["n"] += 1
+        return sentinel
+
+    monkeypatch.setattr(secretary_mod, "get_aja_memory", _fake_get_aja_memory)
+    assert briefing_mod._default_memory() is sentinel
+    assert called["n"] == 1

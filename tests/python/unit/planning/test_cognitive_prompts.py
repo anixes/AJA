@@ -99,3 +99,32 @@ def test_build_system_prompt_tiered_assembly(tmp_path):
         assert "Diagnose and restart failing PostgreSQL cluster" in prompt
     finally:
         reset_current_workspace(token)
+
+
+def test_windows_runtime_guidance_included_on_nt_even_with_semantic_summary(monkeypatch):
+    import sys
+    import aja.cognitive.prompts as prompts_mod
+
+    monkeypatch.setattr(prompts_mod.os, "name", "nt")
+    prompt = build_system_prompt(semantic_summary="## Host Environment Facts\n- custom summary")
+    assert "## Windows Runtime Guidance" in prompt
+    assert "wmic" in prompt
+    assert "Get-PSDrive" in prompt
+    assert "Get-CimInstance" in prompt
+    assert "powershell -NoProfile -Command" in prompt
+    assert sys.executable in prompt
+    assert "`py`" in prompt
+
+
+def test_windows_runtime_guidance_omitted_on_posix(monkeypatch):
+    import aja.cognitive.prompts as prompts_mod
+
+    # Directly verify _os_runtime_hint returns None on posix without breaking
+    # Windows pathlib.Path instantiation inside build_system_prompt().
+    with monkeypatch.context() as m:
+        m.setattr(prompts_mod.os, "name", "posix")
+        assert prompts_mod._os_runtime_hint() is None
+
+    monkeypatch.setattr(prompts_mod, "_os_runtime_hint", lambda: None)
+    prompt = build_system_prompt(semantic_summary="## Host Environment Facts\n- custom summary")
+    assert "## Windows Runtime Guidance" not in prompt

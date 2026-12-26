@@ -1519,7 +1519,11 @@ class NativeToolRegistry:
         from aja.security.command_guard import classify_command
         classification = classify_command(cmd)
         if classification["decision"] == "deny":
-            return f"Security Error: Command blocked by CommandGuard. Reasons: {', '.join(classification['reasons'])}"
+            return (
+                f"Security Error: Command blocked by CommandGuard. "
+                f"Reasons: {', '.join(classification['reasons'])}. "
+                "Do NOT retry this command under another tool name (such as 'shell', 'bash', or 'terminal')."
+            )
         elif classification["decision"] == "ask":
             from aja.config import CONFIG
             sandbox = getattr(CONFIG.swarm_settings, "sandbox_mode", "local")
@@ -1546,7 +1550,12 @@ class NativeToolRegistry:
                     logger.debug("run_shell_command: PermissionEngine().authorize returned %s", granted)
                 
             if not granted:
-                return f"Security Error: Command blocked. Permission denied by user or policy. Reasons: {', '.join(classification['reasons'])}"
+                return (
+                    "Security Error: Command is awaiting user approval (not yet executed) "
+                    f"or was denied by policy. Reasons: {', '.join(classification['reasons'])}. "
+                    "Do NOT retry this command under another tool name (such as 'shell', 'bash', or 'terminal'). "
+                    "Inform the operator and wait for approval or guidance."
+                )
 
         import subprocess
         try:
