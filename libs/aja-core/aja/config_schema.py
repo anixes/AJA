@@ -1,7 +1,7 @@
 import json
 import os
 from typing import Dict, List, Literal, Optional, Any
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 class TerritoryConfig(BaseModel):
     path: str
@@ -45,12 +45,30 @@ class PermissionPolicyConfig(BaseModel):
 
 class MCPServerConfig(BaseModel):
     server_id: str
-    transport: Literal["stdio", "sse"] = "stdio"
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
     enabled: bool = True
     command: Optional[str] = None
     args: List[str] = Field(default_factory=list)
+    env: Dict[str, str] = Field(default_factory=dict)
     url: Optional[str] = None
+    headers: Dict[str, str] = Field(default_factory=dict)
+    max_token_budget: int = Field(default=4096, ge=1)
+    timeout_s: float = Field(default=30.0, gt=0)
     permission_scope: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_transport_fields(self) -> "MCPServerConfig":
+        if not self.enabled:
+            return self
+        if self.transport == "stdio" and not (self.command or "").strip():
+            raise ValueError(
+                f"Enabled stdio MCP server '{self.server_id}' requires a non-empty 'command'."
+            )
+        if self.transport in ("sse", "streamable_http") and not (self.url or "").strip():
+            raise ValueError(
+                f"Enabled {self.transport} MCP server '{self.server_id}' requires a non-empty 'url'."
+            )
+        return self
 
 class SwarmModels(BaseModel):
     planner: Optional[str] = Field(

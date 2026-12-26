@@ -43,6 +43,7 @@ Guidelines:
             "run_shell_command",
             "read_file",
             "write_file",
+            "mcp.*",
         ]
 
 
@@ -66,6 +67,7 @@ Guidelines:
             "fetch_url",
             "read_file",
             "write_file",
+            "mcp.*",
         ]
 
 
@@ -92,6 +94,7 @@ Guidelines:
             "git_status",
             "git_diff",
             "git_commit",
+            "mcp.*",
         ]
 
 

@@ -4,7 +4,12 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 from rich.panel import Panel
 
-from aja.mcp.catalog import get_catalog, check_dependencies, install_mcp_server
+from aja.mcp.catalog import (
+    check_dependencies,
+    get_catalog,
+    install_mcp_server,
+    remove_mcp_server,
+)
 from aja.tui.curses_tui import TerminalDashboard
 
 @pytest.fixture(autouse=True)
@@ -18,11 +23,7 @@ def mock_config_paths(tmp_path, monkeypatch):
 
     monkeypatch.setattr(aja.config, "PROJECT_ROOT", project_dir)
     monkeypatch.setattr(aja.config, "DATA_DIR", data_dir)
-    
-    # Also patch catalog's references to them
-    import aja.mcp.catalog
-    monkeypatch.setattr(aja.mcp.catalog, "PROJECT_ROOT", project_dir)
-    monkeypatch.setattr(aja.mcp.catalog, "DATA_DIR", data_dir)
+    monkeypatch.setattr(aja.config, "CONFIG_PATH", project_dir / "aja.json")
 
 def test_get_catalog():
     catalog = get_catalog()
@@ -95,11 +96,28 @@ def test_install_mcp_server_success(tmp_path):
         assert server_entry["command"] == "npx"
         assert "@modelcontextprotocol/server-sqlite" in server_entry["args"]
 
-        # Verify data aja.json sync
-        assert data_config.exists()
-        with data_config.open("r", encoding="utf-8") as f:
-            data_sync = json.load(f)
-        assert data_sync == data
+        # Only the resolved CONFIG_PATH is modified (no blind mirror into DATA_DIR)
+        assert not data_config.exists()
+        assert server_entry["permission_scope"] == "mcp.sqlite"
+
+
+def test_install_github_copies_env_placeholder_and_remove_works():
+    import aja.config
+    project_config = aja.config.CONFIG_PATH
+
+    with patch("aja.mcp.catalog.check_dependencies", return_value=True):
+        assert install_mcp_server("github") is True
+
+    data = json.loads(project_config.read_text(encoding="utf-8"))
+    assert len(data["mcp_servers"]) == 1
+    assert data["mcp_servers"][0]["env"] == {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+    }
+
+    assert remove_mcp_server("github") is True
+    assert remove_mcp_server("github") is False
+    data_after = json.loads(project_config.read_text(encoding="utf-8"))
+    assert data_after["mcp_servers"] == []
 
 def test_install_mcp_server_update_existing():
     import aja.config
@@ -132,6 +150,48 @@ def test_install_mcp_server_update_existing():
         assert server_entry["enabled"] is True
         assert server_entry["command"] == "npx"
         assert len(server_entry["args"]) > 0
+
+
+def test_install_mcp_server_preserves_appended_args_and_rejects_malformed_json():
+    import aja.config
+    project_config = aja.config.CONFIG_PATH
+
+    # Reinstalling preserves user-appended args (e.g. sqlite db path)
+    project_config.write_text(
+        json.dumps(
+            {
+                "mcp_servers": [
+                    {
+                        "server_id": "sqlite",
+                        "transport": "stdio",
+                        "enabled": True,
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-sqlite", "/data/custom.db"],
+                        "permission_scope": "mcp.sqlite",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch("aja.mcp.catalog.check_dependencies", return_value=True):
+        install_mcp_server("sqlite")
+    updated = json.loads(project_config.read_text(encoding="utf-8"))
+    assert updated["mcp_servers"][0]["args"] == [
+        "-y",
+        "@modelcontextprotocol/server-sqlite",
+        "/data/custom.db",
+    ]
+
+    # Malformed JSON must raise instead of wiping user config
+    bad_text = '{"project_name": "KEEP", broken'
+    project_config.write_text(bad_text, encoding="utf-8")
+    with patch("aja.mcp.catalog.check_dependencies", return_value=True):
+        with pytest.raises(json.JSONDecodeError):
+            install_mcp_server("memory")
+    with pytest.raises(json.JSONDecodeError):
+        remove_mcp_server("memory")
+    assert project_config.read_text(encoding="utf-8") == bad_text
 
 def test_terminal_dashboard_mcp_hub_navigation():
     # Instantiate dashboard

@@ -349,6 +349,8 @@ class ActivityRuntime:
         )
 
     async def _run_mcp(self, activity: Activity) -> ActivityResult:
+        from aja.utils.redact import redact_secrets
+
         t0 = time.monotonic()
         server_id = activity.metadata.get("server_id")
         mcp_tool = activity.metadata.get("mcp_tool")
@@ -357,6 +359,14 @@ class ActivityRuntime:
             if len(parts) >= 3:
                 server_id = server_id or parts[1]
                 mcp_tool = mcp_tool or ".".join(parts[2:])
+        if not server_id or not mcp_tool:
+            return ActivityResult(
+                tool=activity.tool,
+                success=False,
+                data=None,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error=f"Invalid MCP tool identifier: '{activity.tool}'",
+            )
         if self.dry_run:
             return ActivityResult(
                 tool=activity.tool,
@@ -368,12 +378,41 @@ class ActivityRuntime:
         if manager is None:
             from aja.api.mcp_client import get_default_mcp_manager
             manager = get_default_mcp_manager()
-        data = await manager.call_tool(server_id, mcp_tool, activity.args)
+        try:
+            raw = await manager.call_tool(server_id, mcp_tool, activity.args)
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc)) or exc.__class__.__name__
+            return ActivityResult(
+                tool=activity.tool,
+                success=False,
+                data=None,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error=err_msg,
+            )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        if isinstance(raw, dict) and "is_error" in raw:
+            text = raw.get("text", "")
+            is_error = bool(raw.get("is_error"))
+            return ActivityResult(
+                tool=activity.tool,
+                success=not is_error,
+                data=text,
+                duration_ms=duration_ms,
+                error=(text or "MCP tool returned an error.") if is_error else None,
+            )
+
+        from aja.api.mcp_client import normalize_call_result
+
+        normalized = normalize_call_result(raw)
+        is_error = bool(normalized.get("is_error"))
+        text = normalized.get("text", "")
         return ActivityResult(
             tool=activity.tool,
-            success=True,
-            data=data,
-            duration_ms=int((time.monotonic() - t0) * 1000),
+            success=not is_error,
+            data=text,
+            duration_ms=duration_ms,
+            error=(text or "MCP tool returned an error.") if is_error else None,
         )
 
     async def _run_browser(self, activity: Activity) -> ActivityResult:

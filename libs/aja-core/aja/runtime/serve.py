@@ -189,6 +189,14 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
         logger.warning("AJA Web Dashboard startup skipped: %s", exc)
 
     print("[*] AJA serving: gateway + scheduler + autonomy + web dashboard")
+    mcp_boot_task = None
+    try:
+        from aja.api.mcp_client import ensure_mcp_booted
+
+        mcp_boot_task = asyncio.create_task(ensure_mcp_booted(), name="aja-serve-mcp-boot")
+    except Exception as exc:
+        logger.warning("MCP startup skipped: %s", exc)
+
     try:
         await asyncio.wait(
             {stop_waiter, *children},
@@ -197,6 +205,10 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
     finally:
         restore_signals()
         stop_waiter.cancel()
+        if mcp_boot_task is not None and not mcp_boot_task.done():
+            mcp_boot_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await mcp_boot_task
         if bridge_server is not None:
             bridge_server.should_exit = True
         if file_watcher is not None:
@@ -210,6 +222,19 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
                 r, (asyncio.CancelledError, KeyboardInterrupt)
             ):
                 logger.error("Serve component failed during shutdown: %r", r)
+        try:
+            from aja.api.mcp_client import get_default_mcp_manager
+
+            mgr = get_default_mcp_manager()
+            if (
+                mgr.sessions
+                or mgr.stacks
+                or getattr(mgr, "_owners", None)
+                or getattr(mgr, "tools", None)
+            ):
+                await asyncio.wait_for(mgr.disconnect_all(), timeout=5.0)
+        except Exception as exc:
+            logger.debug("MCP disconnect during shutdown failed: %s", exc)
         await scheduler.stop_async()
         print("[*] AJA serve stopped cleanly.")
 

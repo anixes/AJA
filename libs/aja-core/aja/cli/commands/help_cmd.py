@@ -175,7 +175,7 @@ def show_help(agent_mode: bool = False):
                 },
                 {
                     "name": "mcp",
-                    "description": "Expose or manage MCP server tools.",
+                    "description": "Manage external MCP servers and tools (list, tools, test, install, remove, reload).",
                 },
                 {
                     "name": "acp",

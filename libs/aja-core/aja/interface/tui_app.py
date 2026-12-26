@@ -353,15 +353,46 @@ class AJATuiApp(App):
             self._bus_subscriptions.append((ev_name, handler))
 
         self._prewarm_core_background()
+        self._mcp_boot_worker = None
+        with contextlib.suppress(Exception):
+            self._mcp_boot_worker = self.run_worker(self._boot_mcp_background(), exclusive=False)
 
-    def on_unmount(self) -> None:
+    async def _boot_mcp_background(self) -> None:
+        """Lazily boot enabled MCP servers on Textual's main asyncio event loop."""
+        try:
+            from aja.api.mcp_client import ensure_mcp_booted
+
+            await ensure_mcp_booted()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Background MCP boot skipped: %s", exc)
+
+    async def on_unmount(self) -> None:
         self._cancel_leader()
+        mcp_worker = getattr(self, "_mcp_boot_worker", None)
+        if mcp_worker is not None:
+            with contextlib.suppress(Exception):
+                mcp_worker.cancel()
         from aja.runtime.event_bus import bus
 
         while self._bus_subscriptions:
             ev_name, handler = self._bus_subscriptions.pop()
             with contextlib.suppress(Exception):
                 bus.unsubscribe(ev_name, handler)
+        try:
+            from aja.api.mcp_client import get_default_mcp_manager
+
+            mgr = get_default_mcp_manager()
+            if (
+                mgr.sessions
+                or mgr.stacks
+                or getattr(mgr, "_owners", None)
+                or getattr(mgr, "tools", None)
+            ):
+                await asyncio.wait_for(mgr.disconnect_all(), timeout=3.0)
+        except Exception as exc:
+            logger.debug("MCP cleanup on unmount skipped: %s", exc)
 
     # ------------------------------------------------------------------
     # Leader Key (Ctrl+X) & Key Dispatch

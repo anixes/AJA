@@ -14,8 +14,8 @@ AJA's cognitive layer is built on five core pillars:
    - For high-stakes, ambiguous, or multi-step missions, AJA generates $N$ candidate execution branches, scores rollouts based on predicted utility, and maintains an in-memory state tree with checkpoints that automatically rewinds to the parent node upon step failures.
 3. **Autonomous Procedural Self-Evolution** (*agentskills.io standard*):
    - Automatically distills winning multi-turn trajectories into verified, parameterized skills under `~/.aja/skills/<name>/` (`SKILL.md` + `run.py`) with AST dry-run validation gates.
-4. **Universal Stateless MCP Dynamic Mesh**:
-   - Native client conforming to the stateless Model Context Protocol (MCP) standard with runtime `tools/list` dynamic discovery and `maxTokenBudget` context protection.
+4. **Persistent MCP Client Layer (`aja.api.mcp_client.MCPClientManager`)**:
+   - Single canonical MCP client supporting `stdio` and `sse` transports, `${ENV_VAR}` environment/header expansion, runtime `tools/list` discovery, normalized `CallToolResult` / `isError` handling, and `max_token_budget` context protection.
 5. **AIOS & Replay-Authoritative Execution Kernel**:
    - Host operating system kernel abstraction providing priority scheduling (`URGENT`, `NORMAL`, `BACKGROUND`), coroutine-isolated `WorkspaceContext`, and zero-copy Apache Arrow memory batons (`pyarrow`).
 
@@ -111,13 +111,13 @@ graph TD
 
 ---
 
-## 4. Universal Stateless MCP Dynamic Mesh
+## 4. Persistent MCP Client Layer
 
-AJA provides first-class support for the Model Context Protocol (MCP):
-- **Stateless by Default**: Ephemeral execution without session-locking overhead.
-- **Dynamic Discovery**: Auto-probes server capabilities at runtime via `tools/list`.
-- **Context Budget Guard**: Enforces `maxTokenBudget` parameter on tool outputs to protect LLM context windows.
-- **Transports**: STDIO for local subprocesses and Streamable HTTP for remote cloud microservices.
+AJA integrates external apps and services via a single persistent `MCPClientManager` (`aja/api/mcp_client.py`):
+- **Single Process Manager**: Shared singleton (`get_default_mcp_manager()`) wired across `aja serve`, `aja` TUI, `aja chat`, and `aja run`.
+- **Dynamic Discovery & Pruning**: Auto-discovers tools via `tools/list`, registers them as `mcp.<server_id>.<tool>`, and prunes stale tools on reload or disconnect.
+- **Context Budget & Error Guards**: Normalizes `CallToolResult` content blocks, preserves `isError`, enforces `max_token_budget` (~4 chars/token), and applies per-server `timeout_s`.
+- **Transports & Secrets**: `stdio` subprocesses (with `${ENV_VAR}` expansion merged onto the MCP SDK's minimal safe OS baseline env so ambient secrets aren't leaked) and remote `streamable_http` / `sse` endpoints (with `${ENV_VAR}` headers; skipped when `AJA_OFFLINE=1`). All `mcp.*` calls are gated by `PermissionEngine` (default `"mcp.*": "ask"`).
 
 ---
 

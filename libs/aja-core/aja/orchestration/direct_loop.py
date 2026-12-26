@@ -718,6 +718,13 @@ async def run_direct_loop(
             return _make_exit_dict("quota_exceeded", reason=str(e), error_message=str(e))
 
         iteration += 1
+        if iteration > 1:
+            try:
+                tool_schemas = tools_registry.get_schemas(interactive=interactive, profile=effective_profile)
+            except TypeError:
+                tool_schemas = tools_registry.get_schemas(interactive=interactive)
+            except Exception as schema_err:
+                logger.debug("Tool schema refresh skipped: %s", schema_err)
         _dispatch_hook(hooks, "on_step_start", iteration, f"Step {iteration}")
         active_chain_idx = 0
 

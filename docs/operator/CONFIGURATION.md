@@ -61,6 +61,26 @@ Key `swarm_settings` fields (nested inside `"swarm_settings"` — **not** top-le
 }
 ```
 
+### MCP Server Configuration (`mcp_servers`)
+
+Each entry in `mcp_servers` configures an external MCP server (client mode) validated by `MCPServerConfig` in `aja/config_schema.py`:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `server_id` | `string` | *(required)* | Unique server identifier; tools are registered as `mcp.<server_id>.<tool>` |
+| `transport` | `"stdio" \| "sse" \| "streamable_http"` | `"stdio"` | Transport protocol (`stdio` subprocess, remote `streamable_http`, or legacy `sse`) |
+| `enabled` | `bool` | `true` | Only enabled servers are booted on startup |
+| `command` | `string \| null` | `null` | Executable for `stdio` (required when `enabled=true`) |
+| `args` | `list[string]` | `[]` | Arguments passed to the `stdio` command |
+| `env` | `dict[string, string]` | `{}` | Per-server environment variables; supports `${ENV_VAR}` expansion (merged onto the MCP SDK's minimal safe OS baseline env — ambient AJA secrets are not leaked; unset vars are skipped with a warning) |
+| `url` | `string \| null` | `null` | Endpoint URL for `streamable_http` / `sse` (required when `enabled=true`; skipped when `AJA_OFFLINE=1`; secrets in query/userinfo are redacted in status output) |
+| `headers` | `dict[string, string]` | `{}` | Optional HTTP headers for `streamable_http` / `sse`; supports `${ENV_VAR}` expansion |
+| `max_token_budget` | `int` | `4096` | Approximate output token cap (`~4 chars/token`) before truncating tool output |
+| `timeout_s` | `float` | `30.0` | Per-server connect and tool-call timeout in seconds |
+| `permission_scope` | `string \| null` | `mcp.<server_id>` | Base scope prefix checked by `PermissionEngine` (default policy: `"mcp.*": "ask"`) |
+
+Use `AJA_MCP_BOOT_WAIT_S` (default `2.0`s for `aja run` when enabled servers exist; TUI and chat boot lazily in the background) to bound startup waiting.
+
 ## Verified GitHub Copilot Models
 
 The shared model catalog (`aja/interface/tui_widgets/model_catalog.py`, reused by `aja setup`, `aja chat /models`, and `Ctrl+X m`) lists these verified live Copilot models first:

@@ -19,7 +19,7 @@ Consolidated user-facing surface (17 commands):
     aja local      -> discover and manage local LLM backends
     aja index-vault -> index Obsidian vault notes into vector memory
     aja reindex-embeddings -> rebuild stored vector embeddings
-    aja mcp        -> expose or manage MCP server tools
+    aja mcp        -> manage external MCP servers and tools
     aja acp        -> run Agent Client Protocol (ACP) stdio server
 Plus hidden helpers: exec, pickup (internal baton resume).
 """

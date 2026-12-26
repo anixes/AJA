@@ -1210,7 +1210,11 @@ class NativeToolRegistry:
             fn = s.get("function", s)
             name = fn.get("name", "")
             orig_name = desanitize_tool_name(name)
-            if orig_name in allowed_tools or name in allowed_tools:
+            if (
+                orig_name in allowed_tools
+                or name in allowed_tools
+                or orig_name.startswith("mcp.")
+            ):
                 filtered.append(s)
 
         return filtered
@@ -1284,7 +1288,7 @@ class NativeToolRegistry:
         schema = next(
             (
                 t["function"]
-                for t in self.get_schemas()
+                for t in self.get_schemas(profile=ToolProfile.ALL)
                 if desanitize_tool_name(t["function"]["name"]) == original_name
             ),
             None,

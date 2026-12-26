@@ -362,39 +362,65 @@ class TerminalREPL:
     # Main loop
     # ------------------------------------------------------------------ #
 
+    async def _boot_mcp_background(self) -> None:
+        try:
+            from aja.api.mcp_client import ensure_mcp_booted
+
+            await ensure_mcp_booted()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
     async def run(self) -> None:
         if self._banner:
             self.print_banner()
-        while True:
+        self._spawn_bg(self._boot_mcp_background())
+        try:
+            while True:
+                try:
+                    raw = await self._read_input()
+                except EOFError:
+                    break
+                except KeyboardInterrupt:
+                    continue
+                text = raw.strip()
+                if not text:
+                    continue
+                if text == "/":
+                    self.show_palette()
+                    continue
+                if self._try_tab_complete_hint(text):
+                    continue
+                command = self._handle_slash_command(text)
+                if command == "exit":
+                    break
+                if command == "handled":
+                    if self._fg_task is not None:
+                        try:
+                            await self._fg_task
+                        except Exception as e:
+                            self._console.print(f"[red]Error in command: {escape(str(e))}[/red]")
+                        finally:
+                            self._fg_task = None
+                    continue
+                await self.run_turn(text)
+        finally:
+            self._cancel_bg_tasks()
             try:
-                raw = await self._read_input()
-            except EOFError:
-                break
-            except KeyboardInterrupt:
-                continue
-            text = raw.strip()
-            if not text:
-                continue
-            if text == "/":
-                self.show_palette()
-                continue
-            if self._try_tab_complete_hint(text):
-                continue
-            command = self._handle_slash_command(text)
-            if command == "exit":
-                break
-            if command == "handled":
-                if self._fg_task is not None:
-                    try:
-                        await self._fg_task
-                    except Exception as e:
-                        self._console.print(f"[red]Error in command: {escape(str(e))}[/red]")
-                    finally:
-                        self._fg_task = None
-                continue
-            await self.run_turn(text)
-        self._cancel_bg_tasks()
-        self._console.print("[dim]Goodbye.[/dim]")
+                from aja.api.mcp_client import get_default_mcp_manager
+
+                mgr = get_default_mcp_manager()
+                if (
+                    mgr.sessions
+                    or mgr.stacks
+                    or getattr(mgr, "_owners", None)
+                    or getattr(mgr, "tools", None)
+                ):
+                    await asyncio.wait_for(mgr.disconnect_all(), timeout=3.0)
+            except Exception:
+                pass
+            self._console.print("[dim]Goodbye.[/dim]")
 
     def _spawn_fg(self, coro) -> None:
         """Schedule a foreground task that the REPL loop awaits before re-prompting."""

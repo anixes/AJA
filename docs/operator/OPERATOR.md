@@ -23,7 +23,7 @@ AJA is a local-first personal AI operator and durable execution runtime built fo
 | `aja local [subcmd]` | Discover and manage local LLM backends (`ls`/`list`, `start [eng] [model]`, `stop`, `mode <local\|cloud\|hybrid\|swarm>`, or `<model_uri>`) |
 | `aja index-vault` | Index Obsidian vault notes into vector memory (`--force`/`-f`, `--vault=PATH`) |
 | `aja reindex-embeddings` | Rebuild stored vector embeddings (`mission_semantic`, `aja_episodes`, `aja_territory_knowledge`) |
-| `aja mcp` | Expose or manage MCP server tools |
+| `aja mcp <subcmd>` | Manage external MCP servers and tools (`list`, `tools [server_id]`, `test <server_id>`, `install <name>`, `remove <server_id>`, `reload [server_id]`) |
 | `aja acp` | Run the Agent Client Protocol (ACP) stdio server |
 
 **Hidden / internal helpers:** `aja exec` (helper), `aja pickup <code>` (internal fleet baton resume).

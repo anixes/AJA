@@ -978,6 +978,77 @@ async def list_tools_api():
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# MCP Servers & Tools API
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+class MCPReloadRequest(BaseModel):
+    server_id: Optional[str] = None
+
+
+@app.get("/mcp/servers", dependencies=[Depends(verify_token)])
+async def list_mcp_servers_api():
+    """List configured/connected MCP servers without exposing secret values."""
+    from aja.api.mcp_client import get_default_mcp_manager
+
+    servers = get_default_mcp_manager().get_status()
+    return {"servers": servers, "total": len(servers)}
+
+
+@app.get("/mcp/tools", dependencies=[Depends(verify_token)])
+async def list_mcp_tools_api(server_id: str | None = None):
+    """List discovered MCP tools, optionally filtered by server_id."""
+    from aja.api.mcp_client import get_default_mcp_manager
+
+    manager = get_default_mcp_manager()
+    tools = [
+        {
+            "server_id": t.server_id,
+            "name": t.name,
+            "registry_name": t.registry_name,
+            "description": t.description,
+            "permission_scope": t.permission_scope,
+            "input_schema": t.input_schema,
+        }
+        for t in manager.tools.values()
+        if server_id is None or t.server_id == server_id
+    ]
+    return {"tools": tools, "total": len(tools)}
+
+
+@app.post("/mcp/reload", dependencies=[Depends(verify_token)])
+async def reload_mcp_server_api(payload: MCPReloadRequest | None = None):
+    """Reload one or all MCP servers from disk config and refresh tool schemas."""
+    from pydantic import ValidationError
+
+    from aja.api.mcp_client import get_default_mcp_manager
+
+    server_id = payload.server_id if payload is not None else None
+    manager = get_default_mcp_manager()
+    try:
+        tools = await manager.reload(server_id=server_id)
+    except (ValidationError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid MCP configuration: {redact_secrets(str(exc))}",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=redact_secrets(str(exc)) or exc.__class__.__name__,
+        ) from exc
+
+    return {
+        "ok": True,
+        "server_id": server_id,
+        "tool_count": len(tools),
+        "servers": manager.get_status(),
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Worker Registry API Endpoints
 # ═══════════════════════════════════════════════════════════════════════════════
 

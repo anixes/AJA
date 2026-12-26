@@ -1,5 +1,5 @@
 from .base import Capability, CapabilityResult
-from aja.api.mcp_client import MCPClientManager, MCPToolCapability as MCPManager
+from aja.api.mcp_client import get_default_mcp_manager, MCPToolCapability as MCPManager
 
 class MCPToolCapability(Capability):
     """
@@ -8,7 +8,7 @@ class MCPToolCapability(Capability):
     def __init__(self):
         self.name = "mcp"
         self.description = "Interact with external apps and data via Model Context Protocol (MCP) servers."
-        self.manager = MCPClientManager()
+        self.manager = get_default_mcp_manager()
         self.wrapper = MCPManager(self.manager)
 
     async def execute(self, action: str, **kwargs) -> CapabilityResult:

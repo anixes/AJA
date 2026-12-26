@@ -1,64 +1,98 @@
 """
 =============================================================================
-AJA Model Context Protocol (MCP) Universal Dynamic Mesh Unit Tests
+AJA Model Context Protocol (MCP) Client Manager Normalization & Budget Tests
 =============================================================================
 """
 
+from types import SimpleNamespace
+
 import pytest
-from aja.mcp.mcp_client_manager import MCPClientManager, MCPToolDefinition
+
+from aja.api.mcp_client import (
+    MCPClientManager,
+    MCPToolDefinition,
+    _expand_env_mapping,
+    normalize_call_result,
+)
 
 
-def test_mcp_direct_tools_registration_and_listing():
-    """Verify in-process MCP tool registration, listing, and metadata schema retrieval."""
-    manager = MCPClientManager(default_token_budget=2048)
+def test_normalize_call_result_text_and_blocks():
+    result = SimpleNamespace(
+        isError=False,
+        content=[
+            SimpleNamespace(type="text", text="line 1"),
+            SimpleNamespace(type="image", mimeType="image/png"),
+            SimpleNamespace(type="resource", resource=SimpleNamespace(uri="file:///tmp/a.txt", text="res text")),
+        ],
+        structuredContent=None,
+    )
+    norm = normalize_call_result(result, max_token_budget=4096)
+    assert norm["ok"] is True
+    assert norm["is_error"] is False
+    assert "line 1" in norm["text"]
+    assert "[image: image/png]" in norm["text"]
+    assert "res text" in norm["text"]
 
-    tools_spec = [
+
+def test_normalize_call_result_preserves_is_error_and_structured():
+    result = SimpleNamespace(
+        isError=True,
+        content=[],
+        structuredContent={"code": "E_FAIL", "detail": "boom"},
+    )
+    norm = normalize_call_result(result, max_token_budget=4096)
+    assert norm["ok"] is False
+    assert norm["is_error"] is True
+    assert "E_FAIL" in norm["text"]
+
+
+def test_normalize_call_result_truncates_by_max_token_budget():
+    payload = "x" * 100
+    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type="text", text=payload)])
+    norm = normalize_call_result(result, max_token_budget=10)
+    assert norm["ok"] is True
+    assert norm["text"].startswith("x" * 40)
+    assert "Truncated by MCP maxTokenBudget" in norm["text"]
+
+
+def test_expand_env_mapping_resolves_and_skips_unset(monkeypatch, caplog):
+    monkeypatch.setenv("AJA_TEST_TOKEN", "secret-val")
+    monkeypatch.delenv("AJA_MISSING_VAR", raising=False)
+    expanded = _expand_env_mapping(
         {
-            "name": "query_database",
-            "description": "Executes read-only SQL query on PostgreSQL replica",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-            },
-            "maxTokenBudget": 1024,
-        },
-        {
-            "name": "fetch_logs",
-            "description": "Fetches recent container logs from journald",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"service": {"type": "string"}},
-                "required": ["service"],
-            },
-        },
-    ]
-
-    manager.register_direct_tools("postgres_mcp", tools_spec)
-    
-    discovered = manager.list_tools()
-    assert len(discovered) == 2
-
-    tool = manager.get_tool("postgres_mcp", "query_database")
-    assert tool is not None
-    assert tool.max_token_budget == 1024
-    assert tool.input_schema["required"] == ["query"]
+            "TOKEN": "${AJA_TEST_TOKEN}",
+            "AUTH": "Bearer $AJA_TEST_TOKEN",
+            "SKIP_ME": "${AJA_MISSING_VAR}",
+            "LITERAL": "plain-value",
+        }
+    )
+    assert expanded == {
+        "TOKEN": "secret-val",
+        "AUTH": "Bearer secret-val",
+        "LITERAL": "plain-value",
+    }
+    assert "SKIP_ME" not in expanded
+    assert "AJA_MISSING_VAR" in caplog.text
+    assert "secret-val" not in caplog.text
 
 
 @pytest.mark.anyio
-async def test_mcp_stateless_tool_call():
-    """Verify stateless tool invocation with token budgeting."""
-    manager = MCPClientManager()
-    manager.register_direct_tools(
-        "filesystem_mcp",
-        [{"name": "read_file", "description": "Reads file contents", "maxTokenBudget": 512}],
-    )
+async def test_mcp_call_tool_applies_server_token_budget():
+    class BigResultSession:
+        async def call_tool(self, tool_name, arguments):
+            return SimpleNamespace(
+                isError=False,
+                content=[SimpleNamespace(type="text", text="A" * 500)],
+                structuredContent=None,
+            )
 
-    result = await manager.call_tool(
-        server_name="filesystem_mcp",
-        tool_name="read_file",
-        arguments={"path": "/etc/hosts"},
-    )
-    assert result["success"] is True
-    assert result["token_budget"] == 512
-    assert "filesystem_mcp:read_file" in result["tool"]
+    manager = MCPClientManager()
+    manager.sessions["big"] = BigResultSession()
+    manager.server_configs["big"] = SimpleNamespace(max_token_budget=20, timeout_s=5.0)
+    manager.tools["mcp.big.dump"] = MCPToolDefinition(server_id="big", name="dump")
+
+    result = await manager.call_tool("big", "dump", {})
+    assert result["ok"] is True
+    assert result["is_error"] is False
+    assert "Truncated by MCP maxTokenBudget" in result["text"]
+    assert result["text"].startswith("A" * 80)

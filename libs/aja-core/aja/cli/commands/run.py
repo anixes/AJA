@@ -5,6 +5,7 @@ Primary mission entry point.
 """
 
 import asyncio
+import contextlib
 import os
 import subprocess
 import sys
@@ -125,6 +126,8 @@ def cmd_run(
     # Modern Autonomous Harness (direct_loop with Verification Ladder & Living Disk State)
     async def _run_harness():
         from pathlib import Path
+        from aja.api.mcp_client import ensure_mcp_booted, get_default_mcp_manager
+        from aja.config import CONFIG
         from aja.llm import get_gateway, resolve_active_model_string
         from aja.orchestration.direct_loop import run_direct_loop
         from aja.orchestration.plan_state import init_plan
@@ -137,38 +140,69 @@ def cmd_run(
         tools_reg = NativeToolRegistry()
         executor = ToolExecutor()
 
-        plan_file: Optional[Path] = None
-        if not no_plan:
-            if Path("PLAN.md").exists():
-                plan_file = Path("PLAN.md")
-            else:
-                try:
-                    plan_result = await plan_gate(objective)
-                    if "Execution Plan to follow:" in plan_result:
-                        plan_file = Path("PLAN.md")
-                        tasks = await generate_initial_plan_tasks(objective, gateway, active_model)
-                        init_plan(
-                            objective=objective,
-                            tasks=tasks,
-                            path=plan_file,
-                            overwrite=True,
-                        )
-                except Exception as e:
-                    console.print(f"[dim]Plan gate skipped: {e}[/dim]")
-
-        outcome = await run_direct_loop(
-            objective=objective,
-            gateway=gateway,
-            tools_registry=tools_reg,
-            executor=executor,
-            model=active_model,
-            dry_run=dry_run,
-            ladder_verify=True,
-            auto_verify=True,
-            plan_path=plan_file,
-            use_plan=bool(plan_file),
-            console=console,
+        has_enabled_mcp = any(
+            getattr(s, "enabled", True) for s in (getattr(CONFIG, "mcp_servers", None) or [])
         )
+        mcp_boot_task = None
+        if has_enabled_mcp:
+            try:
+                boot_wait_s = float(os.environ.get("AJA_MCP_BOOT_WAIT_S", "2.0"))
+            except ValueError:
+                boot_wait_s = 2.0
+            mcp_boot_task = asyncio.create_task(ensure_mcp_booted())
+            if boot_wait_s > 0:
+                with contextlib.suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(asyncio.shield(mcp_boot_task), timeout=boot_wait_s)
+
+        try:
+            plan_file: Optional[Path] = None
+            if not no_plan:
+                if Path("PLAN.md").exists():
+                    plan_file = Path("PLAN.md")
+                else:
+                    try:
+                        plan_result = await plan_gate(objective)
+                        if "Execution Plan to follow:" in plan_result:
+                            plan_file = Path("PLAN.md")
+                            tasks = await generate_initial_plan_tasks(objective, gateway, active_model)
+                            init_plan(
+                                objective=objective,
+                                tasks=tasks,
+                                path=plan_file,
+                                overwrite=True,
+                            )
+                    except Exception as e:
+                        console.print(f"[dim]Plan gate skipped: {e}[/dim]")
+
+            outcome = await run_direct_loop(
+                objective=objective,
+                gateway=gateway,
+                tools_registry=tools_reg,
+                executor=executor,
+                model=active_model,
+                dry_run=dry_run,
+                ladder_verify=True,
+                auto_verify=True,
+                plan_path=plan_file,
+                use_plan=bool(plan_file),
+                console=console,
+            )
+        finally:
+            if mcp_boot_task is not None and not mcp_boot_task.done():
+                mcp_boot_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await mcp_boot_task
+            try:
+                mgr = get_default_mcp_manager()
+                if (
+                    mgr.sessions
+                    or mgr.stacks
+                    or getattr(mgr, "_owners", None)
+                    or getattr(mgr, "tools", None)
+                ):
+                    await asyncio.wait_for(mgr.disconnect_all(), timeout=3.0)
+            except Exception:
+                pass
 
         if outcome and outcome.get("status") == "completed":
             console.print("[bold green]✔ Mission completed and verified.[/bold green]")

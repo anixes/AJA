@@ -101,7 +101,16 @@ def is_tool_in_scope(tool_name: str, allowed_tools: Sequence[str]) -> bool:
 
     # Check provider sanitized names (double underscore replaced)
     desanitized = name.replace("__", ".")
-    return desanitized in expanded
+    if desanitized in expanded:
+        return True
+
+    # Prefix wildcard matching (e.g. "mcp.*" matches "mcp.github.list_issues")
+    for entry in expanded:
+        if entry.endswith(".*"):
+            prefix = entry[:-1]
+            if name.startswith(prefix) or desanitized.startswith(prefix):
+                return True
+    return False
 
 
 class ScopedToolRegistry:

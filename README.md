@@ -56,7 +56,7 @@ Every capability is linked from the [Documentation Index](docs/README.md) and ba
 - **Messaging & Web:** `python-telegram-bot>=20.0`, optional `discord.py`, FastAPI bridge + optional Node/TypeScript dashboard (`web/`)
 - **Memory & Storage:** Append-only `.jsonl` journals, SQLite FTS5 (`temporal_graph.db`), LanceDB vector projections, PyArrow IPC batons, optional `fastembed` (`onnx`) / `sentence-transformers` / `llama_cpp` embeddings
 - **Native Extension:** Rust + PyO3 (`packages/aja-native`) providing the offline `cl100k_base` tokenizer (`tiktoken-rs`), built via `maturin`
-- **Model Providers & Protocols:** OpenAI-compatible, Google, OpenRouter, `llama.cpp`, Ollama, LM Studio, optional `packages/aja-copilot` plugin, MCP client/server (`mcp`), and ACP stdio server (`aja acp`)
+- **Model Providers & Protocols:** OpenAI-compatible, Google, OpenRouter, `llama.cpp`, Ollama, LM Studio, optional `packages/aja-copilot` plugin, MCP client (`mcp` with `${ENV_VAR}` env expansion & `max_token_budget` truncation), and ACP stdio server (`aja acp`)
 - **Deployment:** Docker (`docker-compose.vps.yml`, `docker-compose.prod.yml`) and systemd (`scripts/vps/`)
 
 ---
@@ -157,7 +157,7 @@ Summary of all 17 live commands from `aja --help` (full guide in [docs/operator/
 | `aja index-vault` | Index Obsidian Markdown notes (`--force`/`-f`, `--vault=PATH` — `=` required) |
 | `aja reindex-embeddings` | Re-embed `mission_semantic`, `aja_episodes`, and `aja_territory_knowledge` |
 | `aja eval [<case>]` | Run evaluation harness (`--mode=list`, `--mission=<id>`, `--baseline=<file>`) |
-| `aja mcp` | Expose or manage MCP server tools |
+| `aja mcp` | Manage external MCP servers and tools (`list`, `tools`, `test`, `install`, `remove`, `reload`) |
 | `aja acp` | Run Agent Client Protocol (ACP) JSON-RPC stdio server (Zed / JetBrains) |
 | `aja exec` *(hidden)* | Inspect/apply isolated execution roots (`apply`, `list`, `cleanup`, `replay`, `show`, `timeline`, `diff`) |
 
@@ -280,7 +280,7 @@ graph TD
 | **Vault & Graph Memory** | Obsidian Markdown notes + `<DATA_DIR>/temporal_graph.db` (SQLite FTS5) + LanceDB `vault_multimodal_memory` |
 | **Execution & Governance** | `ExecutionManager` in `<DATA_DIR>/executions/` & `<DATA_DIR>/workspaces/`; `execution_policy.max_timeout` defaults to `900s`; Docker mode optional (`force_docker=False` default subprocess fallback) |
 | **Rust Acceleration** | Offline `cl100k_base` tokenizer (`packages/aja-native`, PyO3 + `tiktoken-rs`); Apache Arrow IPC batons are handled by Python/PyArrow |
-| **IDE & Tool Protocols** | Native ACP stdio server (`aja acp`, `@file:`, `@symbol:`, `@diff`, `@diagnostics`) and stateless MCP client/server (`aja mcp`) |
+| **IDE & Tool Protocols** | Native ACP stdio server (`aja acp`, `@file:`, `@symbol:`, `@diff`, `@diagnostics`) and persistent MCP client (`aja mcp`, stdio/SSE, `${ENV_VAR}` expansion, `max_token_budget` truncation) |
 
 ### Security Model
 

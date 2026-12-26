@@ -134,7 +134,7 @@ CONFIG_PATH = _resolve_config_path()
 
 
 # Load and validate configuration with Pydantic
-def load_and_validate_config(config_path: Path | None = None) -> AJAConfig:
+def load_and_validate_config(config_path: Path | None = None, *, strict: bool = False) -> AJAConfig:
     target_path = config_path or CONFIG_PATH
     if target_path.exists():
         try:
@@ -142,6 +142,8 @@ def load_and_validate_config(config_path: Path | None = None) -> AJAConfig:
                 data = json.load(f)
             return AJAConfig.model_validate(data)
         except Exception as e:
+            if strict:
+                raise
             logger.error("Configuration validation failed for %s: %s", target_path, e)
             try:
                 from rich import print as rprint
