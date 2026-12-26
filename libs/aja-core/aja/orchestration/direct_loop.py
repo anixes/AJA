@@ -989,7 +989,8 @@ async def run_direct_loop(
                 std_tool_calls = std_tool_calls[:MAX_PARALLEL_TOOL_DISPATCH]
 
             # Pre-flight resource quota and workspace sandboxing verification (P3)
-            for call in formatted_calls:
+            candidate_touched_files: Dict[int, str] = {}
+            for idx, call in enumerate(formatted_calls):
                 t_name_lower = (call.get("tool") or "").lower()
                 t_args = call.get("args") or {}
 
@@ -1023,7 +1024,7 @@ async def run_direct_loop(
                         or t_args.get("dir_path")
                     )
                     if target_path:
-                        touched_files.add(str(target_path))
+                        candidate_touched_files[idx] = str(target_path)
                     content_val = (
                         t_args.get("content")
                         or t_args.get("text")
@@ -1105,7 +1106,14 @@ async def run_direct_loop(
                                 )
 
                     elif t_name_lower in ("write_file", "save_file", "create_file", "write_to_file"):
-                        t_path = str(t_args.get("path") or t_args.get("file_path") or t_args.get("target_path") or "")
+                        t_path = str(
+                            t_args.get("path")
+                            or t_args.get("file_path")
+                            or t_args.get("target_path")
+                            or t_args.get("filepath")
+                            or t_args.get("filename")
+                            or ""
+                        )
                         if t_path.endswith(".py"):
                             code = t_args.get("content") or t_args.get("text") or t_args.get("code") or ""
                             if code:
@@ -1196,6 +1204,8 @@ async def run_direct_loop(
                         )
                     results.append(res)
             for idx, r in enumerate(results):
+                if r.success and idx in candidate_touched_files:
+                    touched_files.add(candidate_touched_files[idx])
                 if hooks.on_tool_result:
                     hooks.on_tool_result(r)
                 if console:

@@ -107,6 +107,12 @@ from aja.memory.secretary import (
     parse_task_intent,
 )
 from aja.gateway.auth import get_allowlist, is_user_authorized
+from aja.security.command_guard import (  # noqa: F401
+    ASK_BINARIES,
+    ASK_PATTERNS,
+    DENY_BINARIES,
+    DENY_PATTERNS,
+)
 from aja.utils.maintenance import run_maintenance
 from aja.utils.redact import redact_secrets
 
@@ -201,43 +207,6 @@ TELEGRAM_COMMAND_TIMEOUT = _ctx.telegram_command_timeout
 AJA_MEMORY_DIR = DATA_DIR / "lancedb"
 
 logger = logging.getLogger(__name__)
-
-DENY_BINARIES = {
-    "dd": "Low-level disk writes can irreversibly destroy data.",
-    "mkfs": "Filesystem formatting is blocked.",
-    "format": "Filesystem formatting is blocked.",
-    "diskpart": "Disk partition manipulation is blocked.",
-    "bcdedit": "Boot configuration changes are blocked.",
-}
-
-ASK_BINARIES = {
-    "shutdown": "System shutdown requires confirmation.",
-    "reboot": "System restart requires confirmation.",
-    "taskkill": "Process termination requires confirmation.",
-    "powershell": "PowerShell execution requires confirmation.",
-    "pwsh": "PowerShell execution requires confirmation.",
-    "python": "Interpreter execution can run arbitrary code.",
-    "python3": "Interpreter execution can run arbitrary code.",
-    "node": "Interpreter execution can run arbitrary code.",
-    "git": "Git commands can mutate the workspace.",
-    "npm": "Package manager commands can mutate the workspace.",
-    "pnpm": "Package manager commands can mutate the workspace.",
-    "yarn": "Package manager commands can mutate the workspace.",
-}
-
-DENY_PATTERNS = {
-    "network-pipe": "Piping network output directly into an interpreter is blocked.",
-    "ssh-write": "Writing directly into SSH trust material is blocked.",
-    "system-path-write": "Redirecting output into protected system paths is blocked.",
-    "command-substitution": "Shell substitution syntax can hide unsafe behavior.",
-    "unbalanced-shell-syntax": "Command parsing failed due to invalid shell syntax.",
-}
-
-ASK_PATTERNS = {
-    "protected-path": "The command targets a protected path.",
-    "path-traversal": "The command uses parent-directory traversal.",
-    "recursive-delete-flag": "The command includes recursive destructive flags.",
-}
 
 
 def verify_token(authorization: str = Header(None)):

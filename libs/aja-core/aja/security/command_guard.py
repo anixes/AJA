@@ -325,6 +325,18 @@ def split_compound_command(command: str) -> List[str]:
             continue
 
         if char == '\\':
+            # Do not let a trailing backslash in an unquoted Windows path
+            # (e.g. `C:\&echo hi`, `rd /s /q C:\temp\foo\&cmd2`, `C:\|more`)
+            # escape a following compound shell separator.
+            if (
+                not in_single
+                and not in_double
+                and i + 1 < n
+                and command[i + 1] in (";", "|", "&", "\n", "\r")
+            ):
+                current.append(char)
+                i += 1
+                continue
             escaped = True
             current.append(char)
             i += 1

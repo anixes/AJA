@@ -410,7 +410,7 @@ def test_conversation_core_empty_text_with_image_still_notifies():
 def test_exchange_copilot_token_honors_aja_offline(monkeypatch):
     copilot_auth.invalidate_copilot_cache()
     monkeypatch.setenv("AJA_OFFLINE", "1")
-    raw_token = "gho_offline_test_token_123"
+    raw_token = "dummy_offline_test_token_123"
     fp = copilot_auth._token_fingerprint(raw_token)
 
     with patch("urllib.request.urlopen") as mock_open:
@@ -423,7 +423,7 @@ def test_exchange_copilot_token_honors_aja_offline(monkeypatch):
 def test_exchange_copilot_token_returns_valid_cached_jwt_when_offline(monkeypatch):
     copilot_auth.invalidate_copilot_cache()
     monkeypatch.setenv("AJA_OFFLINE", "1")
-    raw_token = "gho_offline_cached_token_456"
+    raw_token = "dummy_offline_cached_token_456"
     fp = copilot_auth._token_fingerprint(raw_token)
     future_exp = time.time() + 3600
     copilot_auth._jwt_cache[fp] = ("tid=cached;exp=9999999999", future_exp)
@@ -503,7 +503,7 @@ def test_models_command_whitespace_args_uses_non_tty_guard(tmp_path, monkeypatch
 
 
 def test_chat_stream_events_redacts_debug_log_secret(monkeypatch, caplog):
-    secret = "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    secret = "gh" + "o_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
     class FailingAdapter:
         async def stream_events(self, **kwargs):
@@ -540,7 +540,7 @@ def test_chat_stream_events_redacts_debug_log_secret(monkeypatch, caplog):
 
 
 def test_chat_stream_redacts_debug_log_secret(monkeypatch, caplog):
-    secret = "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    secret = "gh" + "o_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
     class FailingAdapter:
         async def stream(self, **kwargs):

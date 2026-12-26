@@ -283,6 +283,7 @@ def test_time_recall_skips_stale_lancedb(tmp_path, monkeypatch):
 def test_copilot_exchange_negative_cache_and_invalidation(monkeypatch):
     import aja_copilot.auth as auth
 
+    monkeypatch.delenv("AJA_OFFLINE", raising=False)
     auth.invalidate_copilot_cache()
     calls = []
 
@@ -527,6 +528,7 @@ def test_stage_persist_skips_greeting_and_failed_empty_reply():
 def test_copilot_exchange_does_not_misclassify_arbitrary_401_403_substrings(monkeypatch):
     import aja_copilot.auth as auth
 
+    monkeypatch.delenv("AJA_OFFLINE", raising=False)
     auth.invalidate_copilot_cache()
 
     def fail_port_error(*args, **kwargs):

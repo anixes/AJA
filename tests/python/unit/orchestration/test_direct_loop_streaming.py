@@ -535,7 +535,7 @@ async def test_direct_loop_usage_only_stream_returns_empty_response_with_usage()
 
 
 @pytest.mark.anyio
-async def test_direct_loop_short_dispatch_results_single_and_multi_tool():
+async def test_direct_loop_short_dispatch_results_single_and_multi_tool(tmp_path: Path):
     """Short or None dispatch_tool_calls() results must produce structured errors, never StopIteration."""
     from aja.orchestration.tools.scoped import ScopedToolExecutor
 
@@ -686,6 +686,8 @@ async def test_direct_loop_short_dispatch_results_single_and_multi_tool():
     probe_kwargs = _loop_kwargs()
     probe_kwargs["executor"] = _SingleNoneExec()
     probe_kwargs["ladder_verify"] = True
+    probe_kwargs["workspace_root"] = tmp_path
+    probe_kwargs["check_git"] = False
     probe_res = await run_direct_loop(
         "go",
         gateway=_ProbeGateway(),
@@ -698,3 +700,215 @@ async def test_direct_loop_short_dispatch_results_single_and_multi_tool():
     assert all(not r.success for r in probe_results)
     assert "Probe Pre-Write Syntax Failure" in (probe_results[1].error or "")
     assert [m["tool_call_id"] for m in probe_history if m.get("role") == "tool"] == ["p1", "p2", "p3"]
+
+
+@pytest.mark.anyio
+async def test_direct_loop_probe_rejected_write_does_not_fail_clean_git_repo(tmp_path: Path):
+    """A probe-rejected write_file must not pollute touched_files and fail Tier 3 on a clean repo."""
+    import json as _json
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "README.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.email=ci@example.com", "-c", "user.name=CI", "commit", "-m", "init"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    turn = 0
+    results = []
+
+    class _ProbeRejectGateway:
+        async def chat(self, **kw):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "p_bad",
+                            "name": "write_file",
+                            "arguments": _json.dumps({"path": "bad.py", "content": "def x(:\n"}),
+                        }
+                    ],
+                }
+            return {"content": "aborted cleanly", "tool_calls": []}
+
+    kwargs = _loop_kwargs()
+    kwargs["ladder_verify"] = True
+    kwargs["check_git"] = True
+    kwargs["workspace_root"] = tmp_path
+
+    res = await run_direct_loop(
+        "go",
+        gateway=_ProbeRejectGateway(),
+        hooks=DirectLoopHooks(on_tool_result=results.append),
+        **kwargs,
+    )
+    assert res["status"] == "completed", res
+    assert turn == 2
+    assert len(results) == 1
+    assert not results[0].success
+    assert "Probe Pre-Write Syntax Failure" in (results[0].error or "")
+
+
+def _init_clean_git_repo(repo_dir: Path) -> None:
+    subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.email=ci@example.com", "-c", "user.name=CI", "commit", "-m", "init"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name,args,exec_mode",
+    [
+        ("write_file", {"path": "good.py", "content": "x = 1\n"}, "failed"),
+        ("write_file", {"path": "good.py", "content": "x = 1\n"}, "none"),
+        ("edit_file", {"path": "README.md", "replacement": "updated"}, "empty"),
+        ("write_file", {"filepath": "bad.py", "content": "def x(:\n"}, "probe"),
+    ],
+)
+async def test_direct_loop_unsuccessful_write_does_not_fail_clean_git_repo(
+    tmp_path: Path,
+    tool_name: str,
+    args: dict,
+    exec_mode: str,
+):
+    """Failed, short/None, empty-dispatched, and filepath-keyed probe-rejected writes must not pollute touched_files."""
+    import json as _json
+
+    _init_clean_git_repo(tmp_path)
+
+    turn = 0
+    results = []
+    dispatched = []
+
+    class _Gateway:
+        async def chat(self, **kw):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "w1",
+                            "name": tool_name,
+                            "arguments": _json.dumps(args),
+                        }
+                    ],
+                }
+            return {"content": "handled failure", "tool_calls": []}
+
+    class _Exec:
+        async def dispatch_tool_calls(self, tool_calls=None, **kw):
+            dispatched.extend(tool_calls or [])
+            if exec_mode == "failed":
+                return [SimpleNamespace(tool=tool_name, success=False, data=None, error="Permission denied")]
+            if exec_mode == "none":
+                return [None]
+            return []
+
+    kwargs = _loop_kwargs()
+    kwargs["executor"] = _Exec()
+    kwargs["ladder_verify"] = True
+    kwargs["check_git"] = True
+    kwargs["workspace_root"] = tmp_path
+
+    res = await run_direct_loop(
+        "go",
+        gateway=_Gateway(),
+        hooks=DirectLoopHooks(on_tool_result=results.append),
+        **kwargs,
+    )
+    assert res["status"] == "completed", res
+    assert turn == 2
+    assert len(results) == 1
+    assert not results[0].success
+    if exec_mode == "probe":
+        assert dispatched == []
+        assert "Probe Pre-Write Syntax Failure" in (results[0].error or "")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scenario", ["same_turn_mixed", "multi_turn_reject_after_accept"])
+async def test_direct_loop_preserves_touched_file_when_other_call_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+):
+    """A probe-rejected call for a file must not drop that file from touched_files if another write succeeded."""
+    import json as _json
+    import aja.orchestration.direct_loop as dl
+
+    _init_clean_git_repo(tmp_path)
+
+    captured_calls = []
+    orig_verify = dl._run_verification_checks
+
+    async def _spy_verify(**kw):
+        captured_calls.append(kw)
+        return await orig_verify(**kw)
+
+    monkeypatch.setattr(dl, "_run_verification_checks", _spy_verify)
+
+    turn = 0
+
+    class _Gateway:
+        async def chat(self, **kw):
+            nonlocal turn
+            turn += 1
+            if scenario == "same_turn_mixed":
+                if turn == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "bad", "name": "write_file", "arguments": _json.dumps({"path": "a.py", "content": "def x(:\n"})},
+                            {"id": "ok", "name": "write_file", "arguments": _json.dumps({"path": "a.py", "content": "x = 1\n"})},
+                        ],
+                    }
+                return {"content": "done", "tool_calls": []}
+            if turn == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "ok", "name": "write_file", "arguments": _json.dumps({"path": "a.py", "content": "x = 1\n"})},
+                    ],
+                }
+            if turn == 2:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "bad", "name": "write_file", "arguments": _json.dumps({"path": "a.py", "content": "def x(:\n"})},
+                    ],
+                }
+            return {"content": "done", "tool_calls": []}
+
+    class _WritingExec:
+        async def dispatch_tool_calls(self, tool_calls=None, **kw):
+            out = []
+            for tc in tool_calls or []:
+                (tmp_path / tc["args"]["path"]).write_text(tc["args"]["content"], encoding="utf-8")
+                out.append(SimpleNamespace(tool=tc["tool"], success=True, data="written", error=None))
+            return out
+
+    kwargs = _loop_kwargs()
+    kwargs["executor"] = _WritingExec()
+    kwargs["ladder_verify"] = True
+    kwargs["check_git"] = True
+    kwargs["workspace_root"] = tmp_path
+
+    res = await run_direct_loop("go", gateway=_Gateway(), **kwargs)
+    assert res["status"] == "completed", res
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["files_to_check"] == ["a.py"]
+    assert captured_calls[0]["task_type"] == "MODIFY"

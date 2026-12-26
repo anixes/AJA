@@ -106,3 +106,50 @@ class TestLegitimateCommandsUnaffected:
     def test_powershell_readonly_still_allowed(self):
         res = classify_command("pwsh Get-Process")
         assert res["decision"] == "allow", f"read-only pwsh broke: {res['reasons']}"
+
+
+class TestWindowsTrailingBackslashSplitting:
+    @pytest.mark.parametrize(
+        "cmd,expected",
+        [
+            ("rd /s /q C:\\temp\\foo\\&cmd2", ["rd /s /q C:\\temp\\foo\\", "cmd2"]),
+            ("C:\\&echo hi", ["C:\\", "echo hi"]),
+            ("C:\\|more", ["C:\\", "more"]),
+            ("C:\\;echo hi", ["C:\\", "echo hi"]),
+            ("C:\\&&echo hi", ["C:\\", "echo hi"]),
+            ("C:\\||echo hi", ["C:\\", "echo hi"]),
+            ("dist\\&whoami", ["dist\\", "whoami"]),
+            ("C:\\\r\necho hi", ["C:\\", "echo hi"]),
+            ("C:\\\necho hi", ["C:\\", "echo hi"]),
+            ("C:\\\\&echo hi", ["C:\\\\", "echo hi"]),
+            ("C:\\\\\\&echo hi", ["C:\\\\\\", "echo hi"]),
+            ("C:\\ ", ["C:\\"]),
+            ("C:\\", ["C:\\"]),
+        ],
+    )
+    def test_trailing_backslash_does_not_escape_separators(self, cmd, expected):
+        assert split_compound_command(cmd) == expected
+
+    def test_trailing_backslash_compound_root_delete_is_denied(self):
+        res = classify_command(r"rd /s /q C:\&format C:")
+        assert res["decision"] == "deny"
+        assert "Filesystem formatting is blocked." in res["reasons"]
+        assert "Root filesystem destructive deletion is strictly blocked." in res["reasons"]
+
+    def test_trailing_backslash_compound_non_root_path_exposes_second_segment(self):
+        res = classify_command(r"dir C:\temp\foo\&format C:")
+        assert res["decision"] == "deny"
+        assert "Filesystem formatting is blocked." in res["reasons"]
+
+    def test_trailing_backslash_compound_shutdown_is_escalated(self):
+        res = classify_command(r"rd /s /q C:\temp\foo\&shutdown /r")
+        assert res["decision"] in ("ask", "deny")
+        assert "System shutdown requires confirmation." in res["reasons"]
+
+    def test_escaped_quote_inside_double_quotes_is_preserved(self):
+        segs = split_compound_command(r'git commit -m "a\"b;c"')
+        assert len(segs) == 1
+
+    def test_quoted_backslash_followed_by_escaped_quote(self):
+        segs = split_compound_command(r'echo "C:\temp\\" & echo hi')
+        assert segs == [r'echo "C:\temp\\"', "echo hi"]
