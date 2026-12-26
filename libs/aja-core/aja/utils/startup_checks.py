@@ -121,7 +121,7 @@ def _resolve_model(role: str, env_name: str, config: Any = None) -> str:
         except Exception:
             # best-effort: config import failure should never crash bootstrap
             pass
-    active_env = os.getenv("AJA_ACTIVE_MODEL") or os.getenv("AJA_MODEL")
+    active_env = (os.getenv("AJA_ACTIVE_MODEL") or "").strip() or (os.getenv("AJA_MODEL") or "").strip()
     if active_env:
         return active_env
     active_cfg = _config_active_model(config)

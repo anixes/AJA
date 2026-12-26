@@ -38,7 +38,6 @@ libs/aja-core/aja/
 │       ├── native.py          # NativeToolRegistry
 │       ├── executor.py        # Sandboxed ToolExecutor
 │       ├── scoped.py          # ScopedToolRegistry / ScopedToolExecutor
-│       ├── sys_tools.py       # Host & Docker inspection helpers
 │       ├── web_tools.py       # Search & URL fetch helpers
 │       └── mobile.py          # Optional mobile tool adapters
 ├── runtime/                   # Journal, replay, serve daemon & execution supervisor

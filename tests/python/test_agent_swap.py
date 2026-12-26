@@ -159,7 +159,12 @@ def test_sysadmin_agent_excludes_unregistered_sys_tools():
     }
     assert not (set(SysAdminAgent.allowed_tools) & unregistered)
     assert not (TOOL_GROUPS["sys_tools"] & unregistered)
-    assert set(SysAdminAgent.allowed_tools) == {"terminal.exec", "file.read", "file.write"}
+    assert set(SysAdminAgent.allowed_tools) == {
+        "terminal.exec",
+        "file.read",
+        "file.write",
+        "inspect_host_hardware",
+    }
 
 
 def test_subagents_fail_without_executor():

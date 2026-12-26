@@ -52,18 +52,29 @@ def test_cli_registry_invalid_model_fails_fast():
 
 
 def test_model_precedence(monkeypatch):
-    """Test precedence: explicit CLI > ENV > config > default."""
-    # 1. Explicit CLI wins over everything
+    """Test precedence: explicit CLI > ENV (AJA_ACTIVE_MODEL > AJA_MODEL) > config > default."""
+    monkeypatch.delenv("AJA_ACTIVE_MODEL", raising=False)
     monkeypatch.setenv("AJA_MODEL", "gate:glm")
+
+    # 1. Explicit CLI wins over everything
     assert resolve_active_model_string("gate:qwen") == "gate:qwen"
 
-    # 2. ENV wins over config
+    # 2. AJA_MODEL wins over config when AJA_ACTIVE_MODEL unset
+    assert resolve_active_model_string(None) == "gate:glm"
+
+    # 2b. AJA_ACTIVE_MODEL wins over AJA_MODEL when both set
+    monkeypatch.setenv("AJA_ACTIVE_MODEL", "gate:active")
+    assert resolve_active_model_string(None) == "gate:active"
+
+    # 2c. Whitespace-only AJA_ACTIVE_MODEL falls through to AJA_MODEL
+    monkeypatch.setenv("AJA_ACTIVE_MODEL", "   ")
     assert resolve_active_model_string(None) == "gate:glm"
 
     # 3. Config wins when ENV unset
+    monkeypatch.delenv("AJA_ACTIVE_MODEL", raising=False)
     monkeypatch.delenv("AJA_MODEL", raising=False)
     resolved = resolve_active_model_string(None)
-    assert resolved in ("copilot:gpt-4o-mini", "google:gemini-2.5-flash")
+    assert resolved in ("copilot:gpt-4.1", "google:gemini-2.5-flash")
 
 
 def test_generate_initial_plan_tasks_success():

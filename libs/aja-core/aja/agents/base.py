@@ -94,6 +94,7 @@ class SysAdminAgent(SubAgent):
         "terminal.exec",
         "file.read",
         "file.write",
+        "inspect_host_hardware",
     ]
 
     def __init__(self, executor: Optional[ToolExecutor] = None) -> None:

@@ -64,6 +64,14 @@ def test_copilot_adapter_endpoint_routing_for_verified_models():
     assert adapter._should_use_responses_api("gpt-4o-mini", []) is False
     assert adapter._should_use_responses_api("gpt-5.4-nano", []) is True
 
+    from aja.orchestration.providers import resolve_model_spec
+
+    spec = resolve_model_spec("copilot:gpt-4.1")
+    assert spec is not None
+    assert spec.context_window == 128_000
+    assert spec.supports_streaming is True
+    assert spec.supports_tools is True
+
 
 def test_all_specialist_tools_exist_in_native_registry_and_schemas():
     registry = NativeToolRegistry()

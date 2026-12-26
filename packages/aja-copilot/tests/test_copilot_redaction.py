@@ -420,6 +420,31 @@ class TestRedactText:
         for prose in ("token: expired", "password: invalid", "password: incorrect", "token: missing."):
             assert redact_text(prose) == prose
 
+    def test_copilot_jwt_exchange_messages_not_redacted(self) -> None:
+        """Reworded auth.py JWT exchange messages must not trigger [REDACTED] false positives."""
+        messages = (
+            "Copilot JWT exchange cached failure: HTTP 401",
+            "Copilot JWT exchange cached failure: empty JWT response",
+            "Copilot JWT exchange denied (cached for 60s): HTTP 403",
+            "Copilot JWT exchange failed: timeout",
+            "Copilot JWT exchange returned empty token",
+            "empty JWT response",
+        )
+        for msg in messages:
+            assert redact_text(msg) == msg
+            assert REDACTED_PLACEHOLDER not in redact_text(msg)
+
+        # Real token auth headers must remain strictly redacted
+        header = "Authorization: token gho_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456"
+        redacted = redact_text(header)
+        assert "gho_" not in redacted
+        assert REDACTED_PLACEHOLDER in redacted
+
+        # Bare 'token <8+ chars>' must still be redacted
+        bare = "Authorization: token mysecretvalue123"
+        assert "mysecretvalue123" not in redact_text(bare)
+        assert REDACTED_PLACEHOLDER in redact_text(bare)
+
 
 # ---------------------------------------------------------------------------
 # 3. TokenRedactionFilter tests

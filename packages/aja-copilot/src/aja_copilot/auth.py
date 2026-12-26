@@ -481,7 +481,7 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
         if failed:
             fail_until, fail_msg = failed
             if time.monotonic() < fail_until:
-                raise ValueError(f"Copilot token exchange cached failure: {fail_msg}")
+                raise ValueError(f"Copilot JWT exchange cached failure: {fail_msg}")
             _exchange_failure_cache.pop(fp, None)
 
         req = urllib.request.Request(
@@ -515,20 +515,20 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
             _exchange_failure_cache[fp] = (time.monotonic() + ttl, sanitized_msg)
             if is_auth_fail:
                 logger.warning(
-                    "Copilot token exchange denied (cached for %.0fs): %s",
+                    "Copilot JWT exchange denied (cached for %.0fs): %s",
                     ttl,
                     sanitized_msg,
                 )
-            raise ValueError(f"Copilot token exchange failed: {sanitized_msg}") from exc
+            raise ValueError(f"Copilot JWT exchange failed: {sanitized_msg}") from exc
 
         api_token = data.get("token", "")
         expires_at = data.get("expires_at", 0)
         if not api_token:
             _exchange_failure_cache[fp] = (
                 time.monotonic() + _EXCHANGE_FAIL_TTL_TRANSIENT_SECONDS,
-                "empty token response",
+                "empty JWT response",
             )
-            raise ValueError("Copilot token exchange returned empty token")
+            raise ValueError("Copilot JWT exchange returned empty token")
 
         _exchange_failure_cache.pop(fp, None)
         expires_at = float(expires_at) if expires_at else time.time() + 1800

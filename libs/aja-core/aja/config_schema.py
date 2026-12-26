@@ -267,10 +267,10 @@ def resolve_model_chain(
     1. Caller-provided chain parameter (if non-empty)
     2. Environment variables AJA_MODEL_CHAIN or AJA_FALLBACK_MODELS
     3. SwarmSettings.fallback_chain (from aja.json); if an active model is also
-       specified (caller 'model', env AJA_MODEL/AJA_ACTIVE_MODEL, or
+       specified (caller 'model', env AJA_ACTIVE_MODEL/AJA_MODEL, or
        settings.active_model), keep it first and preserve existing fallbacks
        deduplicated so it is never shadowed by a stale chain head
-    4. Single active model (caller 'model', or env AJA_MODEL/AJA_ACTIVE_MODEL, or settings.active_model)
+    4. Single active model (caller 'model', or env AJA_ACTIVE_MODEL/AJA_MODEL, or settings.active_model)
     """
     env_map = env if env is not None else os.environ
 
@@ -292,8 +292,8 @@ def resolve_model_chain(
     active: Optional[str] = None
     for candidate in (
         model,
-        env_map.get("AJA_MODEL"),
         env_map.get("AJA_ACTIVE_MODEL"),
+        env_map.get("AJA_MODEL"),
         getattr(settings, "active_model", None) if settings else None,
     ):
         if candidate and str(candidate).strip():

@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 # (claude-haiku-4.5, claude-sonnet-5.6, gpt-5.3-codex, gpt-5.6-luna, gpt-6-luna,
 # mai-code-2-flash, hawk-goshawk, hawk-redtail) are excluded.
 CURATED_MODELS: Tuple[Tuple[str, str], ...] = (
-    ("copilot:gpt-4.1",           "GitHub Copilot · verified · 128k flagship"),
+    ("copilot:gpt-4.1",           "GitHub Copilot · verified · 128k default"),
     ("copilot:gpt-4o",            "GitHub Copilot · verified · flagship multimodal"),
-    ("copilot:gpt-4o-mini",       "GitHub Copilot · verified · fast default"),
+    ("copilot:gpt-4o-mini",       "GitHub Copilot · verified · fast"),
     ("copilot:gpt-5.4-nano",      "GitHub Copilot · verified · 400k (/responses)"),
     ("copilot:gpt-5-mini",        "GitHub Copilot · reasoning mini (unverified)"),
     ("copilot:gpt-5.4-mini",      "GitHub Copilot · balanced mini (unverified)"),

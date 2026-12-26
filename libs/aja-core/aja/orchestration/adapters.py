@@ -301,17 +301,25 @@ class NativeWorkerAdapter(BaseAdapter):
         import os
         import json
         
-        worker_model = os.getenv("AJA_WORKER_MODEL", "")
+        worker_model = (os.getenv("AJA_WORKER_MODEL") or "").strip()
         if not worker_model:
             try:
                 cfg_file = Path(workspace_dir) / "aja.json"
                 if cfg_file.exists():
                     cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-                    worker_model = cfg.get("swarm_settings", {}).get("models", {}).get("worker", "")
+                    swarm_cfg = cfg.get("swarm_settings") if isinstance(cfg, dict) else None
+                    if isinstance(swarm_cfg, dict):
+                        active_raw = swarm_cfg.get("active_model")
+                        worker_model = active_raw.strip() if isinstance(active_raw, str) else ""
+                        if not worker_model:
+                            models_cfg = swarm_cfg.get("models")
+                            if isinstance(models_cfg, dict):
+                                legacy_raw = models_cfg.get("worker")
+                                worker_model = legacy_raw.strip() if isinstance(legacy_raw, str) else ""
             except Exception:
                 pass
         if not worker_model:
-            worker_model = "copilot:gpt-4o-mini"
+            worker_model = "copilot:gpt-4.1"
 
         engine = SwarmEngine(model=worker_model, dry_run=False)
         

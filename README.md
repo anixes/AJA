@@ -17,13 +17,13 @@
 
                                     ▲  A J A   O S  v0.1.0
 
-               Generalist │ copilot:gpt-4o-mini │ 128k │ ~/projects/my-app │ master
+               Generalist │ copilot:gpt-4.1 │ 128k │ ~/projects/my-app │ master
                    Tab mode · / commands · @ files · ! shell · Ctrl+P palette · Ctrl+X leader
 
 ╭────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask AJA · / commands · @ files · ! shell · Ctrl+J newline                                │
 ╰────────────────────────────────────────────────────────────────────────────────────────────╯
-  [BUILD]  │  Generalist  │ copilot:gpt-4o-mini │ 0/128k (0%)    Ctrl+P Palette │ Ctrl+X Leader
+  [BUILD]  │  Generalist  │ copilot:gpt-4.1 │ 0/128k (0%)    Ctrl+P Palette │ Ctrl+X Leader
 ```
 
 ```bash
@@ -106,7 +106,7 @@ aja doctor                       # health + config validation
 | `Ctrl+Q` / `Ctrl+D` | Quit |
 
 > [!TIP]
-> **Verified GitHub Copilot models:** `copilot:gpt-4o-mini` (default, fast `/chat/completions`), `copilot:gpt-4.1` (best agentic/tool reliability, `128k`), `copilot:gpt-4o` (`128k`), and `copilot:gpt-5.4-nano` (`400k`, `/responses`). See [docs/operator/CONFIGURATION.md](docs/operator/CONFIGURATION.md).
+> **Verified GitHub Copilot models:** `copilot:gpt-4.1` (default, best agentic/tool reliability, `128k`), `copilot:gpt-4o` (`128k`), `copilot:gpt-4o-mini` (fast `/chat/completions`), and `copilot:gpt-5.4-nano` (`400k`, `/responses`). See [docs/operator/CONFIGURATION.md](docs/operator/CONFIGURATION.md).
 
 > [!NOTE]
 > On Windows, install with `pip install -e ".[all]"` for native ConPTY support (`pywinpty`). Otherwise AJA falls back to standard pipe-based streams.

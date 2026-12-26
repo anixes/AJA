@@ -91,7 +91,7 @@ def run_auto_repair(
                 "offline_mode": False,
                 "max_agents": 5,
                 "check_interval": 30,
-                "active_model": "copilot:gpt-4o-mini",
+                "active_model": "copilot:gpt-4.1",
                 "operating_mode": "hybrid",
                 "allow_out_of_bounds_paths": False,
             },

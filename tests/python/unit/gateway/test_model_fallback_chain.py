@@ -125,6 +125,14 @@ class TestModelChainParsingAndResolution(unittest.TestCase):
         )
         self.assertEqual(
             resolve_model_chain(
+                model="   ",
+                settings=settings,
+                env={"AJA_ACTIVE_MODEL": "env-active", "AJA_MODEL": "env-model"},
+            ),
+            ["env-active", "cfg-primary", "cfg-fallback"],
+        )
+        self.assertEqual(
+            resolve_model_chain(
                 model="cli-model",
                 caller_chain=["caller-1", "caller-2"],
                 settings=settings,

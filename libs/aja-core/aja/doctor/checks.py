@@ -8,13 +8,6 @@ import os
 from pathlib import Path
 from typing import Dict, Any, Optional, Union
 
-# Ensure environment overrides from .env are available before path resolution
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
-
 from aja.paths import AJAPaths
 
 
@@ -110,6 +103,12 @@ def _probe_path(
 
 def run_all_checks() -> Dict[str, Any]:
     """Run preflight health probes and return a structured dictionary."""
+    try:
+        from aja.config import PROJECT_ROOT, _load_env_files
+        _load_env_files(PROJECT_ROOT)
+    except Exception:
+        pass
+
     vault = AJAPaths.get_vault_path()
     models = AJAPaths.get_models_dir()
     llama = AJAPaths.get_llama_server_path()
@@ -135,7 +134,7 @@ def run_all_checks() -> Dict[str, Any]:
     obscura_info["description"] = "Obscura Headless Browser Binary"
 
     active_model_status = bool(model_name and model_name != "unknown")
-    model_hint = None if active_model_status else "No active LLM model configured. Check aja.json or TRIAD_MODELS."
+    model_hint = None if active_model_status else "No active LLM model configured. Check aja.json or AJA_ACTIVE_MODEL/AJA_MODEL."
 
     return {
         "vault_path": vault_info,

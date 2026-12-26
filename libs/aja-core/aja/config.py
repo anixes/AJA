@@ -164,13 +164,13 @@ def _get_legacy_model(key: str, default: Optional[str] = None) -> Optional[str]:
 AJA_OPERATING_MODE = os.getenv(
     "AJA_OPERATING_MODE", getattr(getattr(CONFIG, "swarm_settings", None), "operating_mode", "hybrid") or "hybrid"
 )
-AJA_ACTIVE_MODEL = os.getenv(
-    "AJA_ACTIVE_MODEL",
-    os.getenv("AJA_MODEL")
-    or getattr(getattr(CONFIG, "swarm_settings", None), "active_model", None)
+AJA_ACTIVE_MODEL = (
+    (os.getenv("AJA_ACTIVE_MODEL") or "").strip()
+    or (os.getenv("AJA_MODEL") or "").strip()
+    or (getattr(getattr(CONFIG, "swarm_settings", None), "active_model", None) or "").strip()
     or _get_legacy_model("planner")
     or _get_legacy_model("worker")
-    or "copilot:gpt-4o-mini"
+    or "copilot:gpt-4.1"
 )
 # Backward-compatibility shims: alias to AJA_ACTIVE_MODEL to prevent divergence
 AJA_PLANNER_MODEL = os.getenv("AJA_PLANNER_MODEL", AJA_ACTIVE_MODEL)

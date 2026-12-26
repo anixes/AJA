@@ -39,7 +39,7 @@ Validated against `AJAConfig` (`libs/aja-core/aja/config.py`). If both `<PROJECT
         "offline_mode": false,
         "max_agents": 5,
         "check_interval": 30,
-        "active_model": "copilot:gpt-4o-mini",
+        "active_model": "copilot:gpt-4.1",
         "operating_mode": "hybrid",
         "allow_out_of_bounds_paths": false
     },
@@ -53,9 +53,9 @@ The shared model catalog (`aja/interface/tui_widgets/model_catalog.py`, reused b
 
 | Model ID | Endpoint | Context | Notes |
 |----------|----------|---------|-------|
-| `copilot:gpt-4.1` | `/chat/completions` | `128k` | Best overall for multi-step tool/agentic work |
+| `copilot:gpt-4.1` | `/chat/completions` | `128k` | Default; best overall for multi-step tool/agentic work |
 | `copilot:gpt-4o` | `/chat/completions` | `128k` | Strong general runner-up |
-| `copilot:gpt-4o-mini` | `/chat/completions` | `128k` | Default; fast and lightweight |
+| `copilot:gpt-4o-mini` | `/chat/completions` | `128k` | Fast and lightweight |
 | `copilot:gpt-5.4-nano` | `/responses` | `400k` | Large-context option via `/responses` |
 
 *(Actual availability depends on your Copilot plan/token; run `python tools/copilot_healthcheck.py` to probe your active token.)*
