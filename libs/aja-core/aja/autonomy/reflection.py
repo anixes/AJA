@@ -18,25 +18,104 @@ class ReflectionEngine:
         self.skill_store = SkillStore()
         self.baton_dir = DATA_DIR / "batons"
 
+    def _resolve_arrow_ref(self, arrow_ref: str) -> Path:
+        ref_path = Path(arrow_ref)
+        if not ref_path.is_absolute():
+            ref_path = self.baton_dir / ref_path
+        return ref_path.resolve()
+
+    def _load_baton(self, baton_path: Path) -> Dict[str, Any] | None:
+        """Load baton payload from a .json pointer (resolving Arrow v2) or raw .arrow file."""
+        from aja.runtime.baton_state import BatonCorruptionError, read_baton
+
+        baton_dir_resolved = self.baton_dir.resolve()
+
+        if baton_path.suffix == ".arrow":
+            state_obj = read_baton(baton_path, mmap=False)
+            state = state_obj.to_state()
+            state_meta = state.get("metadata") or {}
+            return {
+                "task": state.get("objective") or state_meta.get("task", "Unknown Task"),
+                "worker_stdout": state_meta.get("worker_stdout", ""),
+                "history": state.get("history", []),
+                "status": state_meta.get("status", ""),
+                "reflected": bool(state_meta.get("reflected", False)),
+            }
+
+        with open(baton_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+
+        arrow_ref = meta.get("arrow_ref")
+        if arrow_ref:
+            arrow_path = self._resolve_arrow_ref(arrow_ref)
+            try:
+                arrow_path.relative_to(baton_dir_resolved)
+            except ValueError:
+                logger.error("Rejected baton %s: arrow_ref %s escapes baton directory", baton_path.name, arrow_path)
+                return None
+            if not arrow_path.exists():
+                logger.warning("Baton pointer %s references missing file %s", baton_path.name, arrow_path)
+                return None
+            try:
+                state_obj = read_baton(arrow_path, mmap=False)
+            except BatonCorruptionError as exc:
+                logger.error("Failed to read Arrow baton %s: %s", arrow_path.name, exc)
+                return None
+            state = state_obj.to_state()
+            state_meta = state.get("metadata") or {}
+            return {
+                **meta,
+                "task": state.get("objective") or state_meta.get("task") or meta.get("task", "Unknown Task"),
+                "worker_stdout": state_meta.get("worker_stdout") or meta.get("worker_stdout", ""),
+                "history": state.get("history") or meta.get("history", []),
+                "status": meta.get("status") or state_meta.get("status", ""),
+                "reflected": bool(meta.get("reflected") or state_meta.get("reflected")),
+            }
+
+        return meta
+
     async def reflect_on_completed_tasks(self):
         """Scan baton directory and synthesize skills from successful runs."""
         if not self.baton_dir.exists():
             return
 
         logger.info("Starting reflective skill synthesis...")
+        seen_arrows: set[Path] = set()
         for baton_path in self.baton_dir.glob("*.json"):
             try:
                 with open(baton_path, "r", encoding="utf-8") as f:
-                    baton = json.load(f)
-                
-                if baton.get("status") == "completed" and not baton.get("reflected"):
+                    raw_meta = json.load(f)
+                if raw_meta.get("arrow_ref"):
+                    seen_arrows.add(self._resolve_arrow_ref(raw_meta["arrow_ref"]))
+                baton = self._load_baton(baton_path)
+                if baton and baton.get("status") == "completed" and not baton.get("reflected"):
                     await self._synthesize_skill(baton)
-                    # Mark as reflected to avoid redundant processing
-                    baton["reflected"] = True
+                    # Mark as reflected on the JSON pointer (never mutate immutable .arrow IPC files)
+                    raw_meta["reflected"] = True
                     with open(baton_path, "w", encoding="utf-8") as f:
-                        json.dump(baton, f, indent=2)
+                        json.dump(raw_meta, f, indent=2)
             except Exception as e:
                 logger.error(f"Failed to reflect on {baton_path.name}: {e}")
+
+        for arrow_path in self.baton_dir.glob("*.arrow"):
+            if arrow_path.resolve() in seen_arrows:
+                continue
+            pointer_path = arrow_path.with_suffix(".json")
+            if pointer_path.exists():
+                continue
+            try:
+                baton = self._load_baton(arrow_path)
+                if baton and baton.get("status") == "completed" and not baton.get("reflected"):
+                    await self._synthesize_skill(baton)
+                    pointer_meta = {
+                        "arrow_ref": str(arrow_path.resolve()),
+                        "status": baton.get("status"),
+                        "reflected": True,
+                    }
+                    with open(pointer_path, "w", encoding="utf-8") as f:
+                        json.dump(pointer_meta, f, indent=2)
+            except Exception as e:
+                logger.error(f"Failed to reflect on {arrow_path.name}: {e}")
 
     async def _synthesize_skill(self, baton: Dict[str, Any]):
         """Use LLM to extract a reusable skill from a task outcome."""
@@ -75,7 +154,7 @@ class ReflectionEngine:
         """
 
         response_str = await self.gateway.chat(
-            prompt,
+            prompt=prompt,
             system="You are the Agent Reflection Engine. Your goal is to build a high-quality skill library."
         )
         if not response_str:
@@ -134,7 +213,7 @@ class ReflectionEngine:
         """
 
         response_str = await self.gateway.chat(
-            prompt,
+            prompt=prompt,
             system="You are the Agent Consolidation Engine. Keep the library efficient and clean."
         )
         if not response_str:

@@ -142,6 +142,15 @@ MOBILE_TOOL_NAMES = {
     "mobile_push_notification",
 }
 
+
+def _mobile_tools_enabled() -> bool:
+    """Simulated mobile_* tools are opt-in and hidden from the LLM by default."""
+    return os.environ.get("AJA_ENABLE_MOBILE_TOOLS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
 def _convert_to_jupyter_notebook(content: str) -> str:
     """Smart notebook converter: wraps markdown/python text into valid Jupyter notebook JSON format."""
     cells = []
@@ -296,19 +305,20 @@ class NativeToolRegistry:
         self.tools["record_memory"] = self.record_memory
         self.tools["patch_note_section"] = self.patch_note_section
         self.tools["vault_health"] = self.vault_health
-        try:
-            from aja.orchestration.tools.mobile import (
-                mobile_send_sms,
-                mobile_get_battery,
-                mobile_get_location,
-                mobile_push_notification,
-            )
-            self.tools["mobile_send_sms"] = mobile_send_sms
-            self.tools["mobile_get_battery"] = mobile_get_battery
-            self.tools["mobile_get_location"] = mobile_get_location
-            self.tools["mobile_push_notification"] = mobile_push_notification
-        except Exception as e:
-            logger.debug("Mobile tools registration skipped: %s", e)
+        if _mobile_tools_enabled():
+            try:
+                from aja.orchestration.tools.mobile import (
+                    mobile_send_sms,
+                    mobile_get_battery,
+                    mobile_get_location,
+                    mobile_push_notification,
+                )
+                self.tools["mobile_send_sms"] = mobile_send_sms
+                self.tools["mobile_get_battery"] = mobile_get_battery
+                self.tools["mobile_get_location"] = mobile_get_location
+                self.tools["mobile_push_notification"] = mobile_push_notification
+            except Exception as e:
+                logger.debug("Mobile tools registration skipped: %s", e)
 
     def get_schemas(
         self,
@@ -1184,6 +1194,13 @@ class NativeToolRegistry:
                 self.register_external_schema(schema)
         except Exception as exc:
             logger.debug("External MCP schemas unavailable: %s", exc)
+        mobile_enabled = _mobile_tools_enabled()
+        if not mobile_enabled:
+            schemas = [
+                s
+                for s in schemas
+                if s.get("function", s).get("name", "") not in MOBILE_TOOL_NAMES
+            ]
         all_schemas = schemas + list(self._external_schemas.values())
         sanitized = [self._sanitize_schema(t) for t in all_schemas]
 

@@ -472,7 +472,7 @@ class AJAMemory:
     def create_task(self, data: Dict[str, Any]) -> Dict[str, Any]:
         if data.get("owner") == "scheduler":
             tid = data.get("task_id") or f"JOB-{uuid.uuid4().hex[:6].upper()}"
-            metadata = data.get("metadata", {})
+            metadata = dict(data.get("metadata") or {})
             schedule_expr = metadata.get("schedule_expr", "")
             
             from aja.runtime.scheduler_journal import SchedulerJournal
@@ -480,7 +480,8 @@ class AJAMemory:
             journal.emit("SCHEDULER_JOB_REGISTERED", {
                 "job_id": tid,
                 "goal": data.get("context", ""),
-                "schedule_expr": schedule_expr
+                "schedule_expr": schedule_expr,
+                "metadata": metadata,
             })
             if metadata.get("paused", False):
                 journal.emit("SCHEDULER_JOB_PAUSED", {"job_id": tid})
@@ -628,43 +629,105 @@ class AJAMemory:
             import time
             from aja.runtime.scheduler_journal import SchedulerJournal
             journal = SchedulerJournal()
-            
-            # Determine paused status from "status" or updates
-            if "status" in updates:
-                new_status = updates["status"]
-                if new_status == "scheduled_paused":
-                    journal.emit("SCHEDULER_JOB_PAUSED", {"job_id": task_id})
-                elif new_status == "scheduled":
-                    journal.emit("SCHEDULER_JOB_RESUMED", {"job_id": task_id})
-                elif new_status == "archived":
-                    journal.emit("SCHEDULER_JOB_DELETED", {"job_id": task_id})
-                    
-            # Check "metadata_json" to see if there is active run state, last_run, or paused updates
+
+            exist_meta: Dict[str, Any] = {}
+            if existing.get("metadata_json"):
+                try:
+                    loaded = json.loads(existing["metadata_json"])
+                    if isinstance(loaded, dict):
+                        exist_meta = loaded
+                except (ValueError, TypeError):
+                    exist_meta = {}
+
+            meta: Optional[Dict[str, Any]] = None
             if "metadata_json" in updates:
-                meta = json.loads(updates["metadata_json"]) if isinstance(updates["metadata_json"], str) else updates["metadata_json"]
-                if meta.get("paused") is True:
-                    journal.emit("SCHEDULER_JOB_PAUSED", {"job_id": task_id})
-                elif meta.get("paused") is False:
-                    journal.emit("SCHEDULER_JOB_RESUMED", {"job_id": task_id})
-                
-                # Check for fired run
-                if "active_run_id" in meta:
+                raw_meta = updates["metadata_json"]
+                parsed_meta = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+                if isinstance(parsed_meta, dict):
+                    meta = parsed_meta
+
+            new_status = updates.get("status")
+
+            # Emit at most one pause/resume event per update (dedupe status vs metadata["paused"]).
+            pause_state: Optional[bool] = None
+            if new_status == "scheduled_paused":
+                pause_state = True
+            elif new_status == "scheduled":
+                pause_state = False
+            elif meta is not None and isinstance(meta.get("paused"), bool) and meta["paused"] != exist_meta.get("paused"):
+                pause_state = meta["paused"]
+
+            if pause_state is True:
+                journal.emit("SCHEDULER_JOB_PAUSED", {"job_id": task_id})
+            elif pause_state is False:
+                journal.emit("SCHEDULER_JOB_RESUMED", {"job_id": task_id})
+
+            if new_status == "archived":
+                journal.emit("SCHEDULER_JOB_DELETED", {"job_id": task_id})
+            elif new_status == "disabled":
+                journal.emit("SCHEDULER_JOB_DISABLED", {"job_id": task_id})
+
+            # Check "metadata_json" to see if there is active run state, last_run, or arbitrary updates
+            if meta is not None:
+                active_run = meta.get("active_run_id")
+                prev_active_run = exist_meta.get("active_run_id")
+                fired_new = bool(active_run) and active_run != prev_active_run
+                cleared_run = bool(prev_active_run) and not active_run
+                if fired_new:
                     journal.emit("SCHEDULER_JOB_FIRED", {
                         "job_id": task_id,
-                        "run_id": meta["active_run_id"],
+                        "run_id": active_run,
                         "trace_id": meta.get("active_trace_id"),
                         "tick": meta.get("last_run_tick", 0),
                         "timestamp_ts": meta.get("last_run", time.time())
                     })
-                elif "active_run_id" not in meta and existing.get("metadata_json"):
-                    # If active_run_id was cleared, it indicates job completed!
-                    exist_meta = json.loads(existing["metadata_json"]) if existing.get("metadata_json") else {}
-                    if "active_run_id" in exist_meta:
-                        journal.emit("SCHEDULER_JOB_COMPLETED", {
-                            "job_id": task_id,
-                            "run_id": exist_meta["active_run_id"],
-                            "success": True
-                        })
+                elif cleared_run:
+                    # Derive completion outcome from explicit metadata/status instead of hardcoding True.
+                    completed_payload: Dict[str, Any] = {
+                        "job_id": task_id,
+                        "run_id": prev_active_run,
+                    }
+                    if "last_success" in meta:
+                        completed_payload["success"] = bool(meta["last_success"])
+                    elif "success" in meta:
+                        completed_payload["success"] = bool(meta["success"])
+                    elif (
+                        meta.get("last_status") in ("error", "failed", "timeout", "cancelled")
+                        or new_status in ("failed", "error")
+                    ):
+                        completed_payload["success"] = False
+                    elif meta.get("last_status") in ("success", "ok", "completed"):
+                        completed_payload["success"] = True
+                    journal.emit("SCHEDULER_JOB_COMPLETED", completed_payload)
+
+                patch = {
+                    k: v
+                    for k, v in meta.items()
+                    if k not in exist_meta or exist_meta[k] != v
+                }
+                unset_keys = [k for k in exist_meta if k not in meta]
+                if fired_new:
+                    patch.pop("active_run_id", None)
+                    patch.pop("active_trace_id", None)
+                elif cleared_run:
+                    patch.pop("active_run_id", None)
+                    patch.pop("active_trace_id", None)
+                    for k in ("active_run_id", "active_trace_id"):
+                        if k not in unset_keys:
+                            unset_keys.append(k)
+                if patch or unset_keys:
+                    upd_payload: Dict[str, Any] = {"job_id": task_id}
+                    if patch:
+                        upd_payload["metadata"] = patch
+                    if unset_keys:
+                        upd_payload["unset_keys"] = unset_keys
+                    if "schedule_expr" in patch:
+                        upd_payload["schedule_expr"] = patch["schedule_expr"]
+                    if "run_at" in patch:
+                        upd_payload["run_at"] = patch["run_at"]
+                    if new_status is not None:
+                        upd_payload["status"] = new_status
+                    journal.emit("SCHEDULER_JOB_UPDATED", upd_payload)
             return self.get_task(task_id)
 
         table = self.db.open_table("aja_tasks")

@@ -6,7 +6,6 @@ from .agent_cap import AgentCapability
 from .handover import HandoverCapability
 from .mcp_cap import MCPToolCapability
 from .obsidian import ObsidianCapability
-from aja.agents.base import CodingAgent, BrowserAgent
 
 # Register built-in capabilities
 registry.register(TerminalExec())
@@ -14,9 +13,7 @@ registry.register(BrowserNavigate())
 registry.register(BrowserRead())
 registry.register(BrowserSearch())
 
-# Register sub-agents as capabilities
-registry.register(AgentCapability(CodingAgent()))
-registry.register(AgentCapability(BrowserAgent()))
+# Register sub-agents and integrations as capabilities
 registry.register(HandoverCapability())
 registry.register(MCPToolCapability())
 registry.register(ObsidianCapability())

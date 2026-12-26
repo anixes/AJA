@@ -54,11 +54,11 @@ dependencies = [
 embed   = ["sentence-transformers>=2.0"]
 metrics = ["psutil>=5.9"]
 pty-win = ["pywinpty>=2.0; sys_platform=='win32'"]
-discord = ["discord.py>=2.3"]
-slack   = ["slack-sdk>=3.27"]
+discord = ["discord.py>=2.3"] # optional / planned adapter (not yet implemented)
+slack   = ["slack-sdk>=3.27"] # optional / planned adapter (not yet implemented)
 browser = ["playwright>=1.40"]
 desktop = ["pyautogui>=0.9"]
-vps     = ["aja[discord]", "fastembed>=0.3"]
+vps     = ["fastembed>=0.3"]
 copilot = ["aja-copilot"]
 all     = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,vps,copilot]"]
 dev     = [

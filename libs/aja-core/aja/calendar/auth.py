@@ -281,7 +281,11 @@ def get_service():
     refresh_token = resolve_refresh_token()
     if not refresh_token:
         raise RuntimeError(
-            "Google Calendar is not connected. Run 'aja calendar connect' first."
+            "Google Calendar is not connected. Configure "
+            "GOOGLE_CALENDAR_CLIENT_SECRET (and GOOGLE_CALENDAR_CLIENT_ID if "
+            "not using a client_secret.json file) and run "
+            "aja.calendar.auth.connect() programmatically "
+            "(the 'aja calendar' CLI is not yet registered)."
         )
 
     client_cfg = load_client_config()

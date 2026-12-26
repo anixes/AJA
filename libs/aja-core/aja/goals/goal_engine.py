@@ -420,6 +420,116 @@ class GoalEngine:
                 print(f"[GoalEngine] Mission {cid} approved/resumed. Clearing pause.")
                 self.paused_mission_ids.remove(cid)
 
+    async def _execute_single_goal_step(self, goal: Goal) -> None:
+        if goal.status == "PENDING":
+            await self._step_planning(goal)
+        elif goal.status == "PLANNING":
+            goal.status = "EXECUTING"
+            self.save_state()
+        elif goal.status == "EXECUTING":
+            await self._step_executing(goal)
+        elif goal.status == "VERIFYING":
+            await self._step_verifying(goal)
+
+    def execute_goal(self, goal_id: str, max_steps: int = 10) -> Dict[str, Any]:
+        """Execute a specific goal through the real GoalEngine FSM.
+
+        Runs bounded FSM steps for ``goal_id`` and reports the actual resulting
+        status honestly (never fabricates success when a goal is missing,
+        paused, awaiting approval, failed, or still incomplete).
+        """
+        goal = next((g for g in self.goals if g.id == goal_id), None)
+        if goal is None:
+            return {"success": False, "status": "NOT_FOUND", "error": f"Goal '{goal_id}' not found."}
+
+        if goal.status == "DONE":
+            return {"success": True, "status": "DONE", "goal_id": goal.id, "progress": dict(goal.progress)}
+        if goal.status == "FAILED":
+            return {
+                "success": False,
+                "status": "FAILED",
+                "goal_id": goal.id,
+                "error": goal.progress.get("current_state", "Goal failed"),
+            }
+        if goal.id in self.paused_mission_ids or goal.status == "PAUSED":
+            return {
+                "success": False,
+                "status": "PAUSED",
+                "goal_id": goal.id,
+                "error": f"Goal '{goal_id}' is paused.",
+            }
+        if not self.autonomy_enabled:
+            return {
+                "success": False,
+                "status": goal.status,
+                "goal_id": goal.id,
+                "error": "Autonomy is disabled.",
+            }
+
+        from aja.llm import run_async_synchronously
+
+        async def _drive() -> None:
+            for _ in range(max_steps):
+                if (
+                    not self.autonomy_enabled
+                    or goal.id in self.paused_mission_ids
+                    or goal.status in ("DONE", "FAILED", "PAUSED", "AWAITING_APPROVAL")
+                ):
+                    break
+                await self._execute_single_goal_step(goal)
+
+        try:
+            run_async_synchronously(_drive())
+        except Exception as exc:
+            goal.status = "FAILED"
+            goal.progress["current_state"] = f"Execution error: {exc}"
+            self.save_state()
+            return {
+                "success": False,
+                "status": "FAILED",
+                "goal_id": goal.id,
+                "error": str(exc),
+            }
+
+        if goal.status == "DONE":
+            return {"success": True, "status": "DONE", "goal_id": goal.id, "progress": dict(goal.progress)}
+        if goal.status == "PAUSED":
+            return {
+                "success": False,
+                "status": "PAUSED",
+                "goal_id": goal.id,
+                "error": f"Goal '{goal_id}' is paused.",
+            }
+        if goal.id in self.paused_mission_ids or goal.status == "AWAITING_APPROVAL":
+            return {
+                "success": False,
+                "status": "AWAITING_APPROVAL",
+                "goal_id": goal.id,
+                "error": "Goal requires operator approval before continuing.",
+            }
+        if goal.status == "FAILED":
+            return {
+                "success": False,
+                "status": "FAILED",
+                "goal_id": goal.id,
+                "error": goal.progress.get("current_state", "Goal execution failed"),
+            }
+        if not self.autonomy_enabled:
+            return {
+                "success": False,
+                "status": goal.status,
+                "goal_id": goal.id,
+                "error": "Autonomy is disabled.",
+            }
+        return {
+            "success": False,
+            "status": goal.status,
+            "queued": True,
+            "goal_id": goal.id,
+            "progress": dict(goal.progress),
+            "error": f"Goal did not complete within {max_steps} steps (status={goal.status}).",
+        }
+
     async def run_step(self):
         if not self.autonomy_enabled:
             return

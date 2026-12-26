@@ -27,10 +27,12 @@ EVENT_SCHEMAS: Dict[str, Dict[str, str]] = {
     
     # Scheduler Layer Events
     "SCHEDULER_JOB_REGISTERED":  {"introduced": "1.0", "current": "1.0"},
+    "SCHEDULER_JOB_UPDATED":     {"introduced": "1.0", "current": "1.0"},
     "SCHEDULER_JOB_FIRED":       {"introduced": "1.0", "current": "1.0"},
     "SCHEDULER_JOB_COMPLETED":   {"introduced": "1.0", "current": "1.0"},
     "SCHEDULER_JOB_PAUSED":      {"introduced": "1.0", "current": "1.0"},
     "SCHEDULER_JOB_RESUMED":     {"introduced": "1.0", "current": "1.0"},
+    "SCHEDULER_JOB_DISABLED":    {"introduced": "1.0", "current": "1.0"},
     "SCHEDULER_JOB_DELETED":     {"introduced": "1.0", "current": "1.0"},
 }
 

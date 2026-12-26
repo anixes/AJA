@@ -475,7 +475,13 @@ class CronScheduler:
             # Lightweight briefing jobs run fully in-process (no SwarmEngine,
             # no timeout needed) — see aja.assistant.briefing.register_briefing_jobs.
             # Store read offloaded: LanceDB IO must never run on the loop.
-            if (await asyncio.to_thread(self._read_job_meta, job_id)).get("briefing"):
+            try:
+                job_meta = await asyncio.to_thread(self._read_job_meta, job_id)
+            except Exception:
+                job_meta = {}
+            if not isinstance(job_meta, dict):
+                job_meta = {}
+            if job_meta.get("briefing"):
                 await self._execute_briefing_job(job_id, goal)
                 return
 
@@ -484,13 +490,7 @@ class CronScheduler:
 
             engine = SwarmEngine()
             timeout_s = get_job_timeout()
-            is_research = is_research_goal(goal)
-            if is_research:
-                try:
-                    meta = await asyncio.to_thread(self._read_job_meta, job_id)
-                except Exception:
-                    meta = {}
-                is_research = is_research_goal(goal, meta)
+            is_research = is_research_goal(goal, meta=job_meta)
 
             report: Optional[str] = None
 

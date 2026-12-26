@@ -70,7 +70,7 @@ def test_event_bus_thread_affinity_and_unmount_leak():
     assert arg.event_type == "SWARM_MISSION_STARTED"
 
     # Unmount should completely clean up all listeners from bus
-    app.on_unmount()
+    asyncio.run(app.on_unmount())
     assert len(app._bus_subscriptions) == 0
     for ev_name in [
         "SWARM_MISSION_STARTED",
@@ -173,7 +173,7 @@ def test_multiple_tui_mount_unmount_cycles_leave_no_listeners():
 
         app.on_mount()
         assert len(app._bus_subscriptions) >= 12
-        app.on_unmount()
+        asyncio.run(app.on_unmount())
         assert len(app._bus_subscriptions) == 0
 
     # Ensure no lingering subscribers for swarm events

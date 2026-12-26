@@ -74,8 +74,8 @@ class ObsidianCapability(Capability):
 
             elif action == "list_notes":
                 notes = list(Path(self.vault_path).rglob("*.md"))
-                note_names = [n.stem for n in notes]
-                return CapabilityResult(success=True, output=f"Found {len(note_names)} notes in vault.")
+                note_names = sorted(n.stem for n in notes)
+                return CapabilityResult(success=True, output=note_names)
 
             elif action == "read_note":
                 name = kwargs.get("name")

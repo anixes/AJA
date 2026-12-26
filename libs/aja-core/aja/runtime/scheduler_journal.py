@@ -56,9 +56,12 @@ class JobState:
         self.last_run = 0.0
         self.last_run_tick = 0
         self.paused = False
+        self.disabled = False
         self.deleted = False
         self.active_run_id = None
         self.active_trace_id = None
+        self.metadata: Dict[str, Any] = {}
+        self.unset_keys: set[str] = set()
 
 class SchedulerReducer:
     def reduce(self, events: List[Dict[str, Any]]) -> Dict[str, JobState]:
@@ -80,7 +83,61 @@ class SchedulerReducer:
         
         if event_type == "SCHEDULER_JOB_REGISTERED":
             job.goal = event.get("goal", "")
-            job.schedule_expr = event.get("schedule_expr", "")
+            reg_meta = event.get("metadata")
+            if isinstance(reg_meta, dict):
+                job.metadata.update(reg_meta)
+                for key in reg_meta:
+                    job.unset_keys.discard(key)
+                if reg_meta.get("last_run") is not None:
+                    job.last_run = reg_meta["last_run"]
+                if reg_meta.get("last_run_tick") is not None:
+                    job.last_run_tick = reg_meta["last_run_tick"]
+            job.schedule_expr = event.get("schedule_expr") or job.metadata.get("schedule_expr", "")
+            if "paused" in job.metadata:
+                job.paused = bool(job.metadata["paused"])
+
+        elif event_type == "SCHEDULER_JOB_UPDATED":
+            patch = event.get("metadata")
+            if isinstance(patch, dict):
+                job.metadata.update(patch)
+                for key in patch:
+                    job.unset_keys.discard(key)
+                if "paused" in patch and isinstance(patch["paused"], bool):
+                    job.paused = patch["paused"]
+                if "last_run" in patch and patch["last_run"] is not None:
+                    job.last_run = patch["last_run"]
+                if "last_run_tick" in patch and patch["last_run_tick"] is not None:
+                    job.last_run_tick = patch["last_run_tick"]
+            unset_keys = event.get("unset_keys")
+            if isinstance(unset_keys, list):
+                for key in unset_keys:
+                    job.metadata.pop(key, None)
+                    job.unset_keys.add(key)
+                    if key == "active_run_id":
+                        job.active_run_id = None
+                    elif key == "active_trace_id":
+                        job.active_trace_id = None
+            if "schedule_expr" in event and event["schedule_expr"] is not None:
+                job.schedule_expr = event["schedule_expr"]
+                job.metadata["schedule_expr"] = event["schedule_expr"]
+                job.unset_keys.discard("schedule_expr")
+            elif isinstance(patch, dict) and "schedule_expr" in patch:
+                job.schedule_expr = patch["schedule_expr"]
+            if "run_at" in event and event["run_at"] is not None:
+                job.metadata["run_at"] = event["run_at"]
+                job.unset_keys.discard("run_at")
+            status = event.get("status")
+            if status == "disabled":
+                job.disabled = True
+            elif status == "scheduled":
+                job.disabled = False
+                job.paused = False
+                job.metadata["paused"] = False
+            elif status == "scheduled_paused":
+                job.paused = True
+                job.metadata["paused"] = True
+            elif status == "archived":
+                job.deleted = True
             
         elif event_type == "SCHEDULER_JOB_FIRED":
             # standard ISO timestamp converted to unix or fallback to time.time()
@@ -88,17 +145,31 @@ class SchedulerReducer:
             job.last_run_tick = event.get("tick", 0)
             job.active_run_id = event.get("run_id")
             job.active_trace_id = event.get("trace_id")
+            job.unset_keys.discard("active_run_id")
+            job.unset_keys.discard("active_trace_id")
             
         elif event_type == "SCHEDULER_JOB_COMPLETED":
-            if event.get("run_id") == job.active_run_id:
+            if event.get("run_id") == job.active_run_id or job.active_run_id is None:
                 job.active_run_id = None
                 job.active_trace_id = None
+                job.metadata.pop("active_run_id", None)
+                job.metadata.pop("active_trace_id", None)
+                job.unset_keys.add("active_run_id")
+                job.unset_keys.add("active_trace_id")
                 
         elif event_type == "SCHEDULER_JOB_PAUSED":
             job.paused = True
+            job.metadata["paused"] = True
+            job.unset_keys.discard("paused")
             
         elif event_type == "SCHEDULER_JOB_RESUMED":
             job.paused = False
+            job.disabled = False
+            job.metadata["paused"] = False
+            job.unset_keys.discard("paused")
+
+        elif event_type == "SCHEDULER_JOB_DISABLED":
+            job.disabled = True
             
         elif event_type == "SCHEDULER_JOB_DELETED":
             job.deleted = True
@@ -198,7 +269,14 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
     for job_id, job in jobs.items():
         existing = table.search().where(f"task_id = {_sql_quote(job_id)}").limit(2).to_list()
         
-        status = "archived" if job.deleted else ("scheduled_paused" if job.paused else "scheduled")
+        if job.deleted:
+            status = "archived"
+        elif job.disabled:
+            status = "disabled"
+        elif job.paused:
+            status = "scheduled_paused"
+        else:
+            status = "scheduled"
         
         # Merge with any existing row metadata instead of replacing it, so
         # keys the reducer does not model (one_shot, run_at, reminder,
@@ -218,15 +296,22 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
 
         meta = {
             **existing_meta,
+            **job.metadata,
             "schedule_expr": job.schedule_expr,
             "last_run": job.last_run,
             "last_run_tick": job.last_run_tick,
             "paused": job.paused
         }
+        for key in job.unset_keys:
+            meta.pop(key, None)
         if job.active_run_id:
             meta["active_run_id"] = job.active_run_id
+        else:
+            meta.pop("active_run_id", None)
         if job.active_trace_id:
             meta["active_trace_id"] = job.active_trace_id
+        else:
+            meta.pop("active_trace_id", None)
 
         # New rows get a real embedding of the job goal (tagged zero-vector
         # fallback when the backend is unavailable). Updated rows keep their

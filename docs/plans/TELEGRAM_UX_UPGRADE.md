@@ -1,4 +1,4 @@
-> **Status: Implemented** (see [`docs/clients/TELEGRAM.md`](../clients/TELEGRAM.md) for current behavior).
+> **Status: Partially Implemented** (Tiers 1–2 shipped; Tier 3 `sethome` / `require_mention` / `message_thread_id` pending — see [`docs/clients/TELEGRAM.md`](../clients/TELEGRAM.md) for current behavior).
 
 # Telegram Interface Upgrade Plan — Hermes/OpenClaw-Grade
 
@@ -7,6 +7,8 @@ Sources: hermes-agent.ai/integrations/telegram, docs.openclaw.ai/channels/telegr
 github.com/NousResearch/hermes-agent telegram.md, openclawhq.io
 
 ## What AJA has today vs. the reference agents
+
+> *Historical note: the `❌` markers in the table below reflect the pre-implementation baseline from the 2026-08-26 research session. See [`docs/clients/TELEGRAM.md`](../clients/TELEGRAM.md) for currently shipped features.*
 
 | Capability | Hermes | OpenClaw | AJA today |
 |---|---|---|---|

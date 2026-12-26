@@ -56,8 +56,31 @@ def test_mobile_tools_execution():
     assert "delivered" in notify_res.lower()
 
 
-def test_native_tool_registry_mobile_schemas():
-    """Verify NativeToolRegistry registers and exposes mobile tools."""
+def test_native_tool_registry_mobile_tools_hidden_by_default(monkeypatch):
+    """Verify simulated mobile_* tools are NOT registered or advertised by default."""
+    monkeypatch.delenv("AJA_ENABLE_MOBILE_TOOLS", raising=False)
+    registry = NativeToolRegistry()
+    for name in (
+        "mobile_send_sms",
+        "mobile_get_battery",
+        "mobile_get_location",
+        "mobile_push_notification",
+    ):
+        assert name not in registry.tools
+
+    schema_names = [s["function"]["name"] for s in registry.get_schemas()]
+    for name in (
+        "mobile_send_sms",
+        "mobile_get_battery",
+        "mobile_get_location",
+        "mobile_push_notification",
+    ):
+        assert name not in schema_names
+
+
+def test_native_tool_registry_mobile_schemas(monkeypatch):
+    """Verify NativeToolRegistry registers and exposes mobile tools when opted in."""
+    monkeypatch.setenv("AJA_ENABLE_MOBILE_TOOLS", "1")
     registry = NativeToolRegistry()
     assert "mobile_send_sms" in registry.tools
     assert "mobile_get_battery" in registry.tools

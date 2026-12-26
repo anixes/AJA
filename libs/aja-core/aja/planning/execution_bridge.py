@@ -216,23 +216,41 @@ class ExecutionBridge:
 
         try:
             # Capability Execution instead of raw cmd_run
+            import inspect
             from aja.capabilities.registry import registry
-            try:
-                cap = registry.get(getattr(node, 'tool', 'agent.coder'))
-            except KeyError:
-                # Fallback to a default agent capability if not explicitly registered,
-                # or fail the node if strict capabilities are enforced.
-                # For compatibility with legacy nodes, we assume 'agent.coder'
-                cap = registry.get('agent.coder')
+
+            tool_name = getattr(node, "tool", None)
+            if not tool_name:
+                raise ValueError(
+                    f"PlanNode '{node.id}' does not specify a capability tool."
+                )
+            cap = registry.get(tool_name)
 
             # Merge node inputs with built context
             cap_inputs = context.copy()
-            cap_inputs['task'] = node.task
+            cap_inputs["task"] = node.task
 
-            result = cap.execute(cap_inputs)
+            sig = inspect.signature(cap.execute)
+            params = list(sig.parameters.values())
+            if params and params[0].name == "action":
+                action = cap_inputs.pop("action", None) or getattr(node, "action", None)
+                if not action:
+                    raise ValueError(
+                        f"Capability '{tool_name}' requires an 'action' argument for node '{node.id}'."
+                    )
+                call_result = cap.execute(action, **cap_inputs)
+            else:
+                call_result = cap.execute(cap_inputs)
+
+            if inspect.isawaitable(call_result):
+                from aja.llm import run_async_synchronously
+                result = run_async_synchronously(call_result)
+            else:
+                result = call_result
 
             if not result.success:
-                raise Exception(result.error or "Capability execution failed")
+                err_msg = result.error or (str(result.output) if result.output else "Capability execution failed")
+                raise Exception(err_msg)
 
             # Normalize output before mutating shared state so non-dict outputs cannot
             # leave system_state mutated while marking the node FAILED.

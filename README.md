@@ -37,7 +37,7 @@ git clone https://github.com/anixes/AJA.git && cd AJA && bash scripts/quickstart
 
 - 🌅 **Morning & evening briefings on your phone** — overdue tasks, pending reminders, calendar events (when configured), and priority focus via `aja briefing`. → [Example 02](examples/02-daily-briefing.md)
 - 💬 **Interactive Telegram operator** — typing pulse, instant read receipts (`👀` → `✅`), voice note transcription (Gemini / Whisper), document/code ingestion, inline command approvals, and 1-tap local GPU controls (`/local start`, `/local stop`). → [Telegram guide](docs/clients/TELEGRAM.md)
-- 🧠 **Obsidian / Vault Second Brain** — store, search, read, and patch durable Markdown notes (`search_vault`, `read_memory_note`, `record_memory`, `patch_note_section`, `vault_health`) backed by SQLite FTS5 (`temporal_graph.db`) and LanceDB vector search (`aja index-vault`). → [Vault Memory guide](docs/operator/VAULT_MEMORY.md)
+- 🧠 **Obsidian / Vault Second Brain** — store, search, read, and patch durable Markdown notes (`search_vault`, `read_memory_note`, `record_memory`, `patch_note_section`, `vault_health`). `search_vault` scans Markdown notes plus optional LanceDB vector memory (`aja index-vault`), while SQLite FTS5 (`temporal_graph.db`) powers the bi-temporal graph (`gateway/recall.py`). → [Vault Memory guide](docs/operator/VAULT_MEMORY.md)
 - 🔎 **Web research with citations** — searches, fetches pages over verified TLS, and answers with sources. → [Example 01](examples/01-web-research.md)
 - ⏰ **Natural reminders** — "remind me to call the bank tomorrow at 9am." → [Example 03](examples/03-natural-reminders.md)
 - 📅 **Google Calendar integration** — programmatic/config OAuth sync feeding briefings and bi-temporal memory (`aja calendar` CLI is not yet registered). → [Calendar guide](docs/operator/CALENDAR.md)
@@ -53,7 +53,7 @@ Every capability is linked from the [Documentation Index](docs/README.md) and ba
 
 - **Runtime & CLI:** Python 3.11+ (`pydantic>=2.0`, `aiohttp`, `anyio`, `fastapi`, `uvicorn`, `croniter`, `platformdirs`, `keyring`)
 - **Terminal UI:** Textual (`AJATuiApp`) + Rich (`TerminalREPL`) + `prompt_toolkit` (+ optional `pywinpty` ConPTY on Windows)
-- **Messaging & Web:** `python-telegram-bot>=20.0`, optional `discord.py`, FastAPI bridge + optional Node/TypeScript dashboard (`web/`)
+- **Messaging & Web:** `python-telegram-bot>=20.0`, FastAPI bridge + optional Node/TypeScript dashboard (`web/`) *(optional `discord`/`slack` extras reserved for planned adapters)*
 - **Memory & Storage:** Append-only `.jsonl` journals, SQLite FTS5 (`temporal_graph.db`), LanceDB vector projections, PyArrow IPC batons, optional `fastembed` (`onnx`) / `sentence-transformers` / `llama_cpp` embeddings
 - **Native Extension:** Rust + PyO3 (`packages/aja-native`) providing the offline `cl100k_base` tokenizer (`tiktoken-rs`), built via `maturin`
 - **Model Providers & Protocols:** OpenAI-compatible, Google, OpenRouter, `llama.cpp`, Ollama, LM Studio, optional `packages/aja-copilot` plugin, MCP client (`mcp` with `${ENV_VAR}` env expansion & `max_token_budget` truncation), and ACP stdio server (`aja acp`)
@@ -98,7 +98,7 @@ Every capability is linked from the [Documentation Index](docs/README.md) and ba
 pip install -e ".[all]"          # full install: copilot, discord, browser, desktop, vps, metrics, pty-win
 # Or pick only what you need:
 pip install -e ".[copilot]"      # minimal + GitHub Copilot plugin
-pip install -e ".[vps]"          # slim VPS profile (discord + fastembed ONNX, no torch)
+pip install -e ".[vps]"          # slim VPS profile (fastembed ONNX, no torch)
 
 cp .env.example .env             # configure tokens & optional paths (see Environment Variables)
 aja setup                        # interactive configuration wizard
@@ -146,7 +146,7 @@ Summary of all 17 live commands from `aja --help` (full guide in [docs/operator/
 | `aja` / `aja tui` | Full-screen interactive Textual TUI |
 | `aja chat` | Lightweight streaming REPL (aliases: `live`, `direct`, `repl`) |
 | `aja run <objective>` | One-shot mission (`--bg`, `--dry-run`, `--swarm`, `--no-plan`, `--model`/`-m`) |
-| `aja serve` | 24/7 daemon: Telegram/Discord gateway, FastAPI bridge, cron scheduler, autonomy loop |
+| `aja serve` | 24/7 daemon: Telegram gateway, FastAPI bridge, cron scheduler, autonomy loop |
 | `aja status` | Current runtime, mission, and task status |
 | `aja doctor [--ci] [--fix]` | Readiness, config, provider, and projection diagnostics |
 | `aja setup` | Interactive configuration wizard |
@@ -186,19 +186,19 @@ Copy-pasteable walkthroughs (most complete in under 5 minutes):
 
 | Capability | CLI / TUI | Telegram | Discord | Scheduled |
 |------------|:--------:|:--------:|:-------:|:---------:|
-| Conversational assistant & mission launch | ✅ | ✅ | ✅ | ✅ |
-| Daily briefings (`aja briefing`) | ✅ | ✅ | ✅ | ✅ |
-| Natural reminders (`/reminders`) | ✅ | ✅ | ✅ | ✅ |
-| Obsidian / Vault memory (`AJA_VAULT_PATH`) | ✅ | ✅ | ✅ | ✅ |
-| Google Calendar sync *(config/programmatic)* | ✅ | ✅ | ✅ | ✅ |
-| Web research w/ citations | ✅ | ✅ | ✅ | ✅ |
-| Shell / code missions (guarded) | ✅ | ✅ | ✅ | ✅ |
-| Browser automation (Playwright) | ✅ | ✅ | ✅ | ✅ |
+| Conversational assistant & mission launch | ✅ | ✅ | 🔜 | ✅ |
+| Daily briefings (`aja briefing`) | ✅ | ✅ | 🔜 | ✅ |
+| Natural reminders (`/reminders`) | ✅ | ✅ | 🔜 | ✅ |
+| Obsidian / Vault memory (`AJA_VAULT_PATH`) | ✅ | ✅ | 🔜 | ✅ |
+| Google Calendar sync *(config/programmatic)* | ✅ | ✅ | 🔜 | ✅ |
+| Web research w/ citations | ✅ | ✅ | 🔜 | ✅ |
+| Shell / code missions (guarded) | ✅ | ✅ | 🔜 | ✅ |
+| Browser automation (Playwright) | ✅ | ✅ | 🔜 | ✅ |
 | Local models (`aja local` / `/local`) | ✅ | ✅ | — | ✅ |
-| Approval prompts for risky actions | ✅ | ✅ | ✅ | — |
-| Multi-host fleet handover (Arrow batons) | ✅ | ✅ | ✅ | ✅ |
+| Approval prompts for risky actions | ✅ | ✅ | 🔜 | — |
+| Multi-host fleet handover (Arrow batons) | ✅ | ✅ | 🔜 | ✅ |
 
-> 🔜 Slack adapter parity is planned — the shared approvals engine makes it straightforward.
+> 🔜 Discord and Slack adapter parity are planned (no runtime adapters yet) — the shared approvals engine makes them straightforward.
 
 ---
 
@@ -240,7 +240,7 @@ graph TD
 
     subgraph Client / Adapter Layer
         CLI[Terminal TUI / REPL / ACP]:::client
-        Gateway[Telegram & Discord Gateway]:::client
+        Gateway[Telegram Gateway]:::client
         Web[FastAPI Bridge & web/ Dashboard]:::client
     end
 
@@ -280,7 +280,7 @@ graph TD
 | **Vault & Graph Memory** | Obsidian Markdown notes + `<DATA_DIR>/temporal_graph.db` (SQLite FTS5) + LanceDB `vault_multimodal_memory` |
 | **Execution & Governance** | `ExecutionManager` in `<DATA_DIR>/executions/` & `<DATA_DIR>/workspaces/`; `execution_policy.max_timeout` defaults to `900s`; Docker mode optional (`force_docker=False` default subprocess fallback) |
 | **Rust Acceleration** | Offline `cl100k_base` tokenizer (`packages/aja-native`, PyO3 + `tiktoken-rs`); Apache Arrow IPC batons are handled by Python/PyArrow |
-| **IDE & Tool Protocols** | Native ACP stdio server (`aja acp`, `@file:`, `@symbol:`, `@diff`, `@diagnostics`) and persistent MCP client (`aja mcp`, stdio/SSE, `${ENV_VAR}` expansion, `max_token_budget` truncation) |
+| **IDE & Tool Protocols** | Native ACP stdio server (`aja acp`, `@file:`, `@symbol:`, `@diff`, `@diagnostics`) and persistent MCP client (`aja mcp`, stdio/SSE/streamable_http, `${ENV_VAR}` expansion, `max_token_budget` truncation) |
 
 ### Security Model
 
@@ -313,7 +313,7 @@ aja/
 │           ├── cognitive/        # Prompts, specialists, bi-temporal graph
 │           ├── core/             # ConversationCore & typed CoreEvent stream
 │           ├── embeddings/       # auto, onnx, llama_cpp, sentence_transformers, mock
-│           ├── gateway/          # Telegram & Discord adapters, /local controls
+│           ├── gateway/          # Telegram adapter, approvals, /local controls
 │           ├── interface/        # AJATuiApp (tui_app.py + tui_widgets/), TerminalREPL
 │           ├── memory/           # ObsidianVaultStore, vault_indexer, LanceDB vectors
 │           ├── models/           # LocalModelManager, GBNF grammars, model catalog
@@ -407,7 +407,7 @@ Key guides: [Operator Manual](docs/operator/OPERATOR.md) · [Configuration](docs
 
 ## Roadmap
 
-- **Slack adapter parity** — shared approvals engine makes this straightforward
+- **Discord & Slack adapter parity** — planned (no runtime adapter yet); shared approvals engine makes this straightforward
 - **Anthropic native conformance** — base URL registered; needs key for testing
 - **Replay viewer** — browsable UI for past mission journals
 - **Performance profiling** — real-mission benchmarks against established baselines

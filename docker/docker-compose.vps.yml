@@ -1,4 +1,4 @@
-# AJA VPS deployment — single-service profile (Telegram/Discord polling, outbound-only).
+# AJA VPS deployment — single-service profile (Telegram polling, outbound-only).
 # Usage:
 #   cp docker/.env.vps.example docker/.env   # fill in secrets, then:
 #   docker compose -f docker/docker-compose.vps.yml build
@@ -25,7 +25,7 @@ services:
       - aja-data:/data/aja
       # Minimal Node-free VPS config (switch to ../aja.json if Node/MCP tools are added):
       - ./aja.vps.json:/app/aja.json:ro
-    # Telegram/Discord adapters poll outbound; NO inbound ports published.
+    # Telegram adapter polls outbound; NO inbound ports published.
     healthcheck:
       test: ["CMD", "aja", "healthcheck", "--quick"]
       interval: 60s

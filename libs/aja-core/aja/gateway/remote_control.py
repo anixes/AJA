@@ -36,7 +36,11 @@ async def _run_local_direct_loop(
 
     p = presenter or (AJAPresenter() if not dry_run else NullPresenter())
     system_prompt = p.direct_system_prompt
-    gw = gateway or get_gateway_for_model(model)
+    if gateway is None:
+        gw, resolved_model = get_gateway_for_model(model)
+        model = resolved_model or model
+    else:
+        gw = gateway
 
     working_history: List[Dict[str, str]] = []
     if history:

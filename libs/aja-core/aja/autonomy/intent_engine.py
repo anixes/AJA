@@ -237,8 +237,20 @@ class IntentEngine:
                     # execute() performs blocking IO on-loop (LanceDB mission
                     # write, experience save, cooldown file write, report
                     # sink emit) — offload the whole sync body to a worker.
-                    await asyncio.to_thread(self.execute, intent)
-                    actions_taken += 1
+                    try:
+                        await asyncio.to_thread(self.execute, intent)
+                        actions_taken += 1
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception(
+                            "[IntentEngine] Failed executing intent '%s'; backing off.",
+                            intent.objective,
+                        )
+                        self.intent_failures[intent.objective] = (
+                            self.intent_failures.get(intent.objective, 0) + 1
+                        )
+                        await asyncio.sleep(float(getattr(self, "error_backoff_s", 5.0)))
                 else:
                     logger.info(
                         "[IntentEngine] Intent unsafe, escalating: %s", intent.objective

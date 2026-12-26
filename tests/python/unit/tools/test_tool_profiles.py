@@ -51,19 +51,33 @@ def test_tool_profile_browser_includes_code_and_browser():
 
 
 def test_tool_profile_all_returns_complete_inventory():
-    """Verify profile='all' or None returns the full tool inventory for backwards compatibility."""
-    registry = NativeToolRegistry()
-    all_schemas = registry.get_schemas(profile=ToolProfile.ALL)
-    default_schemas = registry.get_schemas()
+    """Verify profile='all' or None returns the full default tool inventory (mobile gated off)."""
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("AJA_ENABLE_MOBILE_TOOLS", None)
+        registry = NativeToolRegistry()
+        all_schemas = registry.get_schemas(profile=ToolProfile.ALL)
+        default_schemas = registry.get_schemas()
 
-    assert len(all_schemas) >= 40
-    assert len(all_schemas) == len(default_schemas)
+        assert len(all_schemas) >= 40
+        assert len(all_schemas) == len(default_schemas)
 
-    all_names = {s["function"]["name"] for s in all_schemas}
-    assert "read_file" in all_names
-    assert "mobile_send_sms" in all_names
-    assert "desktop__screenshot" in all_names
-    assert "browser__navigate" in all_names
+        all_names = {s["function"]["name"] for s in all_schemas}
+        assert "read_file" in all_names
+        assert "mobile_send_sms" not in all_names
+        assert "desktop__screenshot" in all_names
+        assert "browser__navigate" in all_names
+
+    # Explicitly opting in exposes mobile_* tools on ALL and MOBILE profiles.
+    with patch.dict(os.environ, {"AJA_ENABLE_MOBILE_TOOLS": "1"}):
+        registry_mobile = NativeToolRegistry()
+        opt_in_names = {
+            s["function"]["name"] for s in registry_mobile.get_schemas(profile=ToolProfile.ALL)
+        }
+        assert MOBILE_TOOL_NAMES.issubset(opt_in_names)
+        mobile_profile_names = {
+            s["function"]["name"] for s in registry_mobile.get_schemas(profile=ToolProfile.MOBILE)
+        }
+        assert MOBILE_TOOL_NAMES.issubset(mobile_profile_names)
 
 
 def test_tool_profile_env_var_override():

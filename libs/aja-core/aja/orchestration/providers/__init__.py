@@ -277,7 +277,7 @@ def _register_defaults() -> None:
     from aja.orchestration.providers.openai_compat import OpenAICompatAdapter
 
     for name in ("openai", "openrouter", "together", "groq", "nvidia",
-                 "llama_cpp", "ollama", "gate", "constellation"):
+                 "llama_cpp", "ollama", "lm_studio", "gate", "constellation"):
         register_adapter(name, OpenAICompatAdapter)
 
     try:
