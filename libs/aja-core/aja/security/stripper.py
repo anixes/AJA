@@ -48,9 +48,23 @@ class CommandStripper:
 
         try:
             parts = [p.strip("\"'") for p in shlex.split(self.original, posix=(os.name != "nt")) if p.strip("\"'")]
-        except ValueError:
-            parts = [p.strip("\"'") for p in self.original.split() if p.strip("\"'")]
-            self.dangerous_patterns.append("unbalanced-shell-syntax")
+        except ValueError as exc:
+            # On POSIX, Windows drive paths ending in '\' (e.g. `C:\temp\foo\`)
+            # trigger ValueError("No escaped character") under posix=True.
+            # Retry with posix=False so callers see real segment classifications.
+            if (
+                os.name != "nt"
+                and str(exc) == "No escaped character"
+                and re.search(r"[A-Za-z]:\\", self.original)
+            ):
+                try:
+                    parts = [p.strip("\"'") for p in shlex.split(self.original, posix=False) if p.strip("\"'")]
+                except ValueError:
+                    parts = [p.strip("\"'") for p in self.original.split() if p.strip("\"'")]
+                    self.dangerous_patterns.append("unbalanced-shell-syntax")
+            else:
+                parts = [p.strip("\"'") for p in self.original.split() if p.strip("\"'")]
+                self.dangerous_patterns.append("unbalanced-shell-syntax")
 
         if not parts:
             return

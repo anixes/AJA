@@ -233,47 +233,58 @@ def test_native_shell_guard_blocks_resolved_paths_without_false_positives(
 
     monkeypatch.setattr(aja_config, "DATA_DIR", data_dir)
     monkeypatch.setattr(AJAPaths, "get_vault_path", classmethod(lambda cls: vault_dir))
+    # Isolate the memory-path guard from workspace OOB policy (CI sets allow_out_of_bounds_paths=False)
+    monkeypatch.setattr(aja_config.CONFIG.swarm_settings, "allow_out_of_bounds_paths", True)
 
-    registry = NativeToolRegistry()
+    from aja.workspace.context import WorkspaceContext, workspace_scope
 
-    # Actual resolved DATA_DIR and vault_dir must be blocked (both slash styles)
-    res_data = registry.run_shell_command(f"cat {data_dir}/secret.json")
-    assert "restricted" in res_data.lower()
-
-    res_vault_fwd = registry.run_shell_command(
-        f"ls {str(vault_dir).replace(chr(92), '/')}/daily"
+    ws = WorkspaceContext(
+        id="test-wave2-shell-guard",
+        name="test-wave2-shell-guard",
+        path=tmp_path,
+        config_overrides={"allow_out_of_bounds_paths": True},
     )
-    assert "restricted" in res_vault_fwd.lower()
+    with workspace_scope(ws):
+        registry = NativeToolRegistry()
 
-    res_vault_bs = registry.run_shell_command(
-        f"dir {str(vault_dir).replace('/', chr(92))}\\daily"
-    )
-    assert "restricted" in res_vault_bs.lower()
+        # Actual resolved DATA_DIR and vault_dir must be blocked (both slash styles)
+        res_data = registry.run_shell_command(f"cat {data_dir}/secret.json")
+        assert "restricted" in res_data.lower()
 
-    # Unrelated repo and directory names must NOT be blocked by the memory guard
-    mock_run = MagicMock(return_value=SimpleNamespace(returncode=0, stdout="ok", stderr=""))
-    with patch("subprocess.run", mock_run):
-        res_repo = registry.run_shell_command("echo https://github.com/anixes/AJA.git")
-        assert "restricted" not in res_repo.lower()
-        assert res_repo == "ok"
-
-        res_other_vault = registry.run_shell_command("echo my-service/vault/config")
-        assert "restricted" not in res_other_vault.lower()
-        assert res_other_vault == "ok"
-
-        # Sibling directory sharing the same prefix must NOT be blocked
-        res_sibling = registry.run_shell_command(
-            f"echo {str(vault_dir).replace(chr(92), '/')}_backup/note.md"
+        res_vault_fwd = registry.run_shell_command(
+            f"ls {str(vault_dir).replace(chr(92), '/')}/daily"
         )
-        assert "restricted" not in res_sibling.lower()
-        assert res_sibling == "ok"
+        assert "restricted" in res_vault_fwd.lower()
 
-        # Different root ending in the same suffix must NOT be blocked
-        res_nested_other = registry.run_shell_command(
-            f"echo /other_prefix{str(vault_dir).replace(chr(92), '/')}/note.md"
+        res_vault_bs = registry.run_shell_command(
+            f"dir {str(vault_dir).replace('/', chr(92))}\\daily"
         )
-        assert "restricted" not in res_nested_other.lower()
-        assert res_nested_other == "ok"
+        assert "restricted" in res_vault_bs.lower()
+
+        # Unrelated repo and directory names must NOT be blocked by the memory guard
+        mock_run = MagicMock(return_value=SimpleNamespace(returncode=0, stdout="ok", stderr=""))
+        with patch("subprocess.run", mock_run):
+            res_repo = registry.run_shell_command("echo https://github.com/anixes/AJA.git")
+            assert "restricted" not in res_repo.lower()
+            assert res_repo == "ok"
+
+            res_other_vault = registry.run_shell_command("echo my-service/vault/config")
+            assert "restricted" not in res_other_vault.lower()
+            assert res_other_vault == "ok"
+
+            # Sibling directory sharing the same prefix must NOT be blocked
+            res_sibling = registry.run_shell_command(
+                f"echo {str(vault_dir).replace(chr(92), '/')}_backup/note.md"
+            )
+            assert "restricted" not in res_sibling.lower()
+            assert res_sibling == "ok"
+
+            # Different root ending in the same suffix must NOT be blocked
+            res_nested_other = registry.run_shell_command(
+                f"echo /other_prefix{str(vault_dir).replace(chr(92), '/')}/note.md"
+            )
+            assert "restricted" not in res_nested_other.lower()
+            assert res_nested_other == "ok"
 
 
 # ---------------------------------------------------------------------------
