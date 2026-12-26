@@ -10,6 +10,7 @@ Keeps LLMGateway strictly model-agnostic and provider-agnostic.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -17,8 +18,17 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
 
-from aja.orchestration.providers.base import LLMResponse, ToolCall
-from aja.orchestration.providers.openai_compat import OpenAICompatAdapter
+from aja.orchestration.providers.base import (
+    LLMResponse,
+    ToolCall,
+    events_from_llm_response,
+    normalize_usage,
+)
+from aja.orchestration.providers.openai_compat import (
+    OpenAICompatAdapter,
+    _accumulate_tool_call_deltas,
+    _finalize_tool_calls,
+)
 from aja.utils.redact import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -300,45 +310,41 @@ class CopilotAdapter(OpenAICompatAdapter):
             # and falls back to self.chat() on error; call _chat_ungated directly on
             # failure / responses-api models so a HALF_OPEN canary is not double-gated.
             if self._should_use_responses_api(canonical_model, messages) or tools or extra_body:
-                full_res = await self._chat_ungated(
-                    model=canonical_model,
-                    messages=messages,
-                    system=system,
-                    tools=tools,
-                    temperature=temperature,
-                    extra_body=extra_body,
-                )
-                cb_settled = True
+                try:
+                    full_res = await self._chat_ungated(
+                        model=canonical_model,
+                        messages=messages,
+                        system=system,
+                        tools=tools,
+                        temperature=temperature,
+                        extra_body=extra_body,
+                    )
+                finally:
+                    cb_settled = True
                 if full_res and full_res.content:
                     yield full_res.content
                 return
 
-            merged_messages = [
-                {"role": "system", "content": system},
-                *[
-                    {
-                        "role": m.get("role", "user"),
-                        "content": m.get("content", m.get("text", "")),
-                    }
-                    for m in (messages or [])
-                ],
-            ]
-            kwargs: Dict[str, Any] = {
-                "model": canonical_model,
-                "messages": merged_messages,
-                "stream": True,
-            }
-            if temperature is not None:
-                kwargs["temperature"] = temperature
+            kwargs = self._build_kwargs(
+                model=canonical_model,
+                messages=messages,
+                system=system,
+                temperature=temperature,
+                stream=True,
+            )
 
             for attempt in range(2):
                 yielded_any = False
                 try:
                     response_stream = await self._get_client().chat.completions.create(**kwargs)
                     async for chunk in response_stream:
-                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                            yielded_any = True
-                            yield chunk.choices[0].delta.content
+                        choices = getattr(chunk, "choices", None) or []
+                        if choices:
+                            delta = getattr(choices[0], "delta", None)
+                            content = getattr(delta, "content", None)
+                            if isinstance(content, str) and content:
+                                yielded_any = True
+                                yield content
                     if self.circuit_breaker:
                         self.circuit_breaker.record_success()
                         cb_settled = True
@@ -360,18 +366,168 @@ class CopilotAdapter(OpenAICompatAdapter):
                         "[CopilotAdapter] stream error, falling back to non-streamed chat: %s",
                         redact_secrets(str(stream_exc)),
                     )
-                    full_res = await self._chat_ungated(
-                        model=canonical_model,
-                        messages=messages,
-                        system=system,
-                        temperature=temperature,
-                    )
-                    cb_settled = True
+                    try:
+                        full_res = await self._chat_ungated(
+                            model=canonical_model,
+                            messages=messages,
+                            system=system,
+                            temperature=temperature,
+                        )
+                    finally:
+                        cb_settled = True
                     if full_res and full_res.content:
                         yield full_res.content
                     return
         except Exception as exc:
-            if _is_auth_error(exc) and self.circuit_breaker:
+            if not cb_settled and _is_auth_error(exc) and self.circuit_breaker:
+                self.circuit_breaker.record_failure()
+                cb_settled = True
+            raise
+        finally:
+            if not cb_settled and self.circuit_breaker and hasattr(self.circuit_breaker, "release_half_open_probe"):
+                self.circuit_breaker.release_half_open_probe()
+
+    async def stream_events(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Stream structured events; streams /chat/completions even with tools/extra_body."""
+        await self._gate_request()
+        canonical_model = self._normalize_copilot_model(model)
+        cb_settled = False
+        try:
+            if self._should_use_responses_api(canonical_model, messages):
+                try:
+                    full_res = await self._chat_ungated(
+                        model=canonical_model,
+                        messages=messages,
+                        system=system,
+                        tools=tools,
+                        temperature=temperature,
+                        extra_body=extra_body,
+                    )
+                finally:
+                    cb_settled = True
+                async for ev in events_from_llm_response(full_res):
+                    yield ev
+                return
+
+            kwargs = self._build_kwargs(
+                model=canonical_model,
+                messages=messages,
+                system=system,
+                tools=tools,
+                temperature=temperature,
+                extra_body=extra_body,
+                stream=True,
+                include_usage=True,
+            )
+
+            auth_retried = False
+            stream_options_retried = False
+            yielded_any = False
+            tc_acc: Dict[int, Dict[str, str]] = {}
+            usage_dict: Dict[str, int] = {}
+            finish_reason: Optional[str] = None
+
+            while True:
+                try:
+                    response_stream = await self._get_client().chat.completions.create(**kwargs)
+                    async for chunk in response_stream:
+                        chunk_usage = normalize_usage(getattr(chunk, "usage", None))
+                        if chunk_usage:
+                            usage_dict = chunk_usage
+                        choices = getattr(chunk, "choices", None) or []
+                        if not choices:
+                            continue
+                        choice0 = choices[0]
+                        fr = getattr(choice0, "finish_reason", None)
+                        if isinstance(fr, str) and fr:
+                            finish_reason = fr
+                        delta = getattr(choice0, "delta", None)
+                        if delta is None:
+                            continue
+                        reasoning = getattr(delta, "reasoning_content", None)
+                        if isinstance(reasoning, str) and reasoning:
+                            yielded_any = True
+                            yield {"type": "thinking", "delta": reasoning}
+                        content = getattr(delta, "content", None)
+                        if isinstance(content, str) and content:
+                            yielded_any = True
+                            yield {"type": "text", "delta": content}
+                        _accumulate_tool_call_deltas(getattr(delta, "tool_calls", None), tc_acc)
+                    if self.circuit_breaker:
+                        self.circuit_breaker.record_success()
+                        cb_settled = True
+                    break
+                except Exception as stream_exc:
+                    if _is_auth_error(stream_exc):
+                        old_key = self.api_key
+                        if (
+                            not auth_retried
+                            and not yielded_any
+                            and await self._refresh_auth_locked()
+                            and self.api_key != old_key
+                        ):
+                            auth_retried = True
+                            tc_acc.clear()
+                            usage_dict = {}
+                            finish_reason = None
+                            continue
+                        raise
+                    status_code = (
+                        getattr(stream_exc, "status_code", None)
+                        or getattr(stream_exc, "status", None)
+                        or getattr(getattr(stream_exc, "response", None), "status_code", None)
+                    )
+                    if (
+                        not yielded_any
+                        and not stream_options_retried
+                        and "stream_options" in kwargs
+                        and status_code == 400
+                    ):
+                        stream_options_retried = True
+                        kwargs.pop("stream_options", None)
+                        tc_acc.clear()
+                        usage_dict = {}
+                        finish_reason = None
+                        logger.debug(
+                            "[CopilotAdapter] stream_options rejected with HTTP 400; retrying without stream_options"
+                        )
+                        continue
+                    if yielded_any:
+                        raise
+                    logger.debug(
+                        "[CopilotAdapter] stream_events error, falling back to non-streamed chat: %s",
+                        redact_secrets(str(stream_exc)),
+                    )
+                    try:
+                        full_res = await self._chat_ungated(
+                            model=canonical_model,
+                            messages=messages,
+                            system=system,
+                            tools=tools,
+                            temperature=temperature,
+                            extra_body=extra_body,
+                        )
+                    finally:
+                        cb_settled = True
+                    async for ev in events_from_llm_response(full_res):
+                        yield ev
+                    return
+
+            if tc_acc:
+                yield {"type": "tool_call", "tool_calls": _finalize_tool_calls(tc_acc)}
+            if usage_dict:
+                yield {"type": "usage", "usage": usage_dict}
+            yield {"type": "done", "finish_reason": finish_reason}
+        except Exception as exc:
+            if not cb_settled and _is_auth_error(exc) and self.circuit_breaker:
                 self.circuit_breaker.record_failure()
                 cb_settled = True
             raise
@@ -414,7 +570,40 @@ class CopilotAdapter(OpenAICompatAdapter):
                 else:
                     input_items.append({"role": "user", "content": [{"type": "input_text", "text": str(content)}]})
             elif role in ("system", "assistant"):
-                input_items.append({"role": role, "content": [{"type": "input_text", "text": str(content)}]})
+                if content or not m.get("tool_calls"):
+                    text_str = "" if content is None else str(content)
+                    input_items.append({"role": role, "content": [{"type": "input_text", "text": text_str}]})
+                if role == "assistant" and m.get("tool_calls"):
+                    for tc in m["tool_calls"]:
+                        if not isinstance(tc, dict):
+                            continue
+                        fn = tc.get("function", {}) if isinstance(tc.get("function"), dict) else {}
+                        call_id = tc.get("id") or tc.get("call_id") or ""
+                        name = fn.get("name") or tc.get("name") or ""
+                        arguments = fn.get("arguments") if "arguments" in fn else tc.get("arguments", "{}")
+                        if not isinstance(arguments, str):
+                            arguments = json.dumps(arguments)
+                        input_items.append(
+                            {
+                                "type": "function_call",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": arguments,
+                            }
+                        )
+            elif role == "tool":
+                output_str = (
+                    ""
+                    if content is None
+                    else (content if isinstance(content, str) else json.dumps(content, default=str))
+                )
+                input_items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": m.get("tool_call_id") or m.get("call_id") or "",
+                        "output": output_str,
+                    }
+                )
 
         payload: Dict[str, Any] = {
             "model": model,
@@ -498,6 +687,7 @@ class CopilotAdapter(OpenAICompatAdapter):
                     content=resp_content,
                     tool_calls=resp_tool_calls,
                     model=model,
+                    usage=normalize_usage(data.get("usage")),
                 )
             except Exception as e:
                 if hasattr(e, "status_code") and e.status_code not in (401, 403, 429):
@@ -542,6 +732,15 @@ def _register_copilot_model_specs() -> None:
                     supports_tools=True,
                 )
             )
+        register_model_spec(
+            ModelSpec(
+                id="copilot:gpt-4.1",
+                context_window=128000,
+                max_output_tokens=4096,
+                supports_streaming=True,
+                supports_tools=True,
+            )
+        )
     except Exception:
         pass
 

@@ -35,9 +35,15 @@ from aja.gateway.client_factory import (
     llm_timeout_s,
 )
 from aja.orchestration.errors import AuthenticationError, GatewayError, _AUTH_PATTERNS
+from aja.orchestration.providers.base import events_from_llm_response, normalize_usage
+from aja.orchestration.providers.openai_compat import (
+    _accumulate_tool_call_deltas,
+    _finalize_tool_calls,
+)
 from aja.runtime.execution.activity import durable_activity
 from aja.utils.redact import redact_secrets
 import contextlib
+import inspect
 
 logger = logging.getLogger(__name__)
 
@@ -388,11 +394,15 @@ class LLMGateway:
                                 "arguments": json.dumps(fc.get("args") or {}),
                             }
                         )
+                usage = normalize_usage(data.get("usageMetadata"))
                 if tools is not None or tool_calls:
-                    return {
+                    result: Dict[str, Any] = {
                         "content": text_out,
                         "tool_calls": tool_calls,
                     }
+                    if usage:
+                        result["usage"] = usage
+                    return result
                 return text_out
         except Exception as e:
             if isinstance(e, GatewayError):
@@ -473,13 +483,17 @@ class LLMGateway:
                     retries=retries,
                 )
                 if tools is not None:
-                    return {
+                    result: Dict[str, Any] = {
                         "content": llm_resp.content or None,
                         "tool_calls": [
                             {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
                             for tc in llm_resp.tool_calls
                         ],
                     }
+                    usage = normalize_usage(getattr(llm_resp, "usage", None))
+                    if usage:
+                        result["usage"] = usage
+                    return result
                 return llm_resp.content or None
             except Exception as e:
                 exc_name = type(e).__name__
@@ -537,7 +551,7 @@ class LLMGateway:
         if tools:
             kwargs["tools"] = tools
         if extra_body:
-            kwargs.update(extra_body)
+            kwargs["extra_body"] = extra_body
 
         attempt = 0
         while attempt < retries:
@@ -560,11 +574,17 @@ class LLMGateway:
                                     "arguments": tc.function.arguments,
                                 }
                             )
-                    return {"content": choice.content or None, "tool_calls": tool_calls}
+                    result: Dict[str, Any] = {"content": choice.content or None, "tool_calls": tool_calls}
+                    usage = normalize_usage(getattr(response, "usage", None))
+                    if usage:
+                        result["usage"] = usage
+                    return result
                 return choice.content or None
             except Exception as exc:
-                status_code = getattr(exc, "status_code", None) or getattr(
-                    getattr(exc, "response", None), "status_code", None
+                status_code = (
+                    getattr(exc, "status_code", None)
+                    or getattr(exc, "status", None)
+                    or getattr(getattr(exc, "response", None), "status_code", None)
                 )
                 if status_code in (401, 403) or any(
                     re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS
@@ -625,12 +645,22 @@ class LLMGateway:
         if adapter is not None and hasattr(adapter, "stream"):
             yielded_any = False
             try:
-                async for chunk in adapter.stream(
-                    model=model,
-                    messages=messages,
-                    system=system,
-                    temperature=temperature,
-                ):
+                stream_kwargs: Dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "system": system,
+                    "temperature": temperature,
+                }
+                if extra_body is not None:
+                    try:
+                        params = inspect.signature(adapter.stream).parameters
+                        if "extra_body" in params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        ):
+                            stream_kwargs["extra_body"] = extra_body
+                    except (TypeError, ValueError):
+                        pass
+                async for chunk in adapter.stream(**stream_kwargs):
                     yielded_any = True
                     yield chunk
                 return
@@ -679,7 +709,7 @@ class LLMGateway:
         if temperature is not None:
             kwargs["temperature"] = temperature
         if extra_body:
-            kwargs.update(extra_body)
+            kwargs["extra_body"] = extra_body
 
         try:
             stream = await client.chat.completions.create(**kwargs)
@@ -691,8 +721,10 @@ class LLMGateway:
                     if content:
                         yield content
         except Exception as exc:
-            status_code = getattr(exc, "status_code", None) or getattr(
-                getattr(exc, "response", None), "status_code", None
+            status_code = (
+                getattr(exc, "status_code", None)
+                or getattr(exc, "status", None)
+                or getattr(getattr(exc, "response", None), "status_code", None)
             )
             if status_code in (401, 403) or any(
                 re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS
@@ -705,6 +737,181 @@ class LLMGateway:
                 ) from exc
             logger.error("[Gateway Facade] Direct client stream failed: %s", redact_secrets(str(exc)))
             raise
+
+    async def chat_stream_events(
+        self,
+        model: str,
+        messages: Any = None,
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+        *,
+        prompt: Any = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Stream structured dict events from adapter.stream_events or AsyncOpenAI client."""
+        if self.provider == "google":
+            model = normalize_google_model(model)
+        elif ":" in model and model.split(":", 1)[0] == self.provider:
+            model = model.split(":", 1)[1]
+
+        norm_messages = self._normalize_prompt_to_messages(
+            messages if messages is not None else prompt
+        )
+        adapter = self._get_adapter()
+        if adapter is not None:
+            yielded_any = False
+            try:
+                if hasattr(adapter, "stream_events"):
+                    async for event in adapter.stream_events(
+                        model=model,
+                        messages=norm_messages,
+                        system=system,
+                        tools=tools,
+                        temperature=temperature,
+                        extra_body=extra_body,
+                    ):
+                        yielded_any = True
+                        yield event
+                else:
+                    llm_resp = await adapter.chat(
+                        model=model,
+                        messages=norm_messages,
+                        system=system,
+                        tools=tools,
+                        temperature=temperature,
+                        extra_body=extra_body,
+                    )
+                    async for event in events_from_llm_response(llm_resp):
+                        yielded_any = True
+                        yield event
+                return
+            except Exception as e:
+                exc_name = type(e).__name__
+                if exc_name in ("TOSAcknowledgmentRequiredError", "CircuitBreakerOpenError"):
+                    logger.error(
+                        "[Gateway Facade] %s stream_events error (%s): %s",
+                        self.provider,
+                        exc_name,
+                        redact_secrets(str(e)),
+                    )
+                    raise
+                status_code = (
+                    getattr(e, "status_code", None)
+                    or getattr(e, "status", None)
+                    or getattr(getattr(e, "response", None), "status_code", None)
+                )
+                if status_code in (401, 403) or any(
+                    re.search(pat, str(e).lower()) for pat in _AUTH_PATTERNS
+                ):
+                    if self.provider == "copilot":
+                        logger.error(
+                            "[Gateway Facade] Copilot stream_events authentication failed (%s): %s",
+                            status_code or "auth",
+                            redact_secrets(str(e)),
+                        )
+                    raise AuthenticationError(
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(e))}",
+                        model=model,
+                        status_code=status_code or 401,
+                        cause=e,
+                    ) from e
+                if yielded_any:
+                    raise
+                logger.debug(
+                    "[Gateway Facade] Adapter stream_events failed (%s), trying direct client stream",
+                    e,
+                )
+
+        # Fallback to direct OpenAI-compatible client stream
+        client = self._get_openai_client()
+        full_messages = [{"role": "system", "content": system}, *norm_messages]
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "messages": full_messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if tools is not None:
+            kwargs["tools"] = tools
+        if extra_body is not None:
+            kwargs["extra_body"] = extra_body
+
+        yielded_any = False
+        stream_options_retried = False
+        tc_acc: Dict[int, Dict[str, str]] = {}
+        usage_dict: Dict[str, int] = {}
+        finish_reason: Optional[str] = None
+
+        while True:
+            try:
+                stream = await client.chat.completions.create(**kwargs)
+                async for chunk in stream:
+                    chunk_usage = normalize_usage(getattr(chunk, "usage", None))
+                    if chunk_usage:
+                        usage_dict = chunk_usage
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    choice0 = choices[0]
+                    fr = getattr(choice0, "finish_reason", None)
+                    if isinstance(fr, str) and fr:
+                        finish_reason = fr
+                    delta = getattr(choice0, "delta", None)
+                    if delta is None:
+                        continue
+                    reasoning = getattr(delta, "reasoning_content", None)
+                    if isinstance(reasoning, str) and reasoning:
+                        yielded_any = True
+                        yield {"type": "thinking", "delta": reasoning}
+                    content = getattr(delta, "content", None)
+                    if isinstance(content, str) and content:
+                        yielded_any = True
+                        yield {"type": "text", "delta": content}
+                    _accumulate_tool_call_deltas(getattr(delta, "tool_calls", None), tc_acc)
+                break
+            except Exception as exc:
+                status_code = (
+                    getattr(exc, "status_code", None)
+                    or getattr(exc, "status", None)
+                    or getattr(getattr(exc, "response", None), "status_code", None)
+                )
+                if status_code in (401, 403) or any(
+                    re.search(pat, str(exc).lower()) for pat in _AUTH_PATTERNS
+                ):
+                    raise AuthenticationError(
+                        f"Authentication failed for {self.provider} ({status_code or 'auth'}): {redact_secrets(str(exc))}",
+                        model=model,
+                        status_code=status_code or 401,
+                        cause=exc,
+                    ) from exc
+                if (
+                    not yielded_any
+                    and not stream_options_retried
+                    and "stream_options" in kwargs
+                    and status_code == 400
+                ):
+                    stream_options_retried = True
+                    kwargs.pop("stream_options", None)
+                    tc_acc.clear()
+                    usage_dict = {}
+                    finish_reason = None
+                    continue
+                if yielded_any:
+                    raise
+                logger.error(
+                    "[Gateway Facade] Direct client stream_events failed: %s",
+                    redact_secrets(str(exc)),
+                )
+                raise
+
+        if tc_acc:
+            yield {"type": "tool_call", "tool_calls": _finalize_tool_calls(tc_acc)}
+        if usage_dict:
+            yield {"type": "usage", "usage": usage_dict}
+        yield {"type": "done", "finish_reason": finish_reason}
 
     @durable_activity("llm.embed")
     async def embed(self, model: str, text: str) -> List[float]:

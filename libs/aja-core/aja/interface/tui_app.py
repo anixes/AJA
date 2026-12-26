@@ -1137,6 +1137,7 @@ class AJATuiApp(App):
                 self._active_thinking_block = None
             if self._active_assistant_msg:
                 self._active_assistant_msg.flush()
+                self._active_assistant_msg = None
 
             tool_call_id = (
                 getattr(ev, "call_id", None)

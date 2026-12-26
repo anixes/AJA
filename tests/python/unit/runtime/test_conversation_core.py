@@ -458,6 +458,83 @@ def test_classify_deterministic_fast_paths():
         assert result.type == expected, f"{text!r} -> {result.type}, want {expected}"
 
 
+@pytest.mark.anyio
+async def test_chat_true_streaming_skips_posthoc_chunking_and_dedups_thinking():
+    class StreamingGateway:
+        def __init__(self):
+            self.turn = 0
+            self.chat_called = False
+
+        async def chat(self, **kwargs):
+            self.chat_called = True
+            raise AssertionError("chat() should not be called for streaming gateway")
+
+        async def chat_stream_events(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                yield {"type": "text", "delta": "<thi"}
+                yield {"type": "text", "delta": "nk>check clock</th"}
+                yield {"type": "text", "delta": "ink>\nHold on"}
+                yield {
+                    "type": "tool_call",
+                    "tool_calls": [{"id": "c1", "name": "echo_tool", "arguments": '{"x": 1}'}],
+                }
+                yield {"type": "usage", "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}}
+                yield {"type": "done", "finish_reason": "tool_calls"}
+            else:
+                yield {"type": "text", "delta": "Alpha beta gamma delta epsilon."}
+                yield {"type": "usage", "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}}
+                yield {"type": "done", "finish_reason": "stop"}
+
+    gw = StreamingGateway()
+    core = make_core(gateway=gw)
+    events = await drain(core, msg("tell me something"))
+
+    assert not gw.chat_called
+    deltas = [e.text for e in events if isinstance(e, Delta)]
+    # Exact streamed chunks (not re-split into 3-word chunks)
+    assert deltas == ["Hold on", "Alpha beta gamma delta epsilon."]
+
+    # Chronological order: Delta -> ToolStarted -> ToolFinished -> Delta -> Final
+    first_delta = next(i for i, e in enumerate(events) if isinstance(e, Delta))
+    tool_start = next(i for i, e in enumerate(events) if isinstance(e, ToolStarted))
+    tool_end = next(i for i, e in enumerate(events) if isinstance(e, ToolFinished))
+    last_delta = max(i for i, e in enumerate(events) if isinstance(e, Delta))
+    assert first_delta < tool_start < tool_end < last_delta < len(events) - 1
+
+    final_ev = events[-1]
+    assert isinstance(final_ev, Final)
+    assert final_ev.text == "Alpha beta gamma delta epsilon."
+    assert final_ev.usage is not None
+    assert final_ev.usage.total_tokens == 22
+
+
+@pytest.mark.anyio
+async def test_chat_skips_reemitting_duplicate_think_in_final_text():
+    from aja.core.events import ThinkingDelta
+
+    async def fake_loop(*args, **kwargs):
+        hooks = kwargs["hooks"]
+        hooks.on_thinking("Already streamed\n  thought", "Step 1")
+        hooks.on_delta("Clean answer.")
+        return {
+            "status": "completed",
+            "result": "<think>Already streamed thought</think>\nClean answer.",
+        }
+
+    core = make_core()
+    with pytest.MonkeyPatch.context() as mp:
+        import aja.orchestration.direct_loop
+        mp.setattr(aja.orchestration.direct_loop, "run_direct_loop", fake_loop)
+        events = await drain(core, msg("hello"))
+
+    thinkings = [e for e in events if isinstance(e, ThinkingDelta)]
+    assert len(thinkings) == 1
+    assert thinkings[0].text == "Already streamed\n  thought"
+    assert [e.text for e in events if isinstance(e, Delta)] == ["Clean answer."]
+    assert events[-1].text == "Clean answer."
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
 

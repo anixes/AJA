@@ -813,9 +813,22 @@ class ConversationCore:
             queue.put_nowait(ToolStarted(name="shell", args_summary=cmd[:200]))
             queue.put_nowait(ToolFinished(name="shell", success=bool(success), output=out_preview))
 
+        streamed_any = False
+        streamed_thinking_any = False
+        streamed_thinking_parts: List[str] = []
+
         def _on_thinking(text: str, title: Optional[str] = None):
-            if text and text.strip():
+            nonlocal streamed_thinking_any
+            if text and (text.strip() or streamed_thinking_any):
+                streamed_thinking_any = True
+                streamed_thinking_parts.append(text)
                 queue.put_nowait(ThinkingDelta(text=text, title=title or "Reasoning"))
+
+        def _on_delta(chunk: str):
+            nonlocal streamed_any
+            if chunk:
+                streamed_any = True
+                queue.put_nowait(Delta(text=chunk))
 
         from aja.orchestration.direct_loop import DirectLoopHooks
 
@@ -825,6 +838,7 @@ class ConversationCore:
             on_synthesis=None,
             on_quota_exceeded=None,
             on_thinking=_on_thinking,
+            on_delta=_on_delta,
         )
         outcome: Dict[str, Any] = {}
         history = session["_working_history"]
@@ -919,15 +933,19 @@ class ConversationCore:
                     break
 
         # Extract and emit unparsed <think> blocks if present in final text
+        # (skip re-emitting content already streamed via on_thinking)
         if final_text and "<think>" in final_text:
             think_match = re.search(r"<think>(.*?)(?:</think>|$)", final_text, flags=re.DOTALL)
             if think_match:
                 th_text = think_match.group(1).strip()
-                if th_text:
+                th_norm = re.sub(r"\s+", " ", th_text).strip()
+                streamed_norm = re.sub(r"\s+", " ", "".join(streamed_thinking_parts)).strip()
+                already_emitted = streamed_thinking_any and bool(th_norm) and th_norm in streamed_norm
+                if th_text and not already_emitted:
                     yield ThinkingDelta(text=th_text, title="Thought Process")
                 final_text = re.sub(r"<think>.*?(?:</think>|$)", "", final_text, flags=re.DOTALL).strip()
 
-        if final_text:
+        if final_text and not streamed_any:
             words = re.findall(r"\S+|\s+", final_text)
             chunk_size = 3
             for i in range(0, len(words), chunk_size):

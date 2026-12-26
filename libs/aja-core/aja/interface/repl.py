@@ -515,6 +515,7 @@ class TerminalREPL:
             with contextlib.suppress(Exception):
                 self._live.stop()
             self._live = None
+        self._stream_parts.clear()
         if self._needs_newline:
             self._console.print()
             self._needs_newline = False

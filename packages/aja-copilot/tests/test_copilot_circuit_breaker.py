@@ -917,3 +917,432 @@ class TestCopilotAdapterCircuitBreakerIntegration:
         asyncio.run(_use())
         asyncio.run(_use())
         assert cb.state == CircuitState.CLOSED
+
+
+class TestCopilotStreamingEventsAndResponsesApi:
+    """Tests for CopilotAdapter.stream_events, multi-turn tool messages, and /v1/responses."""
+
+    @pytest.mark.anyio
+    async def test_stream_preserves_tool_calls_and_tool_call_id(self):
+        from types import SimpleNamespace
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+        messages = [
+            {"role": "user", "content": "run ping"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "tc1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tc1", "content": "pong"},
+        ]
+
+        async def _stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="done"))])
+
+        create_mock = AsyncMock(return_value=_stream())
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock))
+        )
+        with patch.object(adapter, "_get_client", return_value=fake_client):
+            chunks = [c async for c in adapter.stream(model="copilot:gpt-4o", messages=messages)]
+
+        assert chunks == ["done"]
+        sent = create_mock.await_args.kwargs["messages"]
+        assert sent[2]["tool_calls"][0]["id"] == "tc1"
+        assert sent[3]["tool_call_id"] == "tc1"
+
+    @pytest.mark.anyio
+    async def test_stream_events_streams_chat_completions_with_tools_and_extra_body(self):
+        from types import SimpleNamespace
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+        tools = [{"type": "function", "function": {"name": "ping", "parameters": {}}}]
+
+        async def _stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            reasoning_content="think ",
+                            content="ok ",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    index=0,
+                                    id="c1",
+                                    function=SimpleNamespace(name="ping", arguments='{"a":'),
+                                )
+                            ],
+                        ),
+                        finish_reason=None,
+                    )
+                ],
+                usage=None,
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            reasoning_content=None,
+                            content=None,
+                            tool_calls=[
+                                SimpleNamespace(
+                                    index=0,
+                                    id=None,
+                                    function=SimpleNamespace(name=None, arguments="1}"),
+                                )
+                            ],
+                        ),
+                        finish_reason="tool_calls",
+                    )
+                ],
+                usage=None,
+            )
+            yield SimpleNamespace(
+                choices=[],
+                usage=SimpleNamespace(prompt_tokens=8, completion_tokens=4, total_tokens=12),
+            )
+
+        create_mock = AsyncMock(return_value=_stream())
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock))
+        )
+        with (
+            patch.object(adapter, "_get_client", return_value=fake_client),
+            patch.object(adapter, "_chat_ungated", side_effect=AssertionError("must stream directly")),
+        ):
+            events = [
+                ev
+                async for ev in adapter.stream_events(
+                    model="copilot:gpt-4o",
+                    messages=[{"role": "user", "content": "hi"}],
+                    tools=tools,
+                    extra_body={"seed": 42},
+                )
+            ]
+
+        assert events == [
+            {"type": "thinking", "delta": "think "},
+            {"type": "text", "delta": "ok "},
+            {
+                "type": "tool_call",
+                "tool_calls": [{"id": "c1", "name": "ping", "arguments": '{"a":1}'}],
+            },
+            {
+                "type": "usage",
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            },
+            {"type": "done", "finish_reason": "tool_calls"},
+        ]
+        kw = create_mock.await_args.kwargs
+        assert kw["tools"] == tools
+        assert kw["extra_body"] == {"seed": 42}
+        assert kw["stream_options"] == {"include_usage": True}
+
+    @pytest.mark.anyio
+    async def test_stream_events_responses_api_and_tool_role_usage_translation(self):
+        from aja_copilot.adapter import CopilotAdapter
+
+        adapter = CopilotAdapter(api_key="test-key")
+        captured = {}
+
+        class _FakeResp:
+            status = 200
+
+            async def json(self):
+                return {
+                    "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "result text"}]},
+                    ],
+                    "usage": {"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
+                }
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        def _fake_post(url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            return _FakeResp()
+
+        fake_session = MagicMock()
+        fake_session.post = MagicMock(side_effect=_fake_post)
+
+        messages = [
+            {"role": "user", "content": "use tool"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "fc_1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "fc_1", "content": "pong"},
+        ]
+
+        with patch.object(adapter, "_get_http_session", new_callable=AsyncMock, return_value=fake_session):
+            events = [
+                ev
+                async for ev in adapter.stream_events(
+                    model="copilot:claude-3.5-sonnet",
+                    messages=messages,
+                )
+            ]
+
+        assert captured["url"].endswith("/v1/responses")
+        assert captured["json"]["input"][1] == {
+            "type": "function_call",
+            "call_id": "fc_1",
+            "name": "ping",
+            "arguments": "{}",
+        }
+        assert captured["json"]["input"][2] == {
+            "type": "function_call_output",
+            "call_id": "fc_1",
+            "output": "pong",
+        }
+        assert events == [
+            {"type": "text", "delta": "result text"},
+            {
+                "type": "usage",
+                "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+            },
+            {"type": "done", "finish_reason": "stop"},
+        ]
+
+    @pytest.mark.anyio
+    async def test_stream_events_auth_refresh_400_retry_and_canary_settlement(self):
+        from types import SimpleNamespace
+        from aja_copilot.adapter import CopilotAdapter
+
+        # 1. Single 401 refresh before first yield succeeds and closes HALF_OPEN canary
+        adapter = CopilotAdapter(api_key="old-key")
+        adapter.circuit_breaker._failure_threshold = 1
+        adapter.circuit_breaker._recovery_timeout = 0.02
+        adapter.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+        exc_400 = RuntimeError("stream_options unsupported")
+        setattr(exc_400, "status_code", 400)
+
+        async def _ok_stream():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"), finish_reason="stop")],
+                usage=None,
+            )
+
+        create_mock = AsyncMock(side_effect=[exc_401, exc_400, _ok_stream()])
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock))
+        )
+
+        async def _fake_refresh():
+            adapter.api_key = "fresh-key"
+            return True
+
+        with (
+            patch.object(adapter, "_get_client", return_value=fake_client),
+            patch.object(adapter, "_refresh_auth_locked", side_effect=_fake_refresh) as refresh_mock,
+        ):
+            events = [
+                ev
+                async for ev in adapter.stream_events(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+            ]
+
+        assert events == [
+            {"type": "text", "delta": "ok"},
+            {"type": "done", "finish_reason": "stop"},
+        ]
+        assert refresh_mock.call_count == 1
+        assert create_mock.call_count == 3
+        assert "stream_options" not in create_mock.call_args_list[2].kwargs
+        assert adapter.circuit_breaker.state == CircuitState.CLOSED
+
+        # 2. Partial yield error releases HALF_OPEN canary and does NOT refresh or double-reply
+        adapter.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+
+        async def _partial_fail():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="half"), finish_reason=None)],
+                usage=None,
+            )
+            err = RuntimeError("boom")
+            setattr(err, "status_code", 500)
+            raise err
+
+        partial_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=_partial_fail())))
+        )
+        with (
+            patch.object(adapter, "_get_client", return_value=partial_client),
+            patch.object(adapter, "_refresh_auth_locked", new_callable=AsyncMock) as refresh_mock2,
+            patch.object(adapter, "_chat_ungated", new_callable=AsyncMock) as fallback_mock,
+        ):
+            with pytest.raises(RuntimeError, match="boom"):
+                _ = [
+                    ev
+                    async for ev in adapter.stream_events(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": "hi"}],
+                    )
+                ]
+            refresh_mock2.assert_not_called()
+            fallback_mock.assert_not_called()
+        assert adapter.circuit_breaker.state == CircuitState.HALF_OPEN
+        assert adapter.circuit_breaker._half_open_probe_in_flight is False
+
+        # 3. Auth failure inside _chat_ungated fallback is NOT double-counted
+        adapter2 = CopilotAdapter(api_key="bad-key")
+        err_500 = RuntimeError("no stream")
+        setattr(err_500, "status_code", 500)
+        err_401_fb = RuntimeError("Unauthorized")
+        setattr(err_401_fb, "status_code", 401)
+        fail_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(side_effect=err_500)))
+        )
+        with (
+            patch.object(adapter2, "_get_client", return_value=fail_client),
+            patch.object(type(adapter2).__mro__[1], "chat", new_callable=AsyncMock, side_effect=err_401_fb),
+        ):
+            with pytest.raises(RuntimeError, match="Unauthorized"):
+                _ = [
+                    ev
+                    async for ev in adapter2.stream_events(
+                        model="gpt-4o",
+                        messages=[{"role": "user", "content": "hi"}],
+                    )
+                ]
+        assert adapter2.circuit_breaker._consecutive_failures == 1
+
+    @pytest.mark.anyio
+    async def test_stream_events_edge_cases_auth_refresh_and_midstream_cancel(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from aja_copilot.adapter import CopilotAdapter
+
+        # 1. Auth error on second attempt after refresh raises & records 1 failure
+        adapter = CopilotAdapter(api_key="old-key")
+        exc_401 = RuntimeError("Unauthorized")
+        setattr(exc_401, "status_code", 401)
+        create_mock = AsyncMock(side_effect=[exc_401, exc_401])
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock))
+        )
+
+        async def _change_key():
+            adapter.api_key = "new-key"
+            return True
+
+        with (
+            patch.object(adapter, "_get_client", return_value=fake_client),
+            patch.object(adapter, "_refresh_auth_locked", side_effect=_change_key) as refresh_mock,
+        ):
+            with pytest.raises(RuntimeError, match="Unauthorized"):
+                _ = [ev async for ev in adapter.stream_events(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])]
+        assert refresh_mock.call_count == 1
+        assert create_mock.call_count == 2
+        assert adapter.circuit_breaker._consecutive_failures == 1
+
+        # 2. _refresh_auth_locked returning True with unchanged api_key does not retry
+        adapter2 = CopilotAdapter(api_key="same-key")
+        create_mock2 = AsyncMock(side_effect=[exc_401])
+        fake_client2 = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock2))
+        )
+        with (
+            patch.object(adapter2, "_get_client", return_value=fake_client2),
+            patch.object(adapter2, "_refresh_auth_locked", new_callable=AsyncMock, return_value=True) as refresh_mock2,
+        ):
+            with pytest.raises(RuntimeError, match="Unauthorized"):
+                _ = [ev async for ev in adapter2.stream_events(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])]
+        assert refresh_mock2.call_count == 1
+        assert create_mock2.call_count == 1
+        assert adapter2.circuit_breaker._consecutive_failures == 1
+
+        # 3. Consumer cancelling/closing generator mid-stream releases HALF_OPEN probe
+        adapter3 = CopilotAdapter(api_key="test-key")
+        adapter3.circuit_breaker._failure_threshold = 1
+        adapter3.circuit_breaker._recovery_timeout = 0.02
+        adapter3.circuit_breaker.record_failure()
+        await asyncio.sleep(0.03)
+
+        async def _two_chunks():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="first"), finish_reason=None)], usage=None)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="second"), finish_reason="stop")], usage=None)
+
+        cancel_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=_two_chunks())))
+        )
+        with patch.object(adapter3, "_get_client", return_value=cancel_client):
+            agen = adapter3.stream_events(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])
+            first_ev = await agen.__anext__()
+            assert first_ev == {"type": "text", "delta": "first"}
+            assert adapter3.circuit_breaker._half_open_probe_in_flight is True
+            await agen.aclose()
+        assert adapter3.circuit_breaker.state == CircuitState.HALF_OPEN
+        assert adapter3.circuit_breaker._half_open_probe_in_flight is False
+
+        # 4. HTTP 400 via .status attr (aiohttp-style) retries without stream_options
+        err_400 = RuntimeError("bad stream_options")
+        setattr(err_400, "status", 400)
+
+        async def _ok_stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"), finish_reason="stop")], usage=None)
+
+        create_400 = AsyncMock(side_effect=[err_400, _ok_stream()])
+        client_400 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_400)))
+        with patch.object(adapter3, "_get_client", return_value=client_400):
+            evs = [ev async for ev in adapter3.stream_events(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])]
+        assert evs == [{"type": "text", "delta": "ok"}, {"type": "done", "finish_reason": "stop"}]
+        assert create_400.call_count == 2
+        assert "stream_options" not in create_400.call_args_list[1].kwargs
+
+        # 5. _chat_responses_api handles None/non-JSON-serializable tool content and None assistant content
+        captured = {}
+
+        class _FakeResp:
+            status = 200
+
+            async def json(self):
+                return {"output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}]}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        def _fake_post(url, json=None, headers=None):
+            captured["json"] = json
+            return _FakeResp()
+
+        fake_session = MagicMock()
+        fake_session.post = MagicMock(side_effect=_fake_post)
+        with patch.object(adapter, "_get_http_session", new_callable=AsyncMock, return_value=fake_session):
+            _ = [
+                ev
+                async for ev in adapter.stream_events(
+                    model="copilot:claude-3.5-sonnet",
+                    messages=[
+                        {"role": "assistant", "content": None, "tool_calls": []},
+                        {"role": "tool", "tool_call_id": "tc_none", "content": None},
+                        {"role": "tool", "tool_call_id": "tc_path", "content": {"p": Path("foo.py")}},
+                    ],
+                )
+            ]
+        assert captured["json"]["input"][0]["content"][0]["text"] == ""
+        assert captured["json"]["input"][1] == {"type": "function_call_output", "call_id": "tc_none", "output": ""}
+        assert captured["json"]["input"][2] == {"type": "function_call_output", "call_id": "tc_path", "output": '{"p": "foo.py"}'}

@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
 
-from aja.orchestration.providers.base import LLMResponse, ToolCall
+from aja.orchestration.providers.base import LLMResponse, ProviderAdapter, ToolCall
 from aja.utils.redact import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def _normalize_model(model: str) -> str:
     return _MODEL_ALIASES.get(model, model)
 
 
-class GoogleAdapter:
+class GoogleAdapter(ProviderAdapter):
     """ProviderAdapter for Google Gemini (generativelanguage REST API)."""
 
     provider_name = "google"

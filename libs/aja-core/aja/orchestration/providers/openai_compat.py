@@ -22,7 +22,12 @@ try:
 except ImportError:  # pragma: no cover - openai is a core dep, defensive only
     AsyncOpenAI = None
 
-from aja.orchestration.providers.base import LLMResponse, ToolCall
+from aja.orchestration.providers.base import (
+    LLMResponse,
+    ToolCall,
+    events_from_llm_response,
+    normalize_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +66,48 @@ from aja.gateway.client_factory import (
     backoff_sleep as _backoff_sleep,
     get_async_openai_client,
 )
+
+
+def _accumulate_tool_call_deltas(
+    tc_deltas: Any, tc_acc: Dict[int, Dict[str, str]]
+) -> None:
+    """Merge streaming OpenAI tool_call delta fragments keyed by index."""
+    if not tc_deltas:
+        return
+    try:
+        items = enumerate(tc_deltas)
+    except TypeError:
+        return
+    for pos, tc_delta in items:
+        raw_idx = getattr(tc_delta, "index", None)
+        idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else pos
+        entry = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+        tc_id = getattr(tc_delta, "id", None)
+        if isinstance(tc_id, str) and tc_id:
+            entry["id"] = tc_id
+        fn = getattr(tc_delta, "function", None)
+        if fn is not None:
+            fn_name = getattr(fn, "name", None)
+            if isinstance(fn_name, str) and fn_name:
+                if not entry["name"]:
+                    entry["name"] = fn_name
+                elif fn_name != entry["name"]:
+                    entry["name"] += fn_name
+            fn_args = getattr(fn, "arguments", None)
+            if isinstance(fn_args, str) and fn_args:
+                entry["arguments"] += fn_args
+
+
+def _finalize_tool_calls(tc_acc: Dict[int, Dict[str, str]]) -> List[Dict[str, str]]:
+    """Return accumulated tool calls ordered by stream index."""
+    return [
+        {
+            "id": tc_acc[i]["id"] or f"call_{i}",
+            "name": tc_acc[i]["name"],
+            "arguments": tc_acc[i]["arguments"] or "{}",
+        }
+        for i in sorted(tc_acc)
+    ]
 
 
 class OpenAICompatAdapter:
@@ -127,17 +174,13 @@ class OpenAICompatAdapter:
 
     # ----------------------------------------------------------------- chat
 
-    async def chat(
+    def _build_messages(
         self,
-        model: str,
         messages: List[Dict[str, Any]],
         system: str = "You are a helpful assistant.",
-        tools: Optional[List[Dict[str, Any]]] = None,
-        temperature: Optional[float] = None,
-        extra_body: Optional[Dict[str, Any]] = None,
-        retries: int = 1,
-    ) -> LLMResponse:
-        merged_messages = [
+    ) -> List[Dict[str, Any]]:
+        """Build OpenAI-compatible message list preserving tool_calls and tool_call_id."""
+        return [
             {"role": "system", "content": system},
             *[
                 {
@@ -158,9 +201,21 @@ class OpenAICompatAdapter:
             ],
         ]
 
+    def _build_kwargs(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+        stream: bool = False,
+        include_usage: bool = False,
+    ) -> Dict[str, Any]:
+        """Build chat.completions.create kwargs (including llama_cpp GBNF grammar)."""
         kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": merged_messages,
+            "messages": self._build_messages(messages, system=system),
         }
         if temperature is not None:
             kwargs["temperature"] = temperature
@@ -171,6 +226,7 @@ class OpenAICompatAdapter:
                 if os.getenv("AJA_LLAMA_CONSTRAIN_TOOLS", "1") == "1":
                     try:
                         from aja.models.gbnf import build_tool_call_grammar
+
                         grammar = build_tool_call_grammar(tools)
                         if kwargs.get("extra_body") is None:
                             kwargs["extra_body"] = {}
@@ -184,6 +240,31 @@ class OpenAICompatAdapter:
                 kwargs["extra_body"] = merged_extra
             else:
                 kwargs["extra_body"] = extra_body
+        if stream:
+            kwargs["stream"] = True
+            if include_usage:
+                kwargs["stream_options"] = {"include_usage": True}
+        return kwargs
+
+    async def chat(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+        retries: int = 1,
+    ) -> LLMResponse:
+        kwargs = self._build_kwargs(
+            model=model,
+            messages=messages,
+            system=system,
+            tools=tools,
+            temperature=temperature,
+            extra_body=extra_body,
+        )
+        merged_messages = kwargs["messages"]
 
         attempts = max(1, int(retries))
         attempt = 0
@@ -231,13 +312,7 @@ class OpenAICompatAdapter:
                     except Exception as e:
                         logger.debug("[llama_cpp] Fallback tool parsing exception: %s", e)
 
-                usage: Dict[str, int] = {}
-                resp_usage = getattr(response, "usage", None)
-                if resp_usage is not None:
-                    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                        value = getattr(resp_usage, field, None)
-                        if isinstance(value, int):
-                            usage[field] = value
+                usage = normalize_usage(getattr(response, "usage", None))
                 return LLMResponse(
                     content=content,
                     tool_calls=tool_calls,
@@ -245,8 +320,10 @@ class OpenAICompatAdapter:
                     usage=usage,
                 )
             except Exception as e:
-                status_code = getattr(e, "status_code", None) or getattr(
-                    getattr(e, "response", None), "status_code", None
+                status_code = (
+                    getattr(e, "status_code", None)
+                    or getattr(e, "status", None)
+                    or getattr(getattr(e, "response", None), "status_code", None)
                 )
 
                 err_str = str(e).lower()
@@ -343,40 +420,162 @@ class OpenAICompatAdapter:
         messages: List[Dict[str, Any]],
         system: str = "You are a helpful assistant.",
         temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ) -> AsyncIterator[str]:
-        merged_messages = [
-            {"role": "system", "content": system},
-            *[
-                {
-                    "role": m.get("role", "user"),
-                    "content": m.get("content", m.get("text", "")),
-                }
-                for m in (messages or [])
-            ],
-        ]
-        kwargs: Dict[str, Any] = {
-            "model": model,
-            "messages": merged_messages,
-            "stream": True,
-        }
-        if temperature is not None:
-            kwargs["temperature"] = temperature
+        kwargs = self._build_kwargs(
+            model=model,
+            messages=messages,
+            system=system,
+            temperature=temperature,
+            extra_body=extra_body,
+            stream=True,
+        )
 
+        yielded_any = False
         try:
             response_stream = await self._get_client().chat.completions.create(**kwargs)
             async for chunk in response_stream:
-                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                    yield chunk.choices[0].delta.content
+                choices = getattr(chunk, "choices", None) or []
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    content = getattr(delta, "content", None)
+                    if isinstance(content, str) and content:
+                        yielded_any = True
+                        yield content
             return
         except Exception as e:
+            if yielded_any:
+                raise
+            status_code = (
+                getattr(e, "status_code", None)
+                or getattr(e, "status", None)
+                or getattr(getattr(e, "response", None), "status_code", None)
+            )
+            if (
+                isinstance(status_code, int)
+                and status_code in (401, 403)
+                and getattr(self, "_raise_on_auth_error", False)
+            ):
+                raise
             logger.debug(
                 "[%s] stream error, falling back to non-streamed chat: %s",
                 self.provider, redact_secrets(str(e)),
             )
 
-        full_res = await self.chat(model=model, messages=messages, system=system, temperature=temperature)
+        full_res = await self.chat(
+            model=model,
+            messages=messages,
+            system=system,
+            temperature=temperature,
+            extra_body=extra_body,
+        )
         if full_res and full_res.content:
             yield full_res.content
+
+    async def stream_events(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        kwargs = self._build_kwargs(
+            model=model,
+            messages=messages,
+            system=system,
+            tools=tools,
+            temperature=temperature,
+            extra_body=extra_body,
+            stream=True,
+            include_usage=True,
+        )
+
+        yielded_any = False
+        retried_without_stream_options = False
+        tc_acc: Dict[int, Dict[str, str]] = {}
+        usage_dict: Dict[str, int] = {}
+        finish_reason: Optional[str] = None
+
+        while True:
+            try:
+                response_stream = await self._get_client().chat.completions.create(**kwargs)
+                async for chunk in response_stream:
+                    chunk_usage = normalize_usage(getattr(chunk, "usage", None))
+                    if chunk_usage:
+                        usage_dict = chunk_usage
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    choice0 = choices[0]
+                    fr = getattr(choice0, "finish_reason", None)
+                    if isinstance(fr, str) and fr:
+                        finish_reason = fr
+                    delta = getattr(choice0, "delta", None)
+                    if delta is None:
+                        continue
+                    reasoning = getattr(delta, "reasoning_content", None)
+                    if isinstance(reasoning, str) and reasoning:
+                        yielded_any = True
+                        yield {"type": "thinking", "delta": reasoning}
+                    content = getattr(delta, "content", None)
+                    if isinstance(content, str) and content:
+                        yielded_any = True
+                        yield {"type": "text", "delta": content}
+                    _accumulate_tool_call_deltas(getattr(delta, "tool_calls", None), tc_acc)
+                break
+            except Exception as e:
+                status_code = (
+                    getattr(e, "status_code", None)
+                    or getattr(e, "status", None)
+                    or getattr(getattr(e, "response", None), "status_code", None)
+                )
+                if (
+                    not yielded_any
+                    and not retried_without_stream_options
+                    and "stream_options" in kwargs
+                    and status_code == 400
+                ):
+                    retried_without_stream_options = True
+                    kwargs.pop("stream_options", None)
+                    tc_acc.clear()
+                    usage_dict = {}
+                    finish_reason = None
+                    logger.debug(
+                        "[%s] stream_options rejected with HTTP 400; retrying without stream_options",
+                        self.provider,
+                    )
+                    continue
+                if yielded_any:
+                    raise
+                if (
+                    isinstance(status_code, int)
+                    and status_code in (401, 403)
+                    and getattr(self, "_raise_on_auth_error", False)
+                ):
+                    raise
+                logger.debug(
+                    "[%s] stream_events error, falling back to non-streamed chat: %s",
+                    self.provider, redact_secrets(str(e)),
+                )
+                full_res = await self.chat(
+                    model=model,
+                    messages=messages,
+                    system=system,
+                    tools=tools,
+                    temperature=temperature,
+                    extra_body=extra_body,
+                )
+                async for ev in events_from_llm_response(full_res):
+                    yield ev
+                return
+
+        if tc_acc:
+            yield {"type": "tool_call", "tool_calls": _finalize_tool_calls(tc_acc)}
+        if usage_dict:
+            yield {"type": "usage", "usage": usage_dict}
+        yield {"type": "done", "finish_reason": finish_reason}
 
     # ---------------------------------------------------------------- close
 

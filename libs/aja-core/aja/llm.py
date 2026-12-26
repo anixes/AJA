@@ -91,7 +91,7 @@ def _choices_from_chat_result(res):
     return {"choices": [{"message": {"role": "assistant", "content": res or ""}}]}
 
 
-DEFAULT_MODEL_CHAIN = ("copilot:gpt-4o-mini", "google:gemini-2.5-flash")
+DEFAULT_MODEL_CHAIN = ("copilot:gpt-4.1", "google:gemini-2.5-flash")
 KNOWN_PROVIDERS = {
     "google", "gemini", "openai", "openrouter", "copilot", "anthropic",
     "gate", "constellation", "groq", "together", "nvidia", "llama_cpp", "ollama", "lm_studio"
@@ -102,7 +102,7 @@ _critic_warned = False
 def resolve_active_model_string(explicit_model: Optional[str] = None) -> str:
     """
     Resolve the canonical active model string following the 2026 unified precedence:
-    CLI (--model) > ENV (AJA_MODEL) > aja.json (active_model) > legacy models.worker > legacy models.planner > DEFAULT_MODEL_CHAIN
+    CLI (--model) > ENV (AJA_ACTIVE_MODEL/AJA_MODEL) > aja.json (active_model) > legacy models.worker > legacy models.planner > DEFAULT_MODEL_CHAIN
     """
     global _critic_warned
     # 1. CLI explicit override
@@ -110,7 +110,7 @@ def resolve_active_model_string(explicit_model: Optional[str] = None) -> str:
         return explicit_model.strip()
 
     # 2. Environment variable override
-    env_model = (os.getenv("AJA_ACTIVE_MODEL") or os.getenv("AJA_MODEL", "")).strip()
+    env_model = (os.getenv("AJA_ACTIVE_MODEL") or "").strip() or (os.getenv("AJA_MODEL") or "").strip()
     if env_model:
         return env_model
 
@@ -215,6 +215,49 @@ class ModelRouter(LLMGateway):
             tools=tools,
             extra_body=extra_body,
         )
+
+    async def chat_stream(
+        self,
+        model: Optional[str] = None,
+        prompt: Union[str, List[Dict[str, Any]]] = "",
+        system: str = "You are a helpful assistant.",
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ):
+        target_model = model or self.active_model
+        gw, resolved_name = get_gateway_for_model(target_model)
+        async for chunk in gw.chat_stream(
+            model=resolved_name,
+            prompt=prompt,
+            system=system,
+            temperature=temperature,
+            extra_body=extra_body,
+        ):
+            yield chunk
+
+    async def chat_stream_events(
+        self,
+        model: Optional[str] = None,
+        messages: Any = None,
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+        *,
+        prompt: Any = None,
+    ):
+        target_model = model or self.active_model
+        gw, resolved_name = get_gateway_for_model(target_model)
+        effective_messages = messages if messages is not None else prompt
+        async for event in gw.chat_stream_events(
+            model=resolved_name,
+            messages=effective_messages,
+            system=system,
+            tools=tools,
+            temperature=temperature,
+            extra_body=extra_body,
+        ):
+            yield event
 
     async def embed(self, texts: Union[str, List[str]]) -> List[List[float]]:
         gw, resolved_name = get_gateway_for_model(self.active_model)

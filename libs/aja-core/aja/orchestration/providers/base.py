@@ -47,6 +47,89 @@ class ModelSpec:
 
 
 
+def _read_int_field(source: Any, name: str) -> Optional[int]:
+    val = source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def normalize_usage(raw: Any) -> Dict[str, int]:
+    """Normalize provider usage payloads into prompt/completion/total token ints."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) and not any(
+        hasattr(raw, attr)
+        for attr in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "input_tokens",
+            "output_tokens",
+            "promptTokenCount",
+            "candidatesTokenCount",
+            "totalTokenCount",
+        )
+    ):
+        return {}
+
+    usage: Dict[str, int] = {}
+    prompt = _read_int_field(raw, "prompt_tokens")
+    if prompt is None:
+        prompt = _read_int_field(raw, "input_tokens")
+    if prompt is None:
+        prompt = _read_int_field(raw, "promptTokenCount")
+
+    completion = _read_int_field(raw, "completion_tokens")
+    if completion is None:
+        completion = _read_int_field(raw, "output_tokens")
+    if completion is None:
+        completion = _read_int_field(raw, "candidatesTokenCount")
+
+    total = _read_int_field(raw, "total_tokens")
+    if total is None:
+        total = _read_int_field(raw, "totalTokenCount")
+
+    if prompt is not None:
+        usage["prompt_tokens"] = prompt
+    if completion is not None:
+        usage["completion_tokens"] = completion
+    if total is not None:
+        usage["total_tokens"] = total
+    elif prompt is not None and completion is not None:
+        usage["total_tokens"] = prompt + completion
+    return usage
+
+
+async def events_from_llm_response(
+    response: Optional[LLMResponse],
+    finish_reason: Optional[str] = None,
+) -> AsyncIterator[Dict[str, Any]]:
+    """Yield normalized stream events from a completed LLMResponse."""
+    if response is not None:
+        thinking = getattr(response, "reasoning_content", None) or getattr(
+            response, "reasoning", None
+        )
+        if isinstance(thinking, str) and thinking:
+            yield {"type": "thinking", "delta": thinking}
+        if isinstance(response.content, str) and response.content:
+            yield {"type": "text", "delta": response.content}
+        if response.tool_calls:
+            yield {
+                "type": "tool_call",
+                "tool_calls": [
+                    {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+                    for tc in response.tool_calls
+                ],
+            }
+        usage = normalize_usage(response.usage)
+        if usage:
+            yield {"type": "usage", "usage": usage}
+        if finish_reason is None:
+            finish_reason = "tool_calls" if response.tool_calls else "stop"
+    yield {"type": "done", "finish_reason": finish_reason}
+
+
 @runtime_checkable
 class ProviderAdapter(Protocol):
     """Protocol every provider adapter must satisfy."""
@@ -75,6 +158,27 @@ class ProviderAdapter(Protocol):
     ) -> AsyncIterator[str]:
         """Yields content chunks as they arrive."""
         ...
+
+    async def stream_events(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        system: str = "You are a helpful assistant.",
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Yield structured stream events; default wraps self.chat()."""
+        response = await self.chat(
+            model=model,
+            messages=messages,
+            system=system,
+            tools=tools,
+            temperature=temperature,
+            extra_body=extra_body,
+        )
+        async for event in events_from_llm_response(response):
+            yield event
 
     async def close(self) -> None:
         """Release HTTP sessions/clients."""

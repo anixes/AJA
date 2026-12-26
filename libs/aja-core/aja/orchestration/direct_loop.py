@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -119,6 +120,138 @@ class DirectLoopHooks:
     """Called as ``on_thinking(text, title)`` when reasoning content or preliminary thoughts are produced."""
     on_step_start: Optional[Callable[[int, str], Any]] = None
     """Called as ``on_step_start(step_index, description)`` at the beginning of an agent turn."""
+    on_delta: Optional[Callable[[str], Any]] = None
+    """Called as ``on_delta(chunk)`` when prose tokens stream from the gateway."""
+
+
+def _has_usable_stream_events(gateway: Any) -> bool:
+    """Return True when ``gateway.chat_stream_events`` is callable and not an unconfigured mock attr."""
+    stream_fn = getattr(gateway, "chat_stream_events", None)
+    if not callable(stream_fn):
+        return False
+    # Ignore unconfigured unittest.mock placeholders (MagicMock/AsyncMock auto-attrs)
+    # so legacy test doubles with only ``gateway.chat`` configured keep working.
+    if hasattr(stream_fn, "_mock_return_value"):
+        if getattr(stream_fn, "side_effect", None) is not None:
+            return True
+        rv = getattr(stream_fn, "_mock_return_value", None)
+        return inspect.isasyncgen(rv) or (
+            hasattr(rv, "__aiter__") and not hasattr(rv, "_mock_return_value")
+        )
+    return True
+
+
+def _as_token_int(val: Any) -> Optional[int]:
+    """Return ``val`` as an int if it is a non-boolean int or float."""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return int(val)
+    return None
+
+
+def _accumulate_usage(target: Dict[str, int], raw_usage: Any) -> None:
+    """Accumulate OpenAI- or Anthropic-style token usage into ``target``."""
+    if not isinstance(raw_usage, dict):
+        return
+    prompt = _as_token_int(raw_usage.get("prompt_tokens"))
+    if prompt is None:
+        prompt = _as_token_int(raw_usage.get("input_tokens"))
+    completion = _as_token_int(raw_usage.get("completion_tokens"))
+    if completion is None:
+        completion = _as_token_int(raw_usage.get("output_tokens"))
+    total = _as_token_int(raw_usage.get("total_tokens"))
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    if prompt is not None:
+        target["prompt_tokens"] = target.get("prompt_tokens", 0) + prompt
+    if completion is not None:
+        target["completion_tokens"] = target.get("completion_tokens", 0) + completion
+    if total is not None:
+        target["total_tokens"] = target.get("total_tokens", 0) + total
+
+
+class _IncrementalThinkSplitter:
+    """Incrementally split ``<think>...</think>`` blocks across chunk boundaries.
+
+    Buffers only ambiguous tag prefixes so reasoning and prose tokens stream
+    with minimal latency.
+    """
+
+    _OPEN_TAG = "<think>"
+    _CLOSE_TAG = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+        self._has_prose = False
+        self._skip_leading_ws = False
+
+    def _emit_prose(self, text: str, out: List[Tuple[str, str]]) -> None:
+        if not text:
+            return
+        if self._skip_leading_ws:
+            stripped = text.lstrip()
+            if not stripped:
+                return
+            text = stripped
+            self._skip_leading_ws = False
+        self._has_prose = True
+        out.append(("text", text))
+
+    @staticmethod
+    def _prefix_overlap(text: str, tag: str) -> int:
+        max_len = min(len(text), len(tag) - 1)
+        for length in range(max_len, 0, -1):
+            if text.endswith(tag[:length]):
+                return length
+        return 0
+
+    def feed(self, chunk: str) -> List[Tuple[str, str]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: List[Tuple[str, str]] = []
+        while self._buf:
+            tag = self._CLOSE_TAG if self._in_think else self._OPEN_TAG
+            idx = self._buf.find(tag)
+            if idx != -1:
+                before = self._buf[:idx]
+                if before:
+                    if self._in_think:
+                        out.append(("thinking", before))
+                    else:
+                        self._emit_prose(before, out)
+                self._buf = self._buf[idx + len(tag):]
+                if self._in_think:
+                    self._in_think = False
+                    if not self._has_prose:
+                        self._skip_leading_ws = True
+                else:
+                    self._in_think = True
+                continue
+
+            overlap = self._prefix_overlap(self._buf, tag)
+            safe_len = len(self._buf) - overlap
+            if safe_len > 0:
+                safe = self._buf[:safe_len]
+                self._buf = self._buf[safe_len:]
+                if self._in_think:
+                    out.append(("thinking", safe))
+                else:
+                    self._emit_prose(safe, out)
+            break
+        return out
+
+    def flush(self) -> List[Tuple[str, str]]:
+        if not self._buf:
+            return []
+        rem = self._buf
+        self._buf = ""
+        out: List[Tuple[str, str]] = []
+        if self._in_think:
+            out.append(("thinking", rem))
+        else:
+            self._emit_prose(rem, out)
+        return out
 
 
 def _default_history_compressor(history, model=None, provider=None):
@@ -589,6 +722,9 @@ async def run_direct_loop(
 
         response = None
         turn_errors: List[Exception] = []
+        used_streaming = False
+        streamed_text_emitted = False
+        streamed_thinking_emitted = False
 
         while active_chain_idx < len(active_chain):
             current_model = active_chain[active_chain_idx]
@@ -644,13 +780,87 @@ async def run_direct_loop(
             if context_reminder and iteration == 1:
                 call_prompt.append({"role": "user", "content": context_reminder})
 
+            use_streaming = (
+                hooks.on_delta is not None
+                and not dry_run
+                and not output_contract
+                and _has_usable_stream_events(gateway)
+            )
+            used_streaming = False
+            streamed_text_emitted = False
+            streamed_thinking_emitted = False
+            stream_tool_calls: List[Any] = []
+
             try:
-                response = await gateway.chat(
-                    model=current_model,
-                    prompt=call_prompt,
-                    system=system_prompt,
-                    tools=tool_schemas,
-                )
+                if use_streaming:
+                    used_streaming = True
+                    splitter = _IncrementalThinkSplitter()
+                    stream_text_parts: List[str] = []
+                    stream_thinking_parts: List[str] = []
+                    stream_usage: Dict[str, Any] = {}
+
+                    def _emit_split_items(
+                        items: List[Tuple[str, str]],
+                        _thinking_parts: List[str] = stream_thinking_parts,
+                        _text_parts: List[str] = stream_text_parts,
+                        _iter: int = iteration,
+                    ) -> None:
+                        nonlocal streamed_text_emitted, streamed_thinking_emitted
+                        for kind, chunk in items:
+                            if not chunk:
+                                continue
+                            if kind == "thinking":
+                                _thinking_parts.append(chunk)
+                                streamed_thinking_emitted = True
+                                _dispatch_hook(hooks, "on_thinking", chunk, f"Step {_iter} Thought Process")
+                            else:
+                                _text_parts.append(chunk)
+                                streamed_text_emitted = True
+                                _dispatch_hook(hooks, "on_delta", chunk)
+
+                    async for event in gateway.chat_stream_events(
+                        model=current_model,
+                        messages=call_prompt,
+                        system=system_prompt,
+                        tools=tool_schemas,
+                    ):
+                        if not isinstance(event, dict):
+                            continue
+                        ev_type = event.get("type")
+                        if ev_type == "thinking":
+                            delta = event.get("delta") or ""
+                            if delta:
+                                stream_thinking_parts.append(delta)
+                                streamed_thinking_emitted = True
+                                _dispatch_hook(hooks, "on_thinking", delta, f"Step {iteration} Thought Process")
+                        elif ev_type == "text":
+                            delta = event.get("delta") or ""
+                            if delta:
+                                _emit_split_items(splitter.feed(delta))
+                        elif ev_type == "tool_call":
+                            tcs = event.get("tool_calls")
+                            if isinstance(tcs, list):
+                                stream_tool_calls.extend(tcs)
+                        elif ev_type == "usage":
+                            u_ev = event.get("usage")
+                            if isinstance(u_ev, dict):
+                                stream_usage.update(u_ev)
+
+                    _emit_split_items(splitter.flush())
+                    response = {
+                        "content": "".join(stream_text_parts),
+                        "tool_calls": stream_tool_calls,
+                        "reasoning": "".join(stream_thinking_parts),
+                    }
+                    if stream_usage:
+                        response["usage"] = stream_usage
+                else:
+                    response = await gateway.chat(
+                        model=current_model,
+                        prompt=call_prompt,
+                        system=system_prompt,
+                        tools=tool_schemas,
+                    )
                 break  # Successful response on current_model
             except Exception as e:
                 classified = classify_gateway_error(e, model=current_model)
@@ -658,8 +868,15 @@ async def run_direct_loop(
                 if console:
                     console.print(f"[red][Direct Mode] LLM Chat Error on {current_model}: {e}[/red]")
 
-                # Check if fallback candidate and more models exist in chain
-                if classified.is_fallback_candidate and (active_chain_idx + 1 < len(active_chain)):
+                # Never retry/fallback after partial streamed output or tool calls were emitted
+                can_fallback = not (
+                    streamed_text_emitted or streamed_thinking_emitted or stream_tool_calls
+                )
+                if (
+                    can_fallback
+                    and classified.is_fallback_candidate
+                    and (active_chain_idx + 1 < len(active_chain))
+                ):
                     from_model = current_model
                     active_chain_idx += 1
                     to_model = active_chain[active_chain_idx]
@@ -680,7 +897,11 @@ async def run_direct_loop(
                     response = "I have simulated the direct task completion successfully, Sir."
                     break
                 else:
-                    if len(active_chain) > 1 and active_chain_idx + 1 >= len(active_chain):
+                    if (
+                        can_fallback
+                        and len(active_chain) > 1
+                        and active_chain_idx + 1 >= len(active_chain)
+                    ):
                         if hooks and hooks.on_chain_exhausted:
                             try:
                                 hooks.on_chain_exhausted(active_chain, turn_errors)
@@ -701,9 +922,7 @@ async def run_direct_loop(
         elif hasattr(response, "usage"):
             u = getattr(response, "usage", None)
         if isinstance(u, dict):
-            for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                if k in u and isinstance(u[k], (int, float)):
-                    cumulative_tokens[k] = cumulative_tokens.get(k, 0) + int(u[k])
+            _accumulate_usage(cumulative_tokens, u)
 
         if isinstance(response, dict):
             content = response.get("content", "")
@@ -714,9 +933,9 @@ async def run_direct_loop(
             tool_calls = []
             reasoning = ""
 
-        # Extract <think>...</think> reasoning blocks if present
+        # Extract <think>...</think> reasoning blocks if present (already split when streaming)
         raw_text = content or ""
-        if "<think>" in raw_text:
+        if not used_streaming and "<think>" in raw_text:
             think_match = re.search(r"<think>(.*?)(?:</think>|$)", raw_text, flags=re.DOTALL)
             if think_match:
                 extracted = think_match.group(1).strip()
@@ -727,9 +946,9 @@ async def run_direct_loop(
                 if isinstance(response, dict):
                     response["content"] = content
 
-        if reasoning:
+        if reasoning and not streamed_thinking_emitted:
             _dispatch_hook(hooks, "on_thinking", reasoning, f"Step {iteration} Thought Process")
-        elif content and tool_calls:
+        elif not streamed_thinking_emitted and not streamed_text_emitted and content and tool_calls:
             # Model emitted reasoning/plan text prior to issuing tool calls
             _dispatch_hook(hooks, "on_thinking", content, f"Step {iteration} Action Plan")
 

@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
 
-from aja.orchestration.providers.base import LLMResponse, ToolCall
+from aja.orchestration.providers.base import LLMResponse, ProviderAdapter, ToolCall
 from aja.utils.redact import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ ANTHROPIC_VERSION = "2023-06-01"
 DEFAULT_MAX_TOKENS = 4096
 
 
-class AnthropicAdapter:
+class AnthropicAdapter(ProviderAdapter):
     """ProviderAdapter for Anthropic via the native Messages API."""
 
     provider_name = "anthropic"
