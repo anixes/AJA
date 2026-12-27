@@ -200,14 +200,15 @@ class Replanner:
         node.error = ""
 
     def _apply_skip(self, node: PlanNode) -> None:
-        node.status = "FAILED"
+        node.status = "SKIPPED_PERMANENT"
         node.error = f"[Replanner] Skipped after {node.attempt} attempts: {node.error}"
         print(f"[Replanner] [SKIP] Node '{node.id}' SKIPPED permanently")
 
     def _apply_decompose(self, node: PlanNode) -> None:
         """
         Heuristic decomposition: split a long task at sentence boundaries.
-        Inserts two child nodes and marks the parent COMPLETED (delegated).
+        Inserts two child nodes, marks parent as compound delegating to them,
+        and marks the parent COMPLETED (delegated).
         """
         sentences = [s.strip() for s in node.task.split(".") if s.strip()]
         if len(sentences) < 2:
@@ -216,32 +217,48 @@ class Replanner:
             node.error = ""
             return
 
+        existing_ids = {n.id for n in self.graph.nodes}
         child_a_id = f"{node.id}_part_a"
         child_b_id = f"{node.id}_part_b"
+        suffix = 1
+        while child_a_id in existing_ids or child_b_id in existing_ids:
+            child_a_id = f"{node.id}_part_a_{suffix}"
+            child_b_id = f"{node.id}_part_b_{suffix}"
+            suffix += 1
 
         child_a = PlanNode(
             id=child_a_id,
             task=sentences[0] + ".",
-            dependencies=node.dependencies,
+            dependencies=list(node.dependencies),
             strategy=node.strategy,
-            inputs=node.inputs,
+            inputs=list(node.inputs),
             outputs={},
+            preconditions=dict(node.preconditions),
+            effects={},
             dod=DoD(node.dod.success_criteria, node.dod.validation_type),
             uncertainty=node.uncertainty,
+            tool=node.tool,
+            action=node.action,
         )
         child_b = PlanNode(
             id=child_b_id,
             task=". ".join(sentences[1:]) + ".",
-            dependencies=[child_a_id] + node.dependencies,
+            dependencies=[child_a_id] + list(node.dependencies),
             strategy=node.strategy,
-            inputs=[child_a_id] + node.inputs,
-            outputs=node.outputs,
+            inputs=[child_a_id] + list(node.inputs),
+            outputs=dict(node.outputs),
+            preconditions={},
+            effects=dict(node.effects),
             dod=DoD(node.dod.success_criteria, node.dod.validation_type),
             uncertainty=node.uncertainty,
+            tool=node.tool,
+            action=node.action,
         )
 
         # Reroute successors to depend on and read inputs from child_b instead of original node
         for other in self.graph.nodes:
+            if other.id == node.id:
+                continue
             if node.id in other.dependencies:
                 other.dependencies = [
                     child_b_id if d == node.id else d for d in other.dependencies
@@ -252,6 +269,8 @@ class Replanner:
                 ]
 
         self.graph.nodes.extend([child_a, child_b])
+        node.node_type = "compound"
+        node.children = [child_a_id, child_b_id]
         node.status = "COMPLETED"   # parent delegated
         print(
             f"[Replanner] [DECOMPOSE] Node '{node.id}' decomposed -> "

@@ -1,8 +1,11 @@
 import json
+import logging
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional
 from aja.memory.manager import MemoryManager, get_memory_manager
+
+logger = logging.getLogger(__name__)
 
 class _LazyManagerProxy:
     def __getattr__(self, name: str):
@@ -62,7 +65,8 @@ def fetch_pending_tasks(limit: int = 10) -> List[Dict]:
             .where("status IN ('INTERRUPTED', 'PENDING', 'FAILED')")
             .to_list()
         )
-    except Exception:
+    except Exception as exc:
+        logger.debug("fetch_pending_tasks query failed: %s", exc)
         results = []
     # Sort in memory for correct prioritization (INTERRUPTED > PENDING > FAILED)
     priority_map = {"INTERRUPTED": 1, "PENDING": 2, "FAILED": 3}
@@ -74,7 +78,8 @@ def fetch_recent_tasks(limit: int = 10) -> List[Dict]:
     table = _manager.get_table("core_tasks")
     try:
         results = table.search().to_list()
-    except Exception:
+    except Exception as exc:
+        logger.debug("fetch_recent_tasks query failed: %s", exc)
         results = []
     results.sort(key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""), reverse=True)
     return results[:limit]

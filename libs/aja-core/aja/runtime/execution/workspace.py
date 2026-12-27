@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import ntpath
 import stat
 import shutil
 import subprocess
@@ -14,16 +15,39 @@ import contextlib
 
 logger = logging.getLogger(__name__)
 
+EXEC_WORKSPACE_MARKER = ".aja_exec_workspace"
+
+
+def _validate_session_id(session_id: str) -> str:
+    """Validate execution session IDs to prevent path traversal or drive escapes."""
+    if not isinstance(session_id, str) or not session_id or session_id != session_id.strip():
+        raise ValueError(f"Invalid execution session_id: {session_id!r}")
+    if (
+        "\x00" in session_id
+        or "/" in session_id
+        or "\\" in session_id
+        or ".." in session_id
+        or ":" in session_id
+        or session_id in {".", ".."}
+        or session_id.endswith(".")
+        or ntpath.splitdrive(session_id)[0]
+        or Path(session_id).is_absolute()
+        or Path(session_id).name != session_id
+    ):
+        raise ValueError(f"Invalid execution session_id (path characters disallowed): {session_id!r}")
+    return session_id
+
 
 class WorkspaceManager:
     """Creates isolated local execution roots and summarizes mutations."""
 
     def __init__(self, project_root: Optional[Path] = None, base_dir: Optional[Path] = None):
         self.project_root = (project_root or PROJECT_ROOT).resolve()
-        self.base_dir = (base_dir or DATA_DIR / "workspaces").resolve()
+        self.base_dir = (base_dir or DATA_DIR / "execution_workspaces").resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
     def create(self, session_id: str, mode: str = "isolated") -> WorkspaceSnapshot:
+        session_id = _validate_session_id(session_id)
         artifact_root = self.base_dir.parent / "executions" / session_id / "artifacts"
         artifact_root.mkdir(parents=True, exist_ok=True)
 
@@ -48,6 +72,7 @@ class WorkspaceManager:
         if self._can_use_worktree():
             created = self._create_worktree(execution_root)
             if created:
+                self._write_marker(execution_root, session_id)
                 return WorkspaceSnapshot(
                     session_id=session_id,
                     source_root=str(self.project_root),
@@ -57,6 +82,7 @@ class WorkspaceManager:
                 )
 
         self._copy_workspace(execution_root)
+        self._write_marker(execution_root, session_id)
         return WorkspaceSnapshot(
             session_id=session_id,
             source_root=str(self.project_root),
@@ -65,14 +91,24 @@ class WorkspaceManager:
             mode="temp_copy",
         )
 
+    def _write_marker(self, execution_root: Path, session_id: str) -> None:
+        marker_path = execution_root / EXEC_WORKSPACE_MARKER
+        try:
+            marker_path.write_text(f"{session_id}\n", encoding="utf-8")
+        except OSError as exc:
+            logger.debug("Failed writing execution workspace marker at %s: %s", marker_path, exc)
+
     def diff(self, snapshot: WorkspaceSnapshot) -> WorkspaceDiff:
         root = Path(snapshot.execution_root)
         diff_text = ""
         untracked: List[str] = []
         if snapshot.mode in {"git_worktree", "temp_copy"} and (root / ".git").exists():
             untracked_text = self._run_git(root, ["ls-files", "--others", "--exclude-standard"])
-            untracked = [line for line in untracked_text.splitlines() if line.strip()]
-            self._run_git(root, ["add", "-A"])
+            untracked = [
+                line for line in untracked_text.splitlines()
+                if line.strip() and line.strip() != EXEC_WORKSPACE_MARKER
+            ]
+            self._run_git(root, ["add", "-A", "--", ".", f":!{EXEC_WORKSPACE_MARKER}"])
             diff_text = self._run_git(root, ["diff", "--staged", "--binary"])
 
         artifact_files = self._list_relative_files(Path(snapshot.artifact_root))
@@ -131,7 +167,13 @@ class WorkspaceManager:
             with contextlib.suppress(Exception):
                 func(path)
         for path in self.base_dir.iterdir():
-            if not path.is_dir():
+            if not path.is_dir() or path.is_symlink():
+                continue
+            is_exec_workspace = (
+                (path / EXEC_WORKSPACE_MARKER).is_file()
+                or path.name.startswith("exec-")
+            )
+            if not is_exec_workspace:
                 continue
             try:
                 shutil.rmtree(path, onerror=remove_readonly)
@@ -180,7 +222,7 @@ class WorkspaceManager:
             ignore_set = {
                 ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache", ".mypy_cache",
                 "node_modules", "target", ".pytest-tmp", ".pytest-aja",
-                ".gsd", "temp_batons", ".aja", "workspaces", "graphify-out", ".understand-anything",
+                ".gsd", "temp_batons", ".aja", "workspaces", "execution_workspaces", "graphify-out", ".understand-anything",
                 "packages", "docker", "docs", "external", "logs", "scratch", "real_world_e2e_env"
             }
             return [

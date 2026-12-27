@@ -216,7 +216,7 @@ Full reference and `aja.json` schema (`swarm_settings`): [docs/operator/CONFIGUR
 | `TELEGRAM_ALLOWED_USER_ID` | Authorized Telegram operator ID | Plural `TELEGRAM_ALLOWED_USER_IDS` also accepted; fail-safe on VPS |
 | `AJA_API_TOKEN` | FastAPI bridge bearer token | Random ephemeral token if unset; non-loopback binds refuse default token |
 | `AJA_ALLOWED_ORIGINS` | CORS origin allowlist | For FastAPI bridge / `web/` dashboard |
-| `AJA_DATA_DIR` | Runtime state root (`<DATA_DIR>`) | Holds `missions/`, `scheduler/`, `batons/`, `executions/`, `workspaces/`, `temporal_graph.db`, `security_audit.log` |
+| `AJA_DATA_DIR` | Runtime state root (`<DATA_DIR>`) | Holds `missions/`, `scheduler/`, `batons/`, `executions/`, `execution_workspaces/`, `workspaces/`, `temporal_graph.db`, `security_audit.log` |
 | `AJA_CONFIG_PATH` | Runtime JSON config path | Defaults to `aja.json` when present |
 | `AJA_CONFIG_FILE` | User TOML paths config | Defaults to `~/.aja/config.toml` |
 | `AJA_VAULT_PATH` | Obsidian vault directory | Checked before legacy `OBSIDIAN_VAULT_PATH` |
@@ -278,7 +278,7 @@ graph TD
 |-------|----------------|
 | **Journals & Replay** | Append-only `<DATA_DIR>/missions/mission_*.jsonl` and `<DATA_DIR>/scheduler/scheduler_journal.jsonl`; `MissionReducer` rebuilds state deterministically |
 | **Vault & Graph Memory** | Obsidian Markdown notes + `<DATA_DIR>/temporal_graph.db` (SQLite FTS5) + LanceDB `vault_multimodal_memory` |
-| **Execution & Governance** | `ExecutionManager` in `<DATA_DIR>/executions/` & `<DATA_DIR>/workspaces/`; `execution_policy.max_timeout` defaults to `900s`; Docker mode optional (`force_docker=False` default subprocess fallback) |
+| **Execution & Governance** | `ExecutionManager` in `<DATA_DIR>/executions/` & `<DATA_DIR>/execution_workspaces/` (`WorkspaceRegistry` remains in `<DATA_DIR>/workspaces/`); `execution_policy.max_timeout` defaults to `900s`; Docker mode optional (`force_docker=False` default subprocess fallback) |
 | **Rust Acceleration** | Offline `cl100k_base` tokenizer (`packages/aja-native`, PyO3 + `tiktoken-rs`); Apache Arrow IPC batons are handled by Python/PyArrow |
 | **IDE & Tool Protocols** | Native ACP stdio server (`aja acp`, `@file:`, `@symbol:`, `@diff`, `@diagnostics`) and persistent MCP client (`aja mcp`, stdio/SSE/streamable_http, `${ENV_VAR}` expansion, `max_token_budget` truncation) |
 

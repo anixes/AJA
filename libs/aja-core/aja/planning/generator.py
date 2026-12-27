@@ -21,7 +21,15 @@ from aja.embeddings.service import EmbeddingService
 from aja.embeddings.similarity import cosine_similarity
 
 
-def generate_candidate_plans(goal: str, state: Dict, k: int, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> List[PlanGraph]:
+def generate_candidate_plans(
+    goal: str,
+    state: Dict,
+    k: int,
+    mode: str = "default",
+    config: Optional[Dict] = None,
+    history: Optional[List[str]] = None,
+    planner_instance: Optional[Any] = None,
+) -> List[PlanGraph]:
     """
     Generate up to K candidate plans for the goal.
     Sources:
@@ -50,13 +58,18 @@ def generate_candidate_plans(goal: str, state: Dict, k: int, mode: str = "defaul
                 print(f"[Generator] Failed to instantiate method {m['id']}: {e}")
 
     # 2. If we need more candidates, generate via LLM
-    from aja.planning.planner import Planner
-    temp_planner = Planner()
-    
+    if planner_instance is not None:
+        temp_planner = planner_instance
+    else:
+        from aja.planning.planner import Planner
+        temp_planner = Planner()
+
+    base_temp = float(config["temperature"]) if (config and config.get("temperature") is not None) else 0.3
+
     attempts = 0
     while len(candidates) < k and attempts < k * 3:
-        # Increase temperature slightly for subsequent attempts to ensure diversity
-        temp = min(1.0, 0.3 + (attempts * 0.15))
+        # Honor caller temperature on attempt 0; escalate on subsequent retries for diversity
+        temp = min(1.0, base_temp + (attempts * 0.15))
         
         # Build current history to supply already generated plans to LLM to prevent duplicates
         current_history = list(history) if history else []
@@ -101,7 +114,15 @@ def generate_candidate_plans(goal: str, state: Dict, k: int, mode: str = "defaul
     return candidates[:k]
 
 
-async def generate_candidate_plans_async(goal: str, state: Dict, k: int, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> List[PlanGraph]:
+async def generate_candidate_plans_async(
+    goal: str,
+    state: Dict,
+    k: int,
+    mode: str = "default",
+    config: Optional[Dict] = None,
+    history: Optional[List[str]] = None,
+    planner_instance: Optional[Any] = None,
+) -> List[PlanGraph]:
     """
     Async mirror of generate_candidate_plans.
     Method retrieval runs in a worker thread (embedding model load is blocking);
@@ -129,13 +150,18 @@ async def generate_candidate_plans_async(goal: str, state: Dict, k: int, mode: s
             except Exception as e:
                 print(f"[Generator] Failed to instantiate method {m['id']}: {e}")
 
-    # 2. If we need more candidates, generate via LLM (fresh throwaway Planner, like sync)
-    from aja.planning.planner import Planner
-    temp_planner = Planner()
+    # 2. If we need more candidates, generate via LLM
+    if planner_instance is not None:
+        temp_planner = planner_instance
+    else:
+        from aja.planning.planner import Planner
+        temp_planner = Planner()
+
+    base_temp = float(config["temperature"]) if (config and config.get("temperature") is not None) else 0.3
 
     attempts = 0
     while len(candidates) < k and attempts < k * 3:
-        temp = min(1.0, 0.3 + (attempts * 0.15))
+        temp = min(1.0, base_temp + (attempts * 0.15))
 
         current_history = list(history) if history else []
         for c in candidates:

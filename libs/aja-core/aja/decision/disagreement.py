@@ -75,6 +75,8 @@ def is_outlier(p: PlanGraph, plans: List[PlanGraph]) -> bool:
         return False
     # Calculate average similarity to other plans
     similarities = [plan_similarity(p, other) for other in plans if other is not p]
+    if not similarities:
+        return False
     avg_sim = sum(similarities) / len(similarities)
     
     # If this plan is very dissimilar to the others (< 0.2 similarity) but others agree more

@@ -98,6 +98,10 @@ class PlanNode(BaseModel):
     error: str = ""
     attempt: int = 0
 
+    # Optional capability execution binding
+    tool: Optional[str] = None
+    action: Optional[str] = None
+
     def __init__(self, *args, **kwargs):
         if args:
             # Support legacy positional arguments from dataclass days

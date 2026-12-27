@@ -17,6 +17,26 @@ from aja.planning.models import PlanGraph
 from aja.planning.dag_validator import DAGValidator
 from aja.config import DATA_DIR
 
+def _compute_verification_scores(
+    valid: bool,
+    missing_preconditions: list,
+    conflicts: list,
+    *,
+    error: bool = False,
+) -> tuple[float, float]:
+    """Deterministically compute (state_consistency, risk_score) from verification output."""
+    if error:
+        return 0.0, 1.0
+    penalty = 0.2 * len(missing_preconditions) + 0.3 * len(conflicts)
+    state_consistency = max(0.0, round(1.0 - penalty, 3))
+    if not valid:
+        state_consistency = min(state_consistency, 0.5)
+        risk_score = min(1.0, round(max(0.7, penalty), 3))
+    else:
+        risk_score = min(1.0, round(penalty, 3))
+    return state_consistency, risk_score
+
+
 def check_constraints(plan: PlanGraph) -> bool:
     """
     Hard constraint filter.
@@ -34,14 +54,19 @@ def verify_plan(plan: PlanGraph, state: Optional[Dict[str, Any]] = None) -> Dict
     
     print(f"[Verifier] Verifying plan for goal: {plan.goal}", flush=True)
     log_path = DATA_DIR / "verifier_debug.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     
     # 1. Check hard constraints first
     validation_result = DAGValidator.validate(plan, initial_state=state)
     if not validation_result.ok:
+        conflicts = [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
+        state_consistency, risk_score = _compute_verification_scores(False, [], conflicts)
         res = {
             "valid": False,
             "missing_preconditions": [],
-            "conflicts": [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
+            "conflicts": conflicts,
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
@@ -49,7 +74,7 @@ def verify_plan(plan: PlanGraph, state: Optional[Dict[str, Any]] = None) -> Dict
             f.write(f"RESULT: REJECTED (DAG Validation Errors: {validation_result.errors})\n")
         return res
 
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8") as f:
         f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
     
     try:
@@ -88,10 +113,16 @@ Do not output any other text or markdown.
             
         data = json.loads(raw_text)
         
+        valid = bool(data.get("valid", False))
+        missing = list(data.get("missing_preconditions", []))
+        conflicts = list(data.get("conflicts", []))
+        state_consistency, risk_score = _compute_verification_scores(valid, missing, conflicts)
         res = {
-            "valid": bool(data.get("valid", False)),
-            "missing_preconditions": list(data.get("missing_preconditions", [])),
-            "conflicts": list(data.get("conflicts", []))
+            "valid": valid,
+            "missing_preconditions": missing,
+            "conflicts": conflicts,
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
         
         if not res["valid"]:
@@ -109,11 +140,15 @@ Do not output any other text or markdown.
         print(f"[Verifier] LLM Verification failed: {e}", flush=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"ERROR: {e}\n")
-        # Fallback to True to avoid infinite loops if the LLM is down, but log it.
+        state_consistency, risk_score = _compute_verification_scores(False, [], [str(e)], error=True)
+        # Fail closed on unexpected verification errors so unverified plans are not accepted.
         return {
-            "valid": True,
+            "valid": False,
             "missing_preconditions": [],
-            "conflicts": []
+            "conflicts": [f"Verification error: {e}"],
+            "error": str(e),
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
 
 async def verify_plan_async(plan: PlanGraph, state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -124,14 +159,19 @@ async def verify_plan_async(plan: PlanGraph, state: Optional[Dict[str, Any]] = N
 
     print(f"[Verifier] Verifying plan for goal: {plan.goal}", flush=True)
     log_path = DATA_DIR / "verifier_debug.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 1. Check hard constraints first
     validation_result = DAGValidator.validate(plan, initial_state=state)
     if not validation_result.ok:
+        conflicts = [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
+        state_consistency, risk_score = _compute_verification_scores(False, [], conflicts)
         res = {
             "valid": False,
             "missing_preconditions": [],
-            "conflicts": [f"Failed structural DAG validation: {e}" for e in validation_result.errors]
+            "conflicts": conflicts,
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
@@ -139,7 +179,7 @@ async def verify_plan_async(plan: PlanGraph, state: Optional[Dict[str, Any]] = N
             f.write(f"RESULT: REJECTED (DAG Validation Errors: {validation_result.errors})\n")
         return res
 
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8") as f:
         f.write(f"\n[ENTRY] Verifying plan for goal: {plan.goal}\n")
 
     try:
@@ -178,10 +218,16 @@ Do not output any other text or markdown.
 
         data = json.loads(raw_text)
 
+        valid = bool(data.get("valid", False))
+        missing = list(data.get("missing_preconditions", []))
+        conflicts = list(data.get("conflicts", []))
+        state_consistency, risk_score = _compute_verification_scores(valid, missing, conflicts)
         res = {
-            "valid": bool(data.get("valid", False)),
-            "missing_preconditions": list(data.get("missing_preconditions", [])),
-            "conflicts": list(data.get("conflicts", []))
+            "valid": valid,
+            "missing_preconditions": missing,
+            "conflicts": conflicts,
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
 
         if not res["valid"]:
@@ -199,11 +245,15 @@ Do not output any other text or markdown.
         print(f"[Verifier] LLM Verification failed: {e}", flush=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"ERROR: {e}\n")
-        # Fallback to True to avoid infinite loops if the LLM is down, but log it.
+        state_consistency, risk_score = _compute_verification_scores(False, [], [str(e)], error=True)
+        # Fail closed on unexpected verification errors so unverified plans are not accepted.
         return {
-            "valid": True,
+            "valid": False,
             "missing_preconditions": [],
-            "conflicts": []
+            "conflicts": [f"Verification error: {e}"],
+            "error": str(e),
+            "state_consistency": state_consistency,
+            "risk_score": risk_score,
         }
 
 def verify_step(node: Any, state: Dict[str, Any]) -> Dict[str, Any]:

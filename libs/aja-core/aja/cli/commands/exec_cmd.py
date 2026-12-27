@@ -15,6 +15,7 @@ def cmd_exec(args: List[str]):
     """Inspect canonical execution runtime sessions and artifacts."""
     from rich.table import Table
     from aja.runtime.execution import get_default_execution_manager
+    from aja.runtime.execution.workspace import _validate_session_id
 
     manager = get_default_execution_manager()
     subcmd = args[0].lower() if args else "list"
@@ -93,7 +94,11 @@ def cmd_exec(args: List[str]):
                 return
             session_id = latest
         else:
-            session_id = args[1]
+            try:
+                session_id = _validate_session_id(args[1])
+            except ValueError as exc:
+                print_error(str(exc))
+                return
 
         session_root = exec_root / session_id
         if not session_root.exists():
@@ -105,7 +110,11 @@ def cmd_exec(args: List[str]):
         run_replay(session_id, exec_root)
         return
 
-    session_id = args[1]
+    try:
+        session_id = _validate_session_id(args[1])
+    except ValueError as exc:
+        print_error(str(exc))
+        return
     session_root = exec_root / session_id
     if subcmd == "show":
         result_path = session_root / "result.json"

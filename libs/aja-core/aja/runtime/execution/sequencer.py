@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,37 @@ from aja.runtime.event_bus import bus
 from aja.runtime.execution.contracts import utc_now
 
 logger = logging.getLogger(__name__)
+
+
+def decode_timeline_line(line: str) -> Optional[Dict[str, Any]]:
+    """Decode a single timeline journal line.
+
+    Supports framed lines (``FRAME:<len_hex>:<crc32_hex>:<json>``) with strict
+    byte-length and CRC32 verification, as well as legacy raw JSON object lines.
+    Returns ``None`` for blank, malformed, or corrupt lines.
+    """
+    stripped = line.strip("\r\n")
+    if not stripped:
+        return None
+    try:
+        if stripped.startswith("FRAME:"):
+            parts = stripped.split(":", 3)
+            if len(parts) != 4:
+                return None
+            _, len_str, crc_str, payload = parts
+            expected_len = int(len_str, 16)
+            expected_crc = int(crc_str, 16)
+            payload_bytes = payload.encode("utf-8")
+            if len(payload_bytes) != expected_len:
+                return None
+            if (zlib.crc32(payload_bytes) & 0xFFFFFFFF) != expected_crc:
+                return None
+            data = json.loads(payload)
+        else:
+            data = json.loads(stripped)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class StreamNormalizer:
@@ -37,10 +69,12 @@ class EventSequencer:
         self.trace_id = trace_id
         self._sequence = 0
         self._epoch = 0
+        self._lock = threading.Lock()
 
     def next_epoch(self) -> None:
         """Bump the execution epoch (e.g. on shell recovery or restart)."""
-        self._epoch += 1
+        with self._lock:
+            self._epoch += 1
 
     def sequence_event(self, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Wrap and tag event with strict monotonic sequence metadata.
@@ -48,17 +82,18 @@ class EventSequencer:
         Phase 1: Every event carries ``event_schema_version`` so reducers can
         route old journals to the correct versioned reducer after upgrades.
         """
-        sequenced = {
-            "timestamp": utc_now(),
-            "event_schema_version": "1.0",  # Phase 1 — all events start at v1.0
-            "epoch": self._epoch,
-            "sequence": self._sequence,
-            "event_type": event_type,
-            "session_id": self.session_id,
-            "trace_id": self.trace_id,
-            **payload,
-        }
-        self._sequence += 1
+        with self._lock:
+            sequenced = {
+                "timestamp": utc_now(),
+                "event_schema_version": "1.0",  # Phase 1 — all events start at v1.0
+                "epoch": self._epoch,
+                "sequence": self._sequence,
+                "event_type": event_type,
+                "session_id": self.session_id,
+                "trace_id": self.trace_id,
+                **payload,
+            }
+            self._sequence += 1
         return sequenced
 
 
@@ -69,24 +104,26 @@ class TelemetryEmitter:
         self.session_root = session_root
         self.sequencer = sequencer
         self.timeline_path = session_root / "timeline.jsonl"
+        self._lock = threading.Lock()
         self.session_root.mkdir(parents=True, exist_ok=True)
 
     def emit(self, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Sequence, frame with CRC32/length prefixes, and append to execution journal."""
-        sequenced = self.sequencer.sequence_event(event_type, payload)
-        payload_str = json.dumps(sequenced, default=str)
-        
-        # Framed Log Protocol: FRAME:LENGTH:CRC32:PAYLOAD (LENGTH in UTF-8 bytes)
-        payload_bytes = payload_str.encode("utf-8")
-        length = len(payload_bytes)
-        crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
-        framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
+        with self._lock:
+            sequenced = self.sequencer.sequence_event(event_type, payload)
+            payload_str = json.dumps(sequenced, default=str)
 
-        # Append-only framed persistence
-        with open(self.timeline_path, "a", encoding="utf-8") as f:
-            f.write(framed_line)
+            # Framed Log Protocol: FRAME:LENGTH:CRC32:PAYLOAD (LENGTH in UTF-8 bytes)
+            payload_bytes = payload_str.encode("utf-8")
+            length = len(payload_bytes)
+            crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
+            framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
 
-        # Distribute dynamically onto AJA event bus
+            # Append-only framed persistence
+            with open(self.timeline_path, "a", encoding="utf-8") as f:
+                f.write(framed_line)
+
+        # Distribute dynamically onto AJA event bus outside the lock
         try:
             bus.publish(event_type, sequenced)
         except Exception as exc:
@@ -169,7 +206,9 @@ class TelemetryEmitter:
                             break
                         raise ValueError(last_seq) from exc
                 
-                data = json.loads(payload)
+                data = decode_timeline_line(line_stripped)
+                if data is None:
+                    raise ValueError(last_seq)
                 last_seq = max(last_seq, data.get("sequence", -1))
                 valid_lines.append(line_stripped)
             except ValueError as e:

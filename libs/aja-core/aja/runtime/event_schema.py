@@ -14,6 +14,11 @@ EVENT_SCHEMAS: Dict[str, Dict[str, str]] = {
     "EXECUTION_STDERR":          {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_STDERR_LINE":     {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_ERROR":           {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_STDIN_FAILED":    {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_WORKSPACE_DIFF":  {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_WORKSPACE_DIFF_FAILED": {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_WORKSPACE_CLEANED": {"introduced": "1.0", "current": "1.0"},
+    "EXECUTION_WORKSPACE_CLEANUP_FAILED": {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_SESSION_FINISHED": {"introduced": "1.0", "current": "1.0"},
     "EXECUTION_ACTIVITY":        {"introduced": "1.0", "current": "1.0"},
     
@@ -113,6 +118,14 @@ def reduce_stderr_line_noop_v1_0(session: Any, event: Dict[str, Any], context: D
     """No-op: ExecutionManager emits both EXECUTION_STDERR_LINE and EXECUTION_STDERR."""
     pass
 
+def reduce_stdin_failed_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
+    """No-op: stdin delivery failures are diagnostic telemetry events."""
+    pass
+
+def reduce_activity_v1_0(session: Any, event: Dict[str, Any], context: Dict[str, Any]) -> None:
+    """No-op: durable activity markers are tracked independently during replay."""
+    pass
+
 REDUCERS: Dict[Tuple[str, str], Callable[[Any, Dict[str, Any], Dict[str, Any]], None]] = {
     ("EXECUTION_STATE_CHANGED", "1.0"): reduce_state_changed_v1_0,
     ("EXECUTION_SESSION_CRASHED", "1.0"): reduce_session_crashed_v1_0,
@@ -124,6 +137,8 @@ REDUCERS: Dict[Tuple[str, str], Callable[[Any, Dict[str, Any], Dict[str, Any]], 
     ("EXECUTION_STDERR", "1.0"): reduce_stderr_v1_0,
     ("EXECUTION_STDERR_LINE", "1.0"): reduce_stderr_line_noop_v1_0,
     ("EXECUTION_ERROR", "1.0"): reduce_error_v1_0,
+    ("EXECUTION_STDIN_FAILED", "1.0"): reduce_stdin_failed_v1_0,
+    ("EXECUTION_ACTIVITY", "1.0"): reduce_activity_v1_0,
     ("EXECUTION_SESSION_FINISHED", "1.0"): reduce_session_finished_v1_0,
     ("EXECUTION_WORKSPACE_DIFF", "1.0"): reduce_workspace_diff_v1_0,
     ("EXECUTION_WORKSPACE_CLEANED", "1.0"): reduce_workspace_cleaned_v1_0,

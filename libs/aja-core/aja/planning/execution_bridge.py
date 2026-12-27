@@ -23,6 +23,7 @@ No code in `aja/decision/` or `aja/persistence/` is modified.
 
 from __future__ import annotations
 
+import logging
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -30,29 +31,19 @@ from typing import Any, Dict, Optional
 
 from aja.planning.models import PlanGraph, PlanNode
 
+logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
 # Lazy imports - avoid circular dependency at module load time
 # ---------------------------------------------------------------------------
 
-def _cmd_run(objective: str, context: Optional[Dict[str, Any]] = None):
-    """Thin wrapper that calls the existing agent.cmd_run entry-point."""
-    from aja.main import cmd_run  # type: ignore[import]
-    # cmd_run signature: cmd_run(objective, background=False, task=None)
-    # We pass context inside the objective payload for now; a future refactor
-    # can add a dedicated context parameter.
-    task_payload = {"objective": objective}
-    if context:
-        task_payload["planning_context"] = context
-    cmd_run(objective=objective, background=False, task=task_payload)
-
-
 def _log_event(event: str, payload: Dict[str, Any]):
     try:
         from aja.persistence.tracker import log_event  # type: ignore[import]
         log_event(event, payload)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed logging execution bridge event %s: %s", event, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +210,7 @@ class ExecutionBridge:
             import inspect
             from aja.capabilities.registry import registry
 
-            tool_name = getattr(node, "tool", None)
+            tool_name = node.tool
             if not tool_name:
                 raise ValueError(
                     f"PlanNode '{node.id}' does not specify a capability tool."
@@ -233,7 +224,7 @@ class ExecutionBridge:
             sig = inspect.signature(cap.execute)
             params = list(sig.parameters.values())
             if params and params[0].name == "action":
-                action = cap_inputs.pop("action", None) or getattr(node, "action", None)
+                action = cap_inputs.pop("action", None) or node.action
                 if not action:
                     raise ValueError(
                         f"Capability '{tool_name}' requires an 'action' argument for node '{node.id}'."
@@ -283,9 +274,6 @@ class ExecutionBridge:
             
             with self._state_lock:
                 self.log.record(node.id, self.system_state)
-                
-            bus.publish(EVENTS["NODE_SUCCESS"], node)
-            return True
 
         except Exception as exc:
             node.status = "FAILED"
@@ -299,6 +287,9 @@ class ExecutionBridge:
                 
             bus.publish(EVENTS["NODE_FAILED"], node)
             return False
+        else:
+            bus.publish(EVENTS["NODE_SUCCESS"], node)
+            return True
 
     def run_wave(self, nodes: list) -> Dict[str, bool]:
         """

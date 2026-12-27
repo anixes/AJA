@@ -181,7 +181,9 @@ The plan is a Hierarchical Task Network:
         "success_criteria": "string",
         "validation_type": "deterministic | semantic | hybrid"
       }},
-      "uncertainty": 0.0
+      "uncertainty": 0.0,
+      "tool": "string (optional capability name)",
+      "action": "string (optional capability action)"
     }}
   ]
 }}
@@ -487,80 +489,30 @@ class Planner:
             logger.error("[Planner] Raw output: %s", redact_secrets(repr(raw)))
             raise e
 
-    # -- method-first routing -----------------------------------------------
-
-    def _try_method_plan(self, goal: str) -> "PlanGraph | None":
-        """
-        Attempt to build a PlanGraph from the method library without an LLM call.
-
-        Returns a validated PlanGraph if a high-confidence match is found,
-        otherwise returns None and the caller should fall back to LLM generation.
-        """
-        try:
-            from aja.planning.method_retriever import retrieve_methods, method_fit
-        except ImportError:
-            return None
-
-        candidates = retrieve_methods(goal, top_n=5)
-        if not candidates:
-            return None
-
-        # candidates is a list of (method, sim)
-        scored = [
-            (m, method_fit(m, sim, current_state={}))
-            for m, sim in candidates
-        ]
-        best, best_fit = max(scored, key=lambda x: x[1])
-
-        if best_fit < self.method_threshold:
-            return None
-
-        template = best.get("plan_template")
-        if not template or not template.get("nodes"):
-            return None
-
-        try:
-            graph = PlanGraph.from_dict(template)
-        except Exception as exc:
-            print(f"[Planner] Method template parse error: {exc}")
-            return None
-
-        # Override goal with the live goal (template may have generic goal text)
-        graph.goal = goal
-
-        # Validate before using
-        result = DAGValidator.validate(graph)
-        if not result.ok:
-            print(f"[Planner] Method '{best.get('id')}' failed validation - penalizing and falling back to LLM.")
-            try:
-                from aja.planning.method_scorer import update_metrics
-                from aja.planning.method_store import MethodStore
-                # Penalize method due to bad DAG
-                updated = update_metrics(best, success=False, latency=0.0, uncertainty=1.0)
-                MethodStore.upsert(updated)
-            except Exception as e:
-                print(f"[Planner] Failed to penalize method: {e}")
-            return None
-
-        # Tag the graph with the source method id so ReActExecutor can update metrics
-        object.__setattr__(graph, "_source_method_id", best["id"]) if hasattr(graph, "__dataclass_fields__") else None
-        with contextlib.suppress(AttributeError):
-            graph._source_method_id = best["id"]  # type: ignore[attr-defined]
-
-        print(
-            f"[Planner] Method-first: using cached method '{best.get('id')}' "
-            f"(score={best.get('score', 0):.3f}, fit={best_fit:.3f})"
-        )
-        return graph
-
     # -- public API ---------------------------------------------------------
     
-    def generate_k_plans(self, goal: str, current_state: Dict, k: int = 3, mode: str = "default") -> List[PlanGraph]:
+    def generate_k_plans(
+        self,
+        goal: str,
+        current_state: Dict,
+        k: int = 3,
+        mode: str = "default",
+        config: Optional[Dict] = None,
+        history: Optional[List[str]] = None,
+    ) -> List[PlanGraph]:
         """
         Part A — Generate Multiple Plans
         """
         from aja.planning.generator import generate_candidate_plans
-        return generate_candidate_plans(goal, current_state, k, mode=mode)
+        return generate_candidate_plans(
+            goal,
+            current_state,
+            k,
+            mode=mode,
+            config=config,
+            history=history,
+            planner_instance=self,
+        )
 
     async def _call_llm_async(self, goal: str, retrieved_context: str = "", mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> Optional[str]:
         import asyncio
@@ -622,12 +574,28 @@ class Planner:
             print(f"[Planner] LLM call failed: {exc}")
             return None
 
-    async def generate_k_plans_async(self, goal: str, current_state: Dict, k: int = 3, mode: str = "default") -> List[PlanGraph]:
+    async def generate_k_plans_async(
+        self,
+        goal: str,
+        current_state: Dict,
+        k: int = 3,
+        mode: str = "default",
+        config: Optional[Dict] = None,
+        history: Optional[List[str]] = None,
+    ) -> List[PlanGraph]:
         """
         Async mirror of generate_k_plans.
         """
         from aja.planning.generator import generate_candidate_plans_async
-        return await generate_candidate_plans_async(goal, current_state, k, mode=mode)
+        return await generate_candidate_plans_async(
+            goal,
+            current_state,
+            k,
+            mode=mode,
+            config=config,
+            history=history,
+            planner_instance=self,
+        )
 
     def _decompose_single(self, goal: str, current_state: Optional[Dict] = None, mode: str = "default", config: Optional[Dict] = None, history: Optional[List[str]] = None) -> PlanGraph:
         """
@@ -642,9 +610,8 @@ class Planner:
         print(f"\\n[Planner] Initiating multi-plan generation for goal: '{goal}'")
         
         from aja.planning.scorer import estimate_complexity, COMPLEXITY_LOW, COMPLEXITY_MEDIUM, score_plan
-        from aja.planning.generator import generate_candidate_plans, revise_plan
+        from aja.planning.generator import revise_plan
         from aja.planning.verifier import verify_plan
-        from aja.planning.selector import select_plan
 
         # 1. Complexity Estimation
         complexity = estimate_complexity(goal)
@@ -671,7 +638,7 @@ class Planner:
         current_state["retrieved_context"] = context_str
 
         # 2. Generate Candidates (Method Retrieval + LLM Generation + Diversity Filter)
-        candidates = self.generate_k_plans(goal, current_state, k, mode=mode)
+        candidates = self.generate_k_plans(goal, current_state, k, mode=mode, config=config, history=history)
         if not candidates:
             print("[Planner] Failed to generate any candidate plans. Falling back to passthrough.")
             return _fallback_graph(goal)
@@ -775,7 +742,7 @@ class Planner:
         current_state["retrieved_context"] = context_str
 
         # 2. Generate Candidates
-        candidates = await self.generate_k_plans_async(goal, current_state, k, mode=mode)
+        candidates = await self.generate_k_plans_async(goal, current_state, k, mode=mode, config=config, history=history)
         if not candidates:
             print("[Planner] Failed to generate any candidate plans. Falling back to passthrough.")
             return _fallback_graph(goal)
@@ -863,8 +830,9 @@ class Planner:
             return self._original_decompose(goal, current_state)
 
         active_modes = MODES
-        if hasattr(metrics_system, "metrics") and "mode_contribution" in metrics_system.metrics:
-            mode_scores = metrics_system.metrics["mode_contribution"]
+        if hasattr(metrics_system, "metrics"):
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                mode_scores = dict(metrics_system.metrics.get("mode_contribution") or {})
             if mode_scores:
                 active_modes = sorted(mode_scores.keys(), key=lambda k: mode_scores[k], reverse=True)[:3]
                 if not active_modes:
@@ -919,10 +887,11 @@ class Planner:
             if diversity_collapse_score(plans) > 0.75:
                 print("[Planner] [BETA] Diversity collapse detected. Triggering regeneration with noise.")
                 if hasattr(metrics_system, "metrics"):
-                    metrics_system.metrics.setdefault("diversity_collapse_events", 0)
-                    metrics_system.metrics["diversity_collapse_events"] += 1
-                    metrics_system.metrics.setdefault("regeneration_triggered", 0)
-                    metrics_system.metrics["regeneration_triggered"] += 1
+                    with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                        metrics_system.metrics.setdefault("diversity_collapse_events", 0)
+                        metrics_system.metrics["diversity_collapse_events"] += 1
+                        metrics_system.metrics.setdefault("regeneration_triggered", 0)
+                        metrics_system.metrics["regeneration_triggered"] += 1
                 continue # trigger regeneration
             
             original_count = len(plans)
@@ -940,10 +909,8 @@ class Planner:
             return self._original_decompose(goal, current_state)
 
         # Part 4: Integration with Existing System (Disagreement, Critic, Scorer)
-        from aja.decision.disagreement import disagreement_score, detect_conflicts, minority_veto, update_disagreement_metrics
-        from aja.planning.verifier import verify_plan
-        from aja.planning.selector import select_plan
-        from aja.decision.critic import compare_reasoning, critique_plan, critic_score
+        from aja.decision.disagreement import disagreement_score, detect_conflicts, minority_veto
+        from aja.decision.critic import compare_reasoning
 
         d_score = disagreement_score(plans)
         conflicts = detect_conflicts(plans)
@@ -955,8 +922,9 @@ class Planner:
         if d_score > 0.7 or c_score_collapse > 0.75 or len(plans) < 2:
             print("[Planner] [SAFETY] Safety gate triggered → fallback to stable")
             if hasattr(metrics_system, "metrics"):
-                metrics_system.metrics.setdefault("fallback_triggered", 0)
-                metrics_system.metrics["fallback_triggered"] += 1
+                with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                    metrics_system.metrics.setdefault("fallback_triggered", 0)
+                    metrics_system.metrics["fallback_triggered"] += 1
             return self._original_decompose(goal, current_state)
 
         # Part 6: Metrics
@@ -1015,14 +983,16 @@ class Planner:
         }
         if hasattr(metrics_system, "log_execution"):
             metrics_system.log_execution(log_entry)
-        else:
-            metrics_system.metrics.setdefault("execution_logs", []).append(log_entry)
+        elif hasattr(metrics_system, "metrics"):
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                metrics_system.metrics.setdefault("execution_logs", []).append(log_entry)
         
         # Part 6: Track mode contribution
         sel_mode = getattr(best_plan, "_generation_mode", "unknown")
         if hasattr(metrics_system, "metrics"):
-            mc = metrics_system.metrics.setdefault("mode_contribution", {})
-            mc[sel_mode] = mc.get(sel_mode, 0) + 1
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                mc = metrics_system.metrics.setdefault("mode_contribution", {})
+                mc[sel_mode] = mc.get(sel_mode, 0) + 1
 
         return best_plan
 
@@ -1030,9 +1000,10 @@ class Planner:
         """
         Multi-run consensus planning (Original Phase 21.6 logic).
         """
-        import random
-        random.seed(42)
+        import time
+        from aja.observability.metrics import metrics_system
 
+        start_time = time.time()
         print("[Planner] Running original multi-run consensus planning (3 runs)")
         plans = []
         for _ in range(3):
@@ -1041,16 +1012,17 @@ class Planner:
                 plans.append(plan)
             except Exception as e:
                 print(f"[Planner] decompose run failed: {e}")
-        
+
+        if hasattr(metrics_system, "record_stable_metrics"):
+            metrics_system.record_stable_metrics(time.time() - start_time)
+
         if not plans:
             return _fallback_graph(goal)
 
         if len(plans) == 1:
             return plans[0]
 
-        from aja.decision.disagreement import disagreement_score, detect_conflicts, minority_veto, update_disagreement_metrics
-        from aja.planning.verifier import verify_plan
-        from aja.planning.selector import select_plan
+        from aja.decision.disagreement import disagreement_score, detect_conflicts, minority_veto
         
         score = disagreement_score(plans)
         conflicts = detect_conflicts(plans)
@@ -1088,7 +1060,8 @@ class Planner:
         from aja.planning.selector import select_plan
         from aja.decision.critic import critique_plan, critic_score
 
-        update_disagreement_metrics(d_score, veto, beta_active)
+        false_consensus = bool(d_score < 0.3 and not veto and has_shared_error)
+        update_disagreement_metrics(d_score, veto, false_consensus)
 
         if d_score > 0.5 or conflicts or veto or has_shared_error:
             verified_plans = []
@@ -1113,7 +1086,8 @@ class Planner:
                     diversity_bonus = 0.0
                     if len(plans) > 1:
                         sims = [semantic_similarity(plan, op) for op in plans if op is not plan]
-                        diversity_bonus = 1.0 - (sum(sims) / len(sims))
+                        if sims:
+                            diversity_bonus = 1.0 - (sum(sims) / len(sims))
                     s += diversity_bonus * 0.5
                 scored.append((plan, s, 0.5))
             best_plan = select_plan(scored)
@@ -1157,7 +1131,8 @@ class Planner:
         from aja.planning.selector import select_plan
         from aja.decision.critic import critique_plan, critic_score
 
-        update_disagreement_metrics(d_score, veto, beta_active)
+        false_consensus = bool(d_score < 0.3 and not veto and has_shared_error)
+        update_disagreement_metrics(d_score, veto, false_consensus)
 
         if d_score > 0.5 or conflicts or veto or has_shared_error:
             verified_plans = []
@@ -1181,7 +1156,8 @@ class Planner:
                     diversity_bonus = 0.0
                     if len(plans) > 1:
                         sims = [semantic_similarity(plan, op) for op in plans if op is not plan]
-                        diversity_bonus = 1.0 - (sum(sims) / len(sims))
+                        if sims:
+                            diversity_bonus = 1.0 - (sum(sims) / len(sims))
                     s += diversity_bonus * 0.5
                 scored.append((plan, s, 0.5))
             best_plan = select_plan(scored)
@@ -1210,9 +1186,10 @@ class Planner:
         """
         Async mirror of _original_decompose.
         """
-        import random
-        random.seed(42)
+        import time
+        from aja.observability.metrics import metrics_system
 
+        start_time = time.time()
         print("[Planner] Running original multi-run consensus planning (3 runs)")
         plans = []
         for _ in range(3):
@@ -1221,6 +1198,9 @@ class Planner:
                 plans.append(plan)
             except Exception as e:
                 print(f"[Planner] decompose run failed: {e}")
+
+        if hasattr(metrics_system, "record_stable_metrics"):
+            metrics_system.record_stable_metrics(time.time() - start_time)
 
         if not plans:
             return _fallback_graph(goal)
@@ -1279,8 +1259,9 @@ class Planner:
             return await self._original_decompose_async(goal, current_state)
 
         active_modes = MODES
-        if hasattr(metrics_system, "metrics") and "mode_contribution" in metrics_system.metrics:
-            mode_scores = metrics_system.metrics["mode_contribution"]
+        if hasattr(metrics_system, "metrics"):
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                mode_scores = dict(metrics_system.metrics.get("mode_contribution") or {})
             if mode_scores:
                 active_modes = sorted(mode_scores.keys(), key=lambda k: mode_scores[k], reverse=True)[:3]
                 if not active_modes:
@@ -1335,10 +1316,11 @@ class Planner:
             if diversity_collapse_score(plans) > 0.75:
                 print("[Planner] [BETA] Diversity collapse detected. Triggering regeneration with noise.")
                 if hasattr(metrics_system, "metrics"):
-                    metrics_system.metrics.setdefault("diversity_collapse_events", 0)
-                    metrics_system.metrics["diversity_collapse_events"] += 1
-                    metrics_system.metrics.setdefault("regeneration_triggered", 0)
-                    metrics_system.metrics["regeneration_triggered"] += 1
+                    with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                        metrics_system.metrics.setdefault("diversity_collapse_events", 0)
+                        metrics_system.metrics["diversity_collapse_events"] += 1
+                        metrics_system.metrics.setdefault("regeneration_triggered", 0)
+                        metrics_system.metrics["regeneration_triggered"] += 1
                 continue  # trigger regeneration
 
             original_count = len(plans)
@@ -1368,8 +1350,9 @@ class Planner:
         if d_score > 0.7 or c_score_collapse > 0.75 or len(plans) < 2:
             print("[Planner] [SAFETY] Safety gate triggered → fallback to stable")
             if hasattr(metrics_system, "metrics"):
-                metrics_system.metrics.setdefault("fallback_triggered", 0)
-                metrics_system.metrics["fallback_triggered"] += 1
+                with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                    metrics_system.metrics.setdefault("fallback_triggered", 0)
+                    metrics_system.metrics["fallback_triggered"] += 1
             return await self._original_decompose_async(goal, current_state)
 
         # Part 6: Metrics
@@ -1427,13 +1410,15 @@ class Planner:
         }
         if hasattr(metrics_system, "log_execution"):
             metrics_system.log_execution(log_entry)
-        else:
-            metrics_system.metrics.setdefault("execution_logs", []).append(log_entry)
+        elif hasattr(metrics_system, "metrics"):
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                metrics_system.metrics.setdefault("execution_logs", []).append(log_entry)
 
         # Part 6: Track mode contribution
         sel_mode = getattr(best_plan, "_generation_mode", "unknown")
         if hasattr(metrics_system, "metrics"):
-            mc = metrics_system.metrics.setdefault("mode_contribution", {})
-            mc[sel_mode] = mc.get(sel_mode, 0) + 1
+            with getattr(metrics_system, "_lock", contextlib.nullcontext()):
+                mc = metrics_system.metrics.setdefault("mode_contribution", {})
+                mc[sel_mode] = mc.get(sel_mode, 0) + 1
 
         return best_plan

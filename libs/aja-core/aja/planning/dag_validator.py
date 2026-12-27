@@ -23,11 +23,14 @@ Usage
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import List, Set, Dict, Any, Optional
 
 from aja.planning.models import PlanGraph
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -230,26 +233,50 @@ class DAGValidator:
             for pk, expected_val in node.preconditions.items():
                 if pk not in available_state or available_state[pk] != expected_val:
                     # Precondition is not satisfied! Auto-heal without introducing
-                    # parallel-writer contradictions across distinct ancestors.
+                    # parallel-writer contradictions or dependency cycles.
                     existing_writers = [
                         a for a in topo_order
-                        if a != nid and pk in primitives[a].effects
+                        if a != nid
+                        and pk in primitives[a].effects
+                        and nid not in ancestors[a]
                     ]
                     if existing_writers and existing_writers[0] not in node_ancestors:
-                        # Add a dependency edge to the existing writer rather than
-                        # duplicating the same effect on a parallel branch.
-                        writer_id = existing_writers[0]
+                        # Prefer a non-descendant writer whose effect matches expected_val
+                        # when no ancestor already writes this key.
+                        matching_writers = [
+                            a for a in existing_writers
+                            if a not in node_ancestors and primitives[a].effects[pk] == expected_val
+                        ]
+                        writer_id = matching_writers[0] if matching_writers else existing_writers[0]
                         if writer_id not in node.dependencies:
                             node.dependencies.append(writer_id)
                         ancestors[nid].add(writer_id)
                         ancestors[nid].update(ancestors[writer_id])
+                        for desc_anc in ancestors.values():
+                            if nid in desc_anc:
+                                desc_anc.add(writer_id)
+                                desc_anc.update(ancestors[writer_id])
                         available_state[pk] = primitives[writer_id].effects[pk]
+                    elif pk in available_state and available_state[pk] != expected_val:
+                        # An ancestor already provides a conflicting value; record
+                        # as unresolved instead of silently mutating upstream effects.
+                        logger.warning(
+                            "DAGValidator.heal: unresolved precondition conflict on node '%s' "
+                            "for key '%s' (expected=%r, upstream=%r)",
+                            nid, pk, expected_val, available_state[pk],
+                        )
                     elif node.dependencies:
                         dep_id = node.dependencies[0]
                         dep_node = primitives.get(dep_id)
-                        if dep_node:
+                        if dep_node is not None:
                             dep_node.effects[pk] = expected_val
                             available_state[pk] = expected_val
+                        else:
+                            logger.warning(
+                                "DAGValidator.heal: cannot heal precondition '%s' on node '%s'; "
+                                "dependency '%s' is not a primitive node",
+                                pk, nid, dep_id,
+                            )
                     else:
                         working_initial[pk] = expected_val
                         available_state[pk] = expected_val

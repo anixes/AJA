@@ -54,8 +54,19 @@ def extract_tags(objective: str) -> str:
     return ",".join(w for w in words if len(w) > 3 and w not in stopwords)
 
 
-def log_decision_outcome(objective: str, decision_type: str, confidence: float,
-                         outcome: str, task_id=None):
+def _sql_escape(value: str) -> str:
+    return str(value).replace("'", "''")
+
+
+def log_decision_outcome(
+    objective: str,
+    decision_type: str,
+    confidence: float,
+    outcome: str,
+    task_id=None,
+    error: str = "",
+    result: str = "",
+):
     try:
         _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
@@ -85,7 +96,17 @@ def log_decision_outcome(objective: str, decision_type: str, confidence: float,
             if stats.get(decision_type, {}).get("FAILURE", 0) >= 3:
                 try:
                     from aja.decision.rules import extract_rule_from_failures
-                    extract_rule_from_failures(objective, {})
+                    err_str = str(error or "")
+                    res_str = str(result or "")
+                    rule_ctx = {
+                        k: v for k, v in (("error", err_str), ("result", res_str)) if v
+                    }
+                    extract_rule_from_failures(
+                        objective,
+                        rule_ctx,
+                        error=err_str,
+                        result=res_str,
+                    )
                 except Exception:
                     logger.warning("Failed to extract rule", exc_info=True)
     except Exception:
@@ -96,28 +117,60 @@ def get_recent_decisions(objective: str, limit: int = 10):
     try:
         _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
-        obj_hash = get_objective_hash(objective)
-        results = table.search().where(f"objective_hash = '{obj_hash}'").limit(limit).to_list()
-        results.sort(key=lambda r: r["created_at"], reverse=True)
-        return results
+        obj_hash = _sql_escape(get_objective_hash(objective))
+        results = table.search().where(f"objective_hash = '{obj_hash}'").to_list()
+        results.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+        return results[:limit]
     except Exception:
         logger.warning("Failed to retrieve history", exc_info=True)
         return []
 
 
 def get_similar_decisions(objective: str, limit: int = 10):
-    """Semantic similarity via LanceDB vector search."""
+    """Semantic similarity via stored 384-dim vectors, with tag-LIKE fallback."""
     try:
         _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
-        # In a real impl, generate a vector here and call table.search(vector)
-        # For now, fall back to tag-based match
-        tags = extract_tags(objective).split(",")
-        tags = [t for t in tags if t]
+
+        query_vec = None
+        try:
+            from aja.memory.territory import get_text_embedding
+            candidate_vec = get_text_embedding(objective)
+            if candidate_vec and any(float(x) != 0.0 for x in candidate_vec):
+                query_vec = candidate_vec
+        except Exception:
+            logger.debug("Query embedding unavailable; falling back to tag matching", exc_info=True)
+
+        if query_vec is not None:
+            from aja.embeddings.similarity import cosine_similarity
+            all_rows = table.search().to_list()
+            scored = []
+            for row in all_rows:
+                row_vec = row.get("vector")
+                if row_vec is None or len(row_vec) != len(query_vec):
+                    continue
+                if not any(float(x) != 0.0 for x in row_vec):
+                    continue
+                sim = cosine_similarity(query_vec, row_vec)
+                scored.append((sim, row.get("created_at", ""), row))
+            if scored:
+                scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                seen = set()
+                unique = []
+                for _, _, row in scored:
+                    key = row["objective_hash"]
+                    if key not in seen:
+                        seen.add(key)
+                        unique.append(row)
+                return unique[:limit]
+
+        # Fallback: tag-based match with deduplication and recency sort before slicing
+        tags = [t for t in extract_tags(objective).split(",") if t]
         results = []
         for tag in tags[:3]:
-            rows = table.search().where(f"tags LIKE '%{tag}%'").limit(limit).to_list()
+            rows = table.search().where(f"tags LIKE '%{_sql_escape(tag)}%'").to_list()
             results.extend(rows)
+        results.sort(key=lambda r: r.get("created_at", ""), reverse=True)
         seen = set()
         unique = []
         for r in results:
@@ -131,8 +184,8 @@ def get_similar_decisions(objective: str, limit: int = 10):
         return []
 
 
-def get_feedback_stats(objective: str):
-    history = get_recent_decisions(objective)
+def get_feedback_stats(objective: str, limit: int = 100):
+    history = get_recent_decisions(objective, limit=limit)
     stats = {}
     for entry in history:
         dtype = entry["decision_type"]
@@ -152,7 +205,7 @@ def cleanup_old_decisions(ttl_days: int = 30):
         _ensure_feedback_table()
         table = _manager.db.open_table("decision_logs")
         cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
-        table.delete(f"created_at < '{cutoff}'")
+        table.delete(f"created_at < '{_sql_escape(cutoff)}'")
         print(f"[Maintenance] Pruned decision logs older than {cutoff}")
     except Exception as e:
         print(f"[Feedback] Failed to prune decision logs: {e}")

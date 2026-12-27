@@ -63,7 +63,7 @@ As AJA evolves into a production-grade infrastructure platform, the core engine 
 - **Cancellation Semantics**: Cancellation is idempotent. Multiple cancellation requests settle to one final terminal state.
 - **Workspace Semantics**: Commands run in an isolated worktree or temp copy by default. The live repository is not mounted read-write into Docker.
 - **Telemetry Semantics**: Stdout/stderr lines, lifecycle transitions, workspace diffs, and cleanup outcomes are emitted with trace correlation.
-- **Replay Semantics**: AJA records manifests, timelines (`timeline.jsonl`), stream logs, result files, process metadata, and workspace diffs under `<DATA_DIR>/executions/<session_id>/` (and isolated worktrees under `<DATA_DIR>/workspaces/<session_id>/`). Replay is deterministic when driven through `ActivityContext` + journal rehydration.
+- **Replay Semantics**: AJA records manifests, timelines (`timeline.jsonl`), stream logs, result files, process metadata, and workspace diffs under `<DATA_DIR>/executions/<session_id>/` (and isolated worktrees under `<DATA_DIR>/execution_workspaces/<session_id>/`). Replay is deterministic when driven through `ActivityContext` + journal rehydration.
 
 ---
 

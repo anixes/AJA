@@ -25,8 +25,9 @@ from aja.runtime.execution.contracts import (
     utc_now,
 )
 from aja.runtime.execution.governance import GovernancePolicy
+from aja.runtime.execution.sequencer import decode_timeline_line
 from aja.runtime.execution.supervisor import snapshot_process, terminate_tree
-from aja.runtime.execution.workspace import WorkspaceManager
+from aja.runtime.execution.workspace import WorkspaceManager, _validate_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class ExecutionManager:
                 session_id = derive_session_id(run_id, node_id)
             else:
                 session_id = f"exec-{uuid.uuid4().hex[:12]}"
+        session_id = _validate_session_id(session_id)
         root = self.base_dir / session_id
         root.mkdir(parents=True, exist_ok=True)
         session = ExecutionSession(
@@ -121,43 +123,71 @@ class ExecutionManager:
                 self._sessions.pop(session_id, None)
 
     async def cancel(self, session_id: str) -> None:
-        session = self._sessions.get(session_id)
-        if not session or session.state in {"completed", "failed", "cancelled", "timeout"}:
-            return
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session or session.state in {
+                "completed",
+                "failed",
+                "cancelled",
+                "timeout",
+                "cleanup_failed",
+                "crashed",
+                "graceful_shutdown",
+                "force_kill",
+            }:
+                return
         await self._shutdown_process(session, "cancelled")
 
     async def send_stdin(self, session_id: str, data: str) -> bool:
-        session = self._sessions.get(session_id)
-        proc = session.process if session else None
+        with self._lock:
+            session = self._sessions.get(session_id)
+            proc = session.process if session else None
         if not proc or not proc.stdin:
             return False
-        proc.stdin.write(data.encode())
-        await proc.stdin.drain()
-        return True
+        try:
+            proc.stdin.write(data.encode())
+            await proc.stdin.drain()
+            return True
+        except Exception as exc:
+            logger.warning("Failed sending stdin to session %s: %s", session_id, exc)
+            if session is not None:
+                await self._emit(
+                    session,
+                    "EXECUTION_STDIN_FAILED",
+                    "Stdin delivery to process failed",
+                    {"error": str(exc)},
+                    level="warning",
+                    status="failed",
+                )
+            return False
 
     def list_active(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            sessions = list(self._sessions.values())
         return [
             session.snapshot()
-            for session in self._sessions.values()
+            for session in sessions
             if session.state in {"created", "starting", "running", "graceful_shutdown", "force_kill"}
         ]
 
     def get_timeline(self, session_id: str) -> List[Dict[str, Any]]:
-        session = self._sessions.get(session_id)
-        if session:
-            return list(session.timeline)
+        session_id = _validate_session_id(session_id)
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session:
+                return list(session.timeline)
         timeline_path = self.base_dir / session_id / "timeline.jsonl"
         if not timeline_path.exists():
             return []
         events = []
         for line in timeline_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                events.append(json.loads(line))
-            except Exception:
-                continue
+            decoded = decode_timeline_line(line)
+            if decoded is not None:
+                events.append(decoded)
         return events
 
     def get_diff(self, session_id: str) -> Dict[str, Any]:
+        session_id = _validate_session_id(session_id)
         path = self.base_dir / session_id / "workspace_diff.json"
         if not path.exists():
             return {"session_id": session_id, "diff_text": "", "untracked_files": [], "artifact_files": []}
@@ -174,6 +204,7 @@ class ExecutionManager:
         final_state: ExecutionState = "failed"
         exit_code = -1
         error: Optional[str] = None
+        error_logged = False
 
         # Apply Governance Policy Limits
         limits = self.governance.apply(session.request)
@@ -314,8 +345,13 @@ class ExecutionManager:
                     exit_code = -1
                     error = error or f"Execution {final_state}."
                 else:
-                    exit_code = int(proc.returncode or 0)
-                    final_state = "completed" if exit_code == 0 else "failed"
+                    if proc.returncode is None:
+                        exit_code = -1
+                        final_state = "failed"
+                        error = error or "Process exited without a return code."
+                    else:
+                        exit_code = int(proc.returncode)
+                        final_state = "completed" if exit_code == 0 else "failed"
             except asyncio.TimeoutError:
                 error = f"Command timed out after {limits.timeout}s."
                 await self._shutdown_process(session, "timeout")
@@ -370,15 +406,17 @@ class ExecutionManager:
                 final_state = "cancelled"
             error = error or "Execution cancelled."
             exit_code = -1
+            raise
         except Exception as exc:
             import traceback
             # Only overwrite final_state if we don't already have a terminal state set
-            if final_state not in {"timeout", "cancelled", "completed"}:
+            if final_state not in {"timeout", "cancelled", "completed", "cleanup_failed", "crashed"}:
                 final_state = "failed"
             error = str(exc)
             full_error = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             await self._emit(session, "EXECUTION_ERROR", error, {"error": full_error}, level="error")
-            session.stderr_path.write_text(full_error, encoding="utf-8")
+            self._append_text(session.stderr_path, full_error)
+            error_logged = True
         finally:
             workspace_diff = None
             if session.workspace:
@@ -411,7 +449,8 @@ class ExecutionManager:
             stderr = "".join(stderr_chunks)
             if error and final_state in {"timeout", "cancelled", "failed"} and not stderr:
                 stderr = error
-                self._append_text(session.stderr_path, stderr + "\n")
+                if not error_logged:
+                    self._append_text(session.stderr_path, stderr + "\n")
 
             success = final_state == "completed" and exit_code == 0
             await self._set_state(session, final_state, f"Execution {final_state}")
@@ -545,24 +584,25 @@ class ExecutionManager:
     async def _record_timeline(self, session: ExecutionSession, event_type: str, payload: Dict[str, Any]) -> None:
         import zlib
 
-        seq = len(session.timeline)
-        event = {
-            "timestamp": utc_now(),
-            "event_schema_version": "1.0",
-            "sequence": seq,
-            "session_id": session.session_id,
-            "event_type": event_type,
-            **payload,
-        }
-        # Ensure monotonic sequence is never overwritten by caller payload keys
-        event["sequence"] = seq
-        session.timeline.append(event)
-        payload_str = json.dumps(event, default=str)
-        payload_bytes = payload_str.encode("utf-8")
-        length = len(payload_bytes)
-        crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
-        framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
-        self._append_text(session.root / "timeline.jsonl", framed_line)
+        with self._lock:
+            seq = len(session.timeline)
+            event = {
+                "timestamp": utc_now(),
+                "event_schema_version": "1.0",
+                "sequence": seq,
+                "session_id": session.session_id,
+                "event_type": event_type,
+                **payload,
+            }
+            # Ensure monotonic sequence is never overwritten by caller payload keys
+            event["sequence"] = seq
+            session.timeline.append(event)
+            payload_str = json.dumps(event, default=str)
+            payload_bytes = payload_str.encode("utf-8")
+            length = len(payload_bytes)
+            crc32 = zlib.crc32(payload_bytes) & 0xFFFFFFFF
+            framed_line = f"FRAME:{length:08x}:{crc32:08x}:{payload_str}\n"
+            self._append_text(session.root / "timeline.jsonl", framed_line)
 
     def _command_for_request(self, request: ExecutionRequest, workspace: Any, limits: Any) -> tuple[Any, bool]:
         if not limits.use_docker:
@@ -656,35 +696,15 @@ class ExecutionManager:
             
             lines = content.splitlines()
             for line in lines:
-                if not line.strip():
+                evt = decode_timeline_line(line)
+                if evt is None:
                     continue
-                try:
-                    if line.startswith("FRAME:"):
-                        parts = line.split(":", 3)
-                        if len(parts) != 4:
-                            continue
-                        try:
-                            expected_len = int(parts[1], 16)
-                            expected_crc = int(parts[2], 16)
-                        except ValueError:
-                            continue
-                        payload_bytes = parts[3].encode("utf-8")
-                        if len(payload_bytes) != expected_len:
-                            continue
-                        if (zlib.crc32(payload_bytes) & 0xFFFFFFFF) != expected_crc:
-                            continue
-                        evt = json.loads(parts[3])
-                    else:
-                        evt = json.loads(line)
-                    
-                    last_seq = max(last_seq, evt.get("sequence", -1))
-                    trace_id = evt.get("trace_id") or trace_id
-                    
-                    if evt.get("event_type") in {"EXECUTION_SESSION_FINISHED", "EXECUTION_SESSION_CRASHED"}:
-                        has_terminal = True
-                        break
-                except Exception:
-                    continue
+                last_seq = max(last_seq, evt.get("sequence", -1))
+                trace_id = evt.get("trace_id") or trace_id
+
+                if evt.get("event_type") in {"EXECUTION_SESSION_FINISHED", "EXECUTION_SESSION_CRASHED"}:
+                    has_terminal = True
+                    break
             
             if not has_terminal:
                 # Mark as crashed!

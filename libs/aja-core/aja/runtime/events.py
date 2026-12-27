@@ -28,6 +28,7 @@ EXECUTION_EVENTS: Dict[str, str] = {
     "EXECUTION_STDERR":                 "EXECUTION_STDERR",
     # Errors
     "EXECUTION_ERROR":                  "EXECUTION_ERROR",
+    "EXECUTION_STDIN_FAILED":           "EXECUTION_STDIN_FAILED",
     # Session terminal events
     "EXECUTION_SESSION_FINISHED":       "EXECUTION_SESSION_FINISHED",
     # Phase 1: Crash-orphan detection — emitted when a session with no terminal

@@ -73,9 +73,9 @@ class Scheduler:
                     adj[dep_id].append(node.id)
                     in_degree[node.id] += 1
 
-        # Mark already-completed nodes as resolved
+        # Mark already-completed or permanently-skipped nodes as resolved
         for node in self.graph.nodes:
-            if node.status in ("COMPLETED",):
+            if node.status in ("COMPLETED", "SKIPPED_PERMANENT"):
                 for successor_id in adj[node.id]:
                     in_degree[successor_id] -= 1
 
@@ -143,7 +143,10 @@ class Scheduler:
         current `.status` of each node.  Compound nodes are never returned.
         Useful for the ReActExecutor polling loop.
         """
-        completed_ids = {n.id for n in self.graph.nodes if n.status == "COMPLETED"}
+        completed_ids = {
+            n.id for n in self.graph.nodes
+            if n.status in ("COMPLETED", "SKIPPED_PERMANENT")
+        }
         ready = []
         for node in self.graph.nodes:
             if not node.is_primitive:

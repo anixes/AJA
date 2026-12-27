@@ -15,8 +15,9 @@ Phase 1 changes
 * CRC32 verification via ``TelemetryEmitter.repair_journal()`` is now
   called *before* any events are parsed.  Corrupt frames are truncated
   and flagged, not silently dropped.
-* Events are sorted by ``sequence`` (monotonic int), never by
-  ``timestamp`` (wall clock, non-deterministic).
+* Events must appear in strict monotonic ``sequence`` order on disk; any
+  regression or duplicate raises ``JournalCorruptionError`` (never re-sorted
+  or ordered by wall-clock ``timestamp``).
 * ``ExecutionRequest`` is reconstructed losslessly from the ``request``
   dict in ``manifest.json["metadata"]["request"]`` (written by Phase 1
   contracts.py change).  Falls back to best-effort proxy for pre-Phase-1
@@ -36,7 +37,7 @@ from aja.runtime.execution.contracts import (
     ExecutionSession,
     WorkspaceSnapshot,
 )
-from aja.runtime.execution.sequencer import TelemetryEmitter
+from aja.runtime.execution.sequencer import TelemetryEmitter, decode_timeline_line
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +175,9 @@ class EventRehydrator:
         duration_ms: int = 0
 
         # ----------------------------------------------------------------
-        # Phase 1 Step 3: Parse events from the repaired (clean) journal,
-        # then sort by ``sequence`` (monotonic int) before folding.
-        # Sorting by timestamp is FORBIDDEN — timestamps are wall-clock
-        # and are non-deterministic across replays.
+        # Phase 1 Step 3: Parse events from the repaired (clean) journal
+        # in on-disk order and enforce strict monotonic ``sequence`` order.
+        # Wall-clock timestamps are never used for ordering.
         # ----------------------------------------------------------------
         events = self._parse_timeline()
 
@@ -274,10 +274,11 @@ class EventRehydrator:
     def _parse_timeline(self) -> List[Dict[str, Any]]:
         """Read and parse events from the (already-repaired) timeline file.
 
-        Phase 1: Events are returned in on-disk order after repair.
-        The caller is responsible for sorting by ``sequence`` before
-        folding.  FRAME prefix parsing is identical to repair_journal()
-        so the two paths stay in sync.
+        Phase 1: Events are returned in on-disk order after repair without
+        re-sorting so the caller can enforce strict monotonic sequence checks
+        and raise ``JournalCorruptionError`` on regressions. Uses the shared
+        ``decode_timeline_line()`` helper (strict CRC32/length verification for
+        ``FRAME:`` lines plus legacy raw JSON fallback).
         """
         events: List[Dict[str, Any]] = []
         try:
@@ -286,26 +287,20 @@ class EventRehydrator:
             return events
 
         for line in raw.splitlines():
-            if not line:
+            if not line.strip():
                 continue
-            try:
-                if line.startswith("FRAME:"):
-                    parts = line.split(":", 3)
-                    if len(parts) == 4:
-                        events.append(json.loads(parts[3]))
-                else:
-                    # Legacy non-framed event (pre-TelemetryEmitter framing).
-                    events.append(json.loads(line))
-            except Exception:
-                # A single unparseable line after repair is unusual but
+            decoded = decode_timeline_line(line)
+            if decoded is not None:
+                events.append(decoded)
+            else:
+                # A single unparseable/corrupt line after repair is unusual but
                 # tolerated.  It is logged, never silently swallowed.
                 logger.warning(
                     "Session %s: unparseable line in timeline (already repaired). "
                     "Data may be missing from rehydrated state.",
                     self.session_id,
                 )
-                continue
 
-        # Phase 1: Events must be strictly ordered on disk. We do not re-sort 
+        # Phase 1: Events must be strictly ordered on disk. We do not re-sort
         # them here to enforce journal corruption detection on sequence regressions.
         return events
