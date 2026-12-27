@@ -254,7 +254,19 @@ class AJATuiApp(App):
 
         def _warm() -> None:
             try:
-                _ = self.core
+                built = self.core
+                model_name = getattr(built, "active_model", None) or self._model_name
+                if model_name:
+                    with contextlib.suppress(Exception):
+                        from aja.llm import get_gateway_for_model
+
+                        gw, _ = get_gateway_for_model(model_name)
+                        if hasattr(gw, "_get_adapter"):
+                            gw._get_adapter()
+                    # Pre-import openai.resources on the background thread so
+                    # the first client.chat access doesn't block the event loop.
+                    with contextlib.suppress(Exception):
+                        import openai.resources  # noqa: F401
             except Exception as exc:
                 logger.debug("Background core pre-warm skipped: %s", exc)
 

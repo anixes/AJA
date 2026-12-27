@@ -18,6 +18,8 @@ _gateway_cache: Dict[str, LLMGateway] = {}
 # BaseModelProvider gateway cache (bounded): cache_key -> LLMGateway
 _provider_gateway_cache: Dict[str, LLMGateway] = {}
 _PROVIDER_GATEWAY_CACHE_MAX = 16
+# Guards concurrent cache initialization (e.g. background TUI pre-warm + turn worker)
+_gateway_cache_lock = threading.RLock()
 # Default gateway singleton (lazily initialized by get_gateway())
 _gateway = None
 
@@ -25,9 +27,10 @@ _gateway = None
 def clear_gateway_cache():
     """Clear cached gateway instances (e.g. after config or token changes)."""
     global _gateway_cache, _gateway
-    _gateway_cache.clear()
-    _provider_gateway_cache.clear()
-    _gateway = None
+    with _gateway_cache_lock:
+        _gateway_cache.clear()
+        _provider_gateway_cache.clear()
+        _gateway = None
     try:
         from aja.gateway.client_factory import clear_client_cache
 
@@ -55,16 +58,17 @@ def _get_cached_provider_gateway(provider, api_key, base_url=None, extra_headers
         )
         headers_sig = hashlib.sha256(canonical_headers.encode("utf-8")).hexdigest()[:12]
     cache_key = f"{provider}:{key_fragment}:{base_url or ''}:{headers_sig}"
-    gw = _provider_gateway_cache.get(cache_key)
-    if gw is None:
-        if len(_provider_gateway_cache) >= _PROVIDER_GATEWAY_CACHE_MAX:
-            _provider_gateway_cache.pop(next(iter(_provider_gateway_cache)))
-        kwargs = {"extra_headers": dict(extra_headers)} if extra_headers else {}
-        gw = LLMGateway(
-            provider=provider, api_key=api_key or "", base_url=base_url, **kwargs
-        )
-        _provider_gateway_cache[cache_key] = gw
-    return gw
+    with _gateway_cache_lock:
+        gw = _provider_gateway_cache.get(cache_key)
+        if gw is None:
+            if len(_provider_gateway_cache) >= _PROVIDER_GATEWAY_CACHE_MAX:
+                _provider_gateway_cache.pop(next(iter(_provider_gateway_cache)))
+            kwargs = {"extra_headers": dict(extra_headers)} if extra_headers else {}
+            gw = LLMGateway(
+                provider=provider, api_key=api_key or "", base_url=base_url, **kwargs
+            )
+            _provider_gateway_cache[cache_key] = gw
+        return gw
 
 
 def _choices_from_chat_result(res):
@@ -212,7 +216,7 @@ class ModelRouter(LLMGateway):
         extra_body: Optional[Dict[str, Any]] = None,
     ) -> Any:
         target_model = model or self.active_model
-        gw, resolved_name = get_gateway_for_model(target_model)
+        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
         return await gw.chat(
             model=resolved_name,
             prompt=prompt,
@@ -232,7 +236,7 @@ class ModelRouter(LLMGateway):
         extra_body: Optional[Dict[str, Any]] = None,
     ):
         target_model = model or self.active_model
-        gw, resolved_name = get_gateway_for_model(target_model)
+        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
         async for chunk in gw.chat_stream(
             model=resolved_name,
             prompt=prompt,
@@ -254,7 +258,7 @@ class ModelRouter(LLMGateway):
         prompt: Any = None,
     ):
         target_model = model or self.active_model
-        gw, resolved_name = get_gateway_for_model(target_model)
+        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
         effective_messages = messages if messages is not None else prompt
         async for event in gw.chat_stream_events(
             model=resolved_name,
@@ -267,7 +271,7 @@ class ModelRouter(LLMGateway):
             yield event
 
     async def embed(self, texts: Union[str, List[str]]) -> List[List[float]]:
-        gw, resolved_name = get_gateway_for_model(self.active_model)
+        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, self.active_model)
         if isinstance(texts, str):
             return [await gw.embed(resolved_name, texts)]
         return [await gw.embed(resolved_name, t) for t in texts]
@@ -464,10 +468,10 @@ def get_gateway_for_model(model_str, capability: Optional[str] = None):
     import hashlib
     key_fragment = hashlib.sha256(api_key.encode()).hexdigest()[:12] if api_key else ""
     cache_key = f"{provider}:{key_fragment}"
-    if cache_key not in _gateway_cache:
-        _gateway_cache[cache_key] = LLMGateway(provider=provider, api_key=api_key)
-
-    return _gateway_cache[cache_key], model_name
+    with _gateway_cache_lock:
+        if cache_key not in _gateway_cache:
+            _gateway_cache[cache_key] = LLMGateway(provider=provider, api_key=api_key)
+        return _gateway_cache[cache_key], model_name
 
 def run_async_synchronously(coro):
     """

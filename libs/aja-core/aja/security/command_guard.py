@@ -2,10 +2,39 @@ import logging
 import os
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from aja.security.stripper import CommandStripper
+
+_TRAVERSAL_RE = re.compile(r"\.\.[/\\]")
+_WIN_CMD_FLAG_RE = re.compile(r"^/[a-zA-Z]$")
+_WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
+
+
+@lru_cache(maxsize=1)
+def _resolved_static_sys_prefixes() -> tuple[Path, ...]:
+    """Resolve process-static Python prefixes once to avoid repeated Win32 syscalls."""
+    raw = (
+        sys.executable,
+        sys.prefix,
+        getattr(sys, "base_prefix", sys.prefix),
+        getattr(sys, "exec_prefix", sys.prefix),
+    )
+    resolved: List[Path] = []
+    seen: set[str] = set()
+    for p in raw:
+        if not p:
+            continue
+        try:
+            norm = os.path.normcase(str(Path(p).resolve()))
+        except Exception:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            resolved.append(Path(norm))
+    return tuple(resolved)
 
 logger = logging.getLogger(__name__)
 
@@ -437,30 +466,50 @@ def _classify_single(command: str) -> Dict[str, Any]:
             allow_oob = getattr(CONFIG.swarm_settings, "allow_out_of_bounds_paths", True)
 
         if not allow_oob:
-            if re.search(r"\.\.[/\\]", command):
+            if _TRAVERSAL_RE.search(command):
                 deny_reasons.append("Path traversal (../) is blocked when out-of-bounds paths are disabled.")
-            
-            safe_system_prefixes = [
-                active_root,
-                sys.executable,
-                sys.prefix,
-                getattr(sys, "base_prefix", sys.prefix),
-                getattr(sys, "exec_prefix", sys.prefix),
-            ]
-            if not ctx:
-                safe_system_prefixes.append(str(PROJECT_ROOT.resolve()))
 
-            def _is_within_prefix(path_str: str, prefix: str) -> bool:
+            resolved_prefixes: Optional[List[Path]] = None
+
+            def _get_resolved_prefixes() -> List[Path]:
+                nonlocal resolved_prefixes
+                if resolved_prefixes is not None:
+                    return resolved_prefixes
+                prefixes: List[Path] = []
+                seen_prefixes: set[str] = set()
+
+                def _add_prefix(prefix: str) -> None:
+                    if not prefix:
+                        return
+                    try:
+                        norm = os.path.normcase(str(Path(prefix).resolve()))
+                    except Exception:
+                        return
+                    if norm not in seen_prefixes:
+                        seen_prefixes.add(norm)
+                        prefixes.append(Path(norm))
+
+                _add_prefix(active_root)
+                for base_p in _resolved_static_sys_prefixes():
+                    norm = str(base_p)
+                    if norm not in seen_prefixes:
+                        seen_prefixes.add(norm)
+                        prefixes.append(base_p)
+                if not ctx:
+                    _add_prefix(str(PROJECT_ROOT))
+                resolved_prefixes = prefixes
+                return prefixes
+
+            def _is_within_any_prefix(path_str: str) -> bool:
                 try:
                     cand = Path(os.path.normcase(str(Path(path_str).resolve())))
-                    base = Path(os.path.normcase(str(Path(prefix).resolve())))
-                    return cand == base or cand.is_relative_to(base)
                 except Exception:
                     return False
+                return any(cand == base or cand.is_relative_to(base) for base in _get_resolved_prefixes())
 
             for token in args:
                 # Ignore Windows cmd switch flags like /c, /s, /q
-                if (os.name == "nt" or root.lower() in ("cmd", "cmd.exe")) and re.match(r"^/[a-zA-Z]$", token):
+                if (os.name == "nt" or root.lower() in ("cmd", "cmd.exe")) and _WIN_CMD_FLAG_RE.match(token):
                     continue
 
                 candidates = [token]
@@ -474,15 +523,11 @@ def _classify_single(command: str) -> Dict[str, Any]:
                     is_unc = cand.startswith("\\\\") or cand.startswith("//")
                     is_abs = (
                         is_unc
-                        or re.match(r"^[a-zA-Z]:[\\/]", cand)
+                        or _WIN_DRIVE_RE.match(cand)
                         or (cand.startswith("/") and not cand.startswith("/dev/"))
                     )
                     if is_abs:
-                        is_safe = (not is_unc) and any(
-                            _is_within_prefix(cand, prefix)
-                            for prefix in safe_system_prefixes
-                            if prefix
-                        )
+                        is_safe = (not is_unc) and _is_within_any_prefix(cand)
                         if not is_safe:
                             ask_reasons.append("Absolute paths outside the workspace root are flagged when out-of-bounds paths are disabled.")
                             oob_found = True

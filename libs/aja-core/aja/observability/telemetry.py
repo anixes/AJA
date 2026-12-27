@@ -135,8 +135,12 @@ def log_security_event(command: str, classification: Dict[str, Any], context: Op
     from aja.config import PROJECT_ROOT, DATA_DIR
     audit_log_path = DATA_DIR / "security_audit.log"
     try:
-        audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-        with audit_log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(log_payload) + "\n")
+        try:
+            with audit_log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(log_payload) + "\n")
+        except FileNotFoundError:
+            audit_log_path.parent.mkdir(parents=True, exist_ok=True)
+            with audit_log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(log_payload) + "\n")
     except Exception:
         pass

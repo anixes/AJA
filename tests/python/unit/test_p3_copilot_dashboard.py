@@ -487,8 +487,10 @@ def test_strategy_and_exploration_stores_dynamic_data_dir_and_no_prints(tmp_path
     assert "print(" not in ex_src
     assert "from aja.config import DATA_DIR" not in ex_src
 
-    assert strategy_store.strategy_store._loaded is False
-    assert exploration.exploration_controller._loaded is False
+    assert "strategy_store = StrategyStore(lazy=True)" in ss_src
+    assert "exploration_controller = ExplorationController(lazy=True)" in ex_src
+    assert strategy_store.StrategyStore(lazy=True)._loaded is False
+    assert exploration.ExplorationController(lazy=True)._loaded is False
 
     monkeypatch.setattr(aja.config, "DATA_DIR", tmp_path / "dir_one")
     ss = strategy_store.StrategyStore()
