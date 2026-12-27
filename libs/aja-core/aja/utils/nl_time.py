@@ -19,7 +19,7 @@ _UNITS = {
 }
 
 _RELATIVE_RE = re.compile(
-    r"\bin\s+(\d+)\s*(s|sec|secs|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|days)\b"
+    r"\bin\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b"
 )
 _CLOCK_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?")
 _BARE_HOUR_RE = re.compile(r"^(?:at\s+)?(\d{1,2})$")

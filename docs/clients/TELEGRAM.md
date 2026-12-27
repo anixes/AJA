@@ -19,7 +19,7 @@ The AJA Telegram Gateway connects the autonomous runtime to Telegram, turning a 
 ### 3. Voice Notes & Audio Transcription
 - Listens to incoming voice notes and audio files (`filters.VOICE | filters.AUDIO`).
 - Downloads `.oga`, `.ogg`, `.mp3` audio files to `<DATA_DIR>/audio/voice_<message_id>.ogg`.
-- Automatically transcribes audio through `aja.gateway.audio_transcriber.AudioTranscriber`:
+- Automatically transcribes audio through `aja.gateway.audio_transcriber.transcribe_telegram_audio`:
   - **Google Gemini Multimodal Audio**: Uses `gemini-2.5-flash` with direct inline audio data.
   - **OpenAI Whisper API**: Calls `whisper-1` via official REST client.
   - **Local Whisper**: Fallback to locally installed `whisper` library if available.

@@ -22,11 +22,29 @@ async def transcribe_telegram_audio(
 ) -> Optional[str]:
     """Transcribe inbound audio bytes into text.
 
-    Tries Gemini Multimodal Audio first, then OpenAI Whisper API.
+    When ``AJA_STT_PREFER_LOCAL=1``, tries local ``faster-whisper`` first.
+    Otherwise (or on fallback) tries Gemini Multimodal Audio, OpenAI Whisper
+    API, and local ``openai-whisper``.
     Returns transcript string on success, or None if transcription is unavailable.
     """
     if not audio_bytes:
         return None
+
+    # 0. Opt-in local-first faster-whisper (zero cloud egress / API cost)
+    prefer_local = os.getenv("AJA_STT_PREFER_LOCAL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if prefer_local:
+        try:
+            transcript = await asyncio.to_thread(
+                _transcribe_with_faster_whisper, audio_bytes
+            )
+            if transcript:
+                return transcript
+        except Exception as e:
+            logger.debug("Local faster-whisper transcription failed: %s", e)
 
     # 1. Try Google Gemini Multimodal Audio
     gemini_key = (
@@ -156,6 +174,48 @@ async def _transcribe_with_whisper(
             return None
         result = await resp.json()
         return result.get("text", "").strip()
+
+
+_FASTER_WHISPER_MODEL = None
+_FASTER_WHISPER_MODEL_NAME: Optional[str] = None
+_FASTER_WHISPER_LOCK = threading.Lock()
+
+
+def _get_local_faster_whisper_model(model_name: Optional[str] = None):
+    global _FASTER_WHISPER_MODEL, _FASTER_WHISPER_MODEL_NAME
+    chosen = (model_name or os.getenv("AJA_STT_LOCAL_MODEL", "base")).strip() or "base"
+    if _FASTER_WHISPER_MODEL is None or chosen != _FASTER_WHISPER_MODEL_NAME:
+        with _FASTER_WHISPER_LOCK:
+            if _FASTER_WHISPER_MODEL is None or chosen != _FASTER_WHISPER_MODEL_NAME:
+                from faster_whisper import WhisperModel  # raises ImportError if absent
+
+                _FASTER_WHISPER_MODEL = WhisperModel(chosen)
+                _FASTER_WHISPER_MODEL_NAME = chosen
+    return _FASTER_WHISPER_MODEL
+
+
+def _transcribe_with_faster_whisper(
+    audio_bytes: bytes, model_name: Optional[str] = None
+) -> Optional[str]:
+    """Transcribe audio bytes using locally installed faster-whisper."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
+        tmp.write(audio_bytes)
+        tmp_path = tmp.name
+
+    try:
+        model = _get_local_faster_whisper_model(model_name=model_name)
+        segments, _info = model.transcribe(tmp_path)
+        parts = [
+            str(getattr(seg, "text", "") or "").strip()
+            for seg in (segments or [])
+        ]
+        text = " ".join(p for p in parts if p).strip()
+        return text or None
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp_path)
 
 
 _LOCAL_WHISPER_MODEL = None

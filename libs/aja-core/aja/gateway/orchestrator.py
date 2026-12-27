@@ -32,6 +32,98 @@ logger = logging.getLogger(__name__)
 # image → ~5.3MB base64). Larger payloads stay turn-local only.
 _MAX_PERSISTED_IMAGE_URL_CHARS = 4 * 1024 * 1024
 
+TELEGRAM_HOME_KEY = "__telegram_home__"
+
+
+def _session_key(chat_id: Any, thread_id: Optional[Any] = None) -> str:
+    """Return topic-isolated session key when thread_id is set, else chat_id."""
+    if thread_id is not None and not isinstance(thread_id, bool):
+        tid = str(thread_id).strip()
+        if tid:
+            return f"{chat_id}:thread:{tid}"
+    return str(chat_id)
+
+
+def _parse_thread_id(thread_id: Optional[Any]) -> Optional[int]:
+    """Return an int Telegram message_thread_id when numeric, else None."""
+    if thread_id is None or isinstance(thread_id, bool):
+        return None
+    raw = str(thread_id).strip()
+    if raw and raw.lstrip("-").isdigit():
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_reminder_parts(text: str) -> tuple[str, str]:
+    """Extract (task, when_raw) from a natural-language reminder request."""
+    body = re.sub(
+        r"^\s*remind\s+me\b\s*(?:to\s+)?", "", (text or "").strip(), flags=re.IGNORECASE
+    ).strip()
+    if not body:
+        return "", ""
+
+    unit_pat = (
+        r"(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|"
+        r"h|hr|hrs|hour|hours|d|day|days)"
+    )
+    day_pat = (
+        r"(?:tomorrow|today|tonight|"
+        r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    )
+    clock_req_pat = r"\d{1,2}(?::\d{2}\s*(?:a\.?m\.?|p\.?m\.?)?|\s*(?:a\.?m\.?|p\.?m\.?))(?!\w)"
+    clock_at_pat = r"at\s+\d{1,2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?))?(?!\w)"
+
+    patterns = (
+        rf"\bin\s+\d+\s*{unit_pat}\b",
+        rf"\bevery\s+\d+\s*{unit_pat}\b",
+        rf"\b(?:{clock_at_pat}|{clock_req_pat})\s+(?:on\s+)?{day_pat}\b",
+        rf"\b{day_pat}(?:\s+(?:{clock_at_pat}|{clock_req_pat}))?(?!\w)",
+        rf"\b{clock_at_pat}",
+        rf"\b{clock_req_pat}",
+    )
+    for pat in patterns:
+        match = re.search(pat, body, flags=re.IGNORECASE)
+        if match:
+            when_raw = match.group(0).strip()
+            task = (body[: match.start()] + " " + body[match.end() :]).strip()
+            task = re.sub(r"^(?:to|that)\s+", "", task, flags=re.IGNORECASE).strip()
+            task = re.sub(r"\s+(?:at|on|by)$", "", task, flags=re.IGNORECASE).strip()
+            task = re.sub(r"\s{2,}", " ", task)
+            return (task or body), when_raw
+    return body, ""
+
+
+def _build_help_text() -> str:
+    """Return concise mobile-friendly Telegram command reference."""
+    return "\n".join([
+        "🤖 *AJA Command Reference*",
+        "",
+        "*Core*",
+        "• `/start` — Introduce AJA and check connection",
+        "• `/help` — Show this command list",
+        "• `/status` — Worker and mission summary",
+        "• `/kanban` — Mission board summary",
+        "• `/missions` — List recent missions",
+        "• `/models` — List / switch available models",
+        "• `/local` — Host hardware & local GGUF models",
+        "• `/doctor` — Run system health diagnostics",
+        "• `/clear` — Clear chat session history",
+        "",
+        "*Operator & Workspace*",
+        "• `/workspaces` — List registered workspaces",
+        "• `/switch <name>` — Change active workspace",
+        "• `/mode <local|cloud|hybrid|swarm>` — Switch mode",
+        "• `/model [status|use <id>]` — Inspect or switch model",
+        "• `/exec <cmd>` — Guarded shell command",
+        "• `/swarm <goal>` — Force full multi-agent swarm",
+        "• `/reminders` — List active reminders",
+        "• `/sethome` — Route unaddressed alerts to this chat/topic",
+        "• `/app` — Open Mission Control dashboard",
+    ])
+
 # Explicit-responder routing: the gateway_runner sets this per event so
 # replies/telemetry route back to the platform the message CAME FROM.
 # A ContextVar (not shared mutable state) means concurrent platform pollers
@@ -563,6 +655,28 @@ class UnifiedGateway:
                     self.telegram_adapter.start_tail(uid)
                     self.active_telemetry_bridges.add(uid)
 
+        # Also pre-register saved Telegram home channel so unaddressed events
+        # route there immediately after a restart.
+        if (
+            getattr(self.telegram_adapter, "is_running", True)
+            and hasattr(self.telegram_adapter, "start_tail")
+            and getattr(self, "gateway_state", None) is not None
+        ):
+            try:
+                saved_home = await asyncio.to_thread(
+                    self.gateway_state.get_session, TELEGRAM_HOME_KEY
+                )
+                home_chat_id = (
+                    str(saved_home.get("home_chat_id")).strip()
+                    if isinstance(saved_home, dict) and saved_home.get("home_chat_id")
+                    else ""
+                )
+                if home_chat_id and home_chat_id not in self.active_telemetry_bridges:
+                    self.telegram_adapter.start_tail(home_chat_id)
+                    self.active_telemetry_bridges.add(home_chat_id)
+            except Exception as home_err:
+                logger.debug("Could not pre-register Telegram home tail: %s", home_err)
+
         # Supervisor: a crashed poll loop used to die permanently while
         # health snapshots stayed green (silent gateway death). Restart with
         # exponential backoff; reset after a healthy stretch.
@@ -593,6 +707,15 @@ class UnifiedGateway:
     async def handle_gateway_event(self, event: MessageEvent):
         """Processes events via the AJA Gateway."""
         chat_id = event.chat_id
+        thread_id = getattr(event, "thread_id", None)
+        message_thread_id = (
+            _parse_thread_id(thread_id) if event.platform == "telegram" else None
+        )
+        thread_kwargs: Dict[str, Any] = (
+            {"message_thread_id": message_thread_id}
+            if message_thread_id is not None
+            else {}
+        )
         correlation_id = (
             event.message_id
             if event.message_id not in (None, "")
@@ -632,7 +755,7 @@ class UnifiedGateway:
                 event.user_id,
                 redact_secrets(event.text),
             )
-            await self._responder().send_message(chat_id, msg)
+            await self._responder().send_message(chat_id, msg, **thread_kwargs)
             return
 
         status_bubble = None
@@ -647,7 +770,9 @@ class UnifiedGateway:
             from aja.gateway.tg_client import StatusBubble
 
             if bot is not None and event.platform == "telegram":
-                status_bubble = StatusBubble(bot, chat_id)
+                status_bubble = StatusBubble(
+                    bot, chat_id, message_thread_id=message_thread_id
+                )
                 await status_bubble.start()
         except Exception:
             logger.debug("status bubble unavailable; continuing without it")
@@ -657,7 +782,12 @@ class UnifiedGateway:
         if bot is not None and event.platform == "telegram":
             try:
                 from aja.gateway.tg_client import continuous_chat_action
-                chat_action_cm = continuous_chat_action(bot, chat_id, action="typing")
+                chat_action_cm = continuous_chat_action(
+                    bot,
+                    chat_id,
+                    action="typing",
+                    message_thread_id=message_thread_id,
+                )
             except Exception:
                 chat_action_cm = contextlib.nullcontext()
 
@@ -689,7 +819,7 @@ class UnifiedGateway:
                         with contextlib.suppress(Exception):
                             sent_via_bubble = await status_bubble.finalize(err_reply)
                     if not sent_via_bubble:
-                        kwargs = {}
+                        kwargs: Dict[str, Any] = dict(thread_kwargs)
                         if event.platform == "telegram" and event.message_id:
                             with contextlib.suppress(TypeError, ValueError):
                                 kwargs["reply_to_message_id"] = int(event.message_id)
@@ -705,9 +835,20 @@ class UnifiedGateway:
         correlation_id: str,
         status_bubble: Optional[Any],
     ) -> None:
-        session = await asyncio.to_thread(self.gateway_state.get_session, chat_id)
+        thread_id = getattr(event, "thread_id", None)
+        session_key = _session_key(chat_id, thread_id)
+        message_thread_id = (
+            _parse_thread_id(thread_id) if event.platform == "telegram" else None
+        )
+        thread_kwargs: Dict[str, Any] = (
+            {"message_thread_id": message_thread_id}
+            if message_thread_id is not None
+            else {}
+        )
+        session = await asyncio.to_thread(self.gateway_state.get_session, session_key)
         prev_last_image_url = session.get("last_image_url")
         core_owned_turn = False
+        skip_history_persist = False
 
         # 1. Media Enrichment (AJA Vision)
         content = event.text or "What can you see in this image?"
@@ -787,7 +928,7 @@ class UnifiedGateway:
                     lines.append(f"{badge} `{w.name}` (`{w.id}`)\n  📁 `{w.path}`")
                 lines.append("\n_Use `/switch <name>` to change default workspace or `@<name> <goal>` for single tasks._")
                 ws_msg = "\n".join(lines)
-            await self._responder().send_message(chat_id, ws_msg)
+            await self._responder().send_message(chat_id, ws_msg, **thread_kwargs)
             return
 
         if content_stripped.lower().startswith("/switch ") or content_stripped.lower().startswith("/use "):
@@ -798,7 +939,7 @@ class UnifiedGateway:
                 msg = f"✅ **Switched Active Workspace to:** `{ws.name}`\n📁 `{ws.path}`"
             else:
                 msg = f"❌ Workspace `{target}` not found. Use `/workspaces` to see registered projects."
-            await self._responder().send_message(chat_id, msg)
+            await self._responder().send_message(chat_id, msg, **thread_kwargs)
             return
 
         # Check for @<workspace> syntax (e.g. "@backend fix migrations")
@@ -830,12 +971,12 @@ class UnifiedGateway:
                     reply = f"❌ Invalid mode `{target_mode}`. Choose from: `local`, `cloud`, `hybrid`, `swarm`."
             else:
                 reply = self._build_model_status_card()
-            await self._responder().send_message(chat_id, reply)
+            await self._responder().send_message(chat_id, reply, **thread_kwargs)
             return
 
         if content_lower in ("/model", "/model status"):
             reply = self._build_model_status_card()
-            await self._responder().send_message(chat_id, reply)
+            await self._responder().send_message(chat_id, reply, **thread_kwargs)
             return
 
         if content_lower.startswith("/model use "):
@@ -848,7 +989,7 @@ class UnifiedGateway:
                 reply = f"✅ **Active Model Switched to `{target_model}`**\n\n" + self._build_model_status_card()
             else:
                 reply = f"❌ Failed to activate model `{target_model}`."
-            await self._responder().send_message(chat_id, reply)
+            await self._responder().send_message(chat_id, reply, **thread_kwargs)
             return
 
         # Natural Language Interception for Model Identity / Mode questions
@@ -878,7 +1019,7 @@ class UnifiedGateway:
         )
         if is_model_query:
             reply = self._build_model_status_card()
-            await self._responder().send_message(chat_id, reply)
+            await self._responder().send_message(chat_id, reply, **thread_kwargs)
             return
 
         # Handle Local Models & Host Hardware Commands (/local, /models)
@@ -893,7 +1034,9 @@ class UnifiedGateway:
                 ok, stop_msg = LocalModelManager.stop_llama_server()
                 card_text, markup = build_local_models_card(chat_id)
                 reply = f"⏹ **llama-server Stopped**: {stop_msg}\n\n" + card_text
-                await self._responder().send_message(chat_id, reply, reply_markup=markup)
+                await self._responder().send_message(
+                    chat_id, reply, reply_markup=markup, **thread_kwargs
+                )
                 return
 
             if content_lower.startswith(("/local start ", "/models start ")):
@@ -904,12 +1047,16 @@ class UnifiedGateway:
                     LocalModelManager.activate_model(f"llama_cpp:{target_model}")
                 card_text, markup = build_local_models_card(chat_id)
                 prefix = f"✅ **Started `{target_model}` on CUDA!**\n\n" if ok else f"❌ **Failed to Start**: {start_msg}\n\n"
-                await self._responder().send_message(chat_id, prefix + card_text, reply_markup=markup)
+                await self._responder().send_message(
+                    chat_id, prefix + card_text, reply_markup=markup, **thread_kwargs
+                )
                 return
 
             # Default /local or /models dashboard
             card_text, markup = build_local_models_card(chat_id)
-            await self._responder().send_message(chat_id, card_text, reply_markup=markup)
+            await self._responder().send_message(
+                chat_id, card_text, reply_markup=markup, **thread_kwargs
+            )
             return
 
         if is_local_control_command(content):
@@ -921,25 +1068,25 @@ class UnifiedGateway:
                     mission_id=f"telegram-{chat_id}-{correlation_id}",
                     trace_id=f"telegram-{correlation_id}",
                 )
-            await self._responder().send_message(chat_id, response)
+            await self._responder().send_message(chat_id, response, **thread_kwargs)
             entry = {"role": "assistant", "text": response, "time": time.time()}
             session["history"].append(user_entry)
             session["history"].append(entry)
             if len(session["history"]) > 50:
                 session["history"] = session["history"][-50:]
             if hasattr(self.gateway_state, "append_history"):
-                await asyncio.to_thread(self.gateway_state.append_history, chat_id, user_entry, 50)
-                await asyncio.to_thread(self.gateway_state.append_history, chat_id, entry, 50)
+                await asyncio.to_thread(self.gateway_state.append_history, session_key, user_entry, 50)
+                await asyncio.to_thread(self.gateway_state.append_history, session_key, entry, 50)
                 if prev_last_image_url is not None and "last_image_url" not in session:
                     await asyncio.to_thread(
                         self.gateway_state.update_session,
-                        chat_id,
+                        session_key,
                         {"last_image_url": None},
                     )
             else:
                 if prev_last_image_url is not None and "last_image_url" not in session:
                     session["last_image_url"] = None
-                await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
+                await asyncio.to_thread(self.gateway_state.update_session, session_key, session)
             logger.info(
                 "telegram_local_control_replied",
                 extra={
@@ -956,6 +1103,7 @@ class UnifiedGateway:
             await self._responder().send_message(
                 chat_id,
                 "ℹ️ **AJA Exec Usage**: `/exec <shell command>`\nRuns a command through CommandGuard security policy (with approval for elevated risk).",
+                **thread_kwargs,
             )
             return
 
@@ -980,7 +1128,7 @@ class UnifiedGateway:
                         f"🚫 **Execution Denied**: Command blocked by security policy.\n\n"
                         f"**Reasons**: {'; '.join(classification.get('reasons', []))}"
                     )
-                    await self._responder().send_message(chat_id, reply)
+                    await self._responder().send_message(chat_id, reply, **thread_kwargs)
                     return
 
                 if classification["decision"] == "allow":
@@ -1009,7 +1157,9 @@ class UnifiedGateway:
                     if not stdout_text and not stderr_text:
                         out_lines.append("*(No output)*")
 
-                    await self._responder().send_message(chat_id, "\n\n".join(out_lines))
+                    await self._responder().send_message(
+                        chat_id, "\n\n".join(out_lines), **thread_kwargs
+                    )
                     return
 
                 # classification["decision"] == "ask" -> create pending command & send approval buttons
@@ -1034,7 +1184,7 @@ class UnifiedGateway:
                     f"**Risk**: {classification.get('risk_level', 'elevated')}\n"
                     f"**Reasons**: {'; '.join(classification.get('reasons', []))}"
                 )
-                kwargs = {}
+                kwargs = dict(thread_kwargs)
                 if reply_markup is not None:
                     kwargs["reply_markup"] = reply_markup
                 await self._responder().send_message(chat_id, prompt_text, **kwargs)
@@ -1073,7 +1223,8 @@ class UnifiedGateway:
                 if not active_workers:
                     await self._responder().send_message(
                         chat_id,
-                        "⚠️ **AJA Info**: Terminal Worker auto-boot initiated in background. Terminal missions will be available shortly."
+                        "⚠️ **AJA Info**: Terminal Worker auto-boot initiated in background. Terminal missions will be available shortly.",
+                        **thread_kwargs,
                     )
 
             # Deploy to Terminal Worker via LanceDB Mission Hub
@@ -1122,17 +1273,144 @@ class UnifiedGateway:
                     asyncio.create_task(self._responder().tail_events(chat_id))
                 self.active_telemetry_bridges.add(chat_id)
 
+        elif intent == "HELP":
+            response = _build_help_text()
+
+        elif intent == "MISSIONS_LIST":
+            missions = await asyncio.to_thread(self.aja_memory.list_missions)
+            if not missions:
+                response = "📭 No missions yet."
+            else:
+                missions_sorted = sorted(
+                    missions, key=lambda m: m.get("updated_at", ""), reverse=True
+                )
+                lines = [f"📋 **Missions** ({len(missions_sorted)} total):"]
+                for m in missions_sorted[:15]:
+                    mid = m.get("mission_id", "N/A")
+                    mstatus = m.get("status", "UNKNOWN")
+                    goal = str(m.get("goal", "") or "").replace("\n", " ").strip()
+                    if len(goal) > 80:
+                        goal = goal[:77] + "..."
+                    line = f"• `{mid}` [{mstatus}] {goal}"
+                    summary = str(m.get("result_summary", "") or "").replace("\n", " ").strip()
+                    if summary:
+                        if len(summary) > 100:
+                            summary = summary[:97] + "..."
+                        line += f"\n  ↳ {summary}"
+                    lines.append(line)
+                response = "\n".join(lines)
+
+        elif intent == "CLEAR_SESSION":
+            skip_history_persist = True
+            from aja.interface.tui_widgets.sessions import (
+                FileSessionStore,
+                _atomic_write_json,
+                _now_iso,
+            )
+
+            # Clear FileSessionStore directly without booting ConversationCore/LLM gateway.
+            existing_core = getattr(self, "_conversation_core", None)
+            existing_sessions = (
+                getattr(existing_core, "_sessions", None)
+                if existing_core is not None
+                else None
+            )
+            file_store = (
+                existing_sessions
+                if isinstance(existing_sessions, FileSessionStore)
+                else FileSessionStore()
+            )
+            existing_meta = await asyncio.to_thread(file_store._read_raw, session_key)
+            existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
+            now_iso = _now_iso()
+            empty_record = {
+                "id": session_key,
+                "title": "New session",
+                "created_at": existing_meta.get("created_at") or now_iso,
+                "updated_at": now_iso,
+                "model": existing_meta.get("model") or "",
+                "active_agent": existing_meta.get("active_agent") or "generalist",
+                "workspace": existing_meta.get("workspace") or str(Path.cwd()),
+                "surface": existing_meta.get("surface") or event.platform or "telegram",
+                "user_id": existing_meta.get("user_id") or str(event.user_id),
+                "history": [],
+                "tasks": [],
+            }
+            await asyncio.to_thread(
+                _atomic_write_json, file_store._path_for(session_key), empty_record
+            )
+            if (
+                existing_sessions is not None
+                and not isinstance(existing_sessions, FileSessionStore)
+                and hasattr(existing_sessions, "save")
+            ):
+                await existing_sessions.save(
+                    session_key,
+                    {"history": [], "tasks": [], "title": "New session"},
+                )
+
+            session["history"] = []
+            session.pop("last_image_url", None)
+            await asyncio.to_thread(
+                self.gateway_state.update_session,
+                session_key,
+                {"history": [], "last_image_url": None},
+            )
+            response = "🧹 Session history cleared. Ready for a fresh start!"
+
+        elif intent == "SET_HOME":
+            home_payload = {
+                "home_chat_id": str(chat_id),
+                "home_thread_id": (
+                    str(thread_id) if thread_id is not None and str(thread_id).strip() else None
+                ),
+            }
+            await asyncio.to_thread(
+                self.gateway_state.update_session,
+                TELEGRAM_HOME_KEY,
+                home_payload,
+            )
+            responder = self._responder()
+            if str(chat_id) not in self.active_telemetry_bridges:
+                if hasattr(responder, "start_tail"):
+                    responder.start_tail(str(chat_id))
+                elif hasattr(responder, "tail_events"):
+                    asyncio.create_task(responder.tail_events(str(chat_id)))
+                self.active_telemetry_bridges.add(str(chat_id))
+            if home_payload["home_thread_id"] is not None:
+                response = (
+                    f"🏠 Home channel set to `{chat_id}` "
+                    f"(topic `{home_payload['home_thread_id']}`). "
+                    "Unaddressed alerts, briefings, and reports will route here."
+                )
+            else:
+                response = (
+                    f"🏠 Home channel set to `{chat_id}`. "
+                    "Unaddressed alerts, briefings, and reports will route here."
+                )
+
         elif intent == "REMINDER":
             # Personal-assistant: natural-language reminder creation
             from aja.scheduler.cron_scheduler import create_reminder
 
-            job = await asyncio.to_thread(
-                create_reminder, content_stripped, chat_id=chat_id, platform="telegram"
-            )
-            if job:
-                response = f"⏰ Saved — I'll remind you here at {job.get('run_at', 'the scheduled time')}."
+            task_text, when_raw = _extract_reminder_parts(content_stripped)
+            if not when_raw:
+                response = (
+                    "⚠️ Couldn't find a time in that reminder. "
+                    "Try: 'remind me to call mom tomorrow 3pm' or 'remind me check deploy in 30m'."
+                )
             else:
-                response = "⚠️ Couldn't parse that time. Try: 'remind me to call mom tomorrow 3pm'."
+                job = await asyncio.to_thread(
+                    create_reminder,
+                    task_text,
+                    when_raw,
+                    chat_id=chat_id,
+                    platform="telegram",
+                )
+                if job:
+                    response = f"⏰ Saved — I'll remind you here at {job.get('run_at', 'the scheduled time')}."
+                else:
+                    response = "⚠️ Couldn't parse that time. Try: 'remind me to call mom tomorrow 3pm'."
 
         elif intent == "REMINDERS_LIST":
             from aja.scheduler.cron_scheduler import CronScheduler
@@ -1162,30 +1440,47 @@ class UnifiedGateway:
             response = f"📌 Saved — *{task_text[:100]}*"
 
         elif intent == "STATUS":
-            active_workers = self.aja_memory.get_active_workers(timeout_seconds=120)
-            status_report = "📊 **AJA Mission & System Status**\n\n"
-            if active_workers:
-                status_report += f"✅ **Worker**: ONLINE ({len(active_workers)} active)\n"
-                for w in active_workers:
-                    status_report += f"  - {w.get('name', 'Worker')} (PID: {w.get('pid', 'N/A')})\n"
+            first_cmd = content_stripped.lower().split(maxsplit=1)[0]
+            if "@" in first_cmd:
+                first_cmd = first_cmd.split("@", 1)[0]
+            if first_cmd == "/doctor":
+                from aja.utils.diagnostics import run_diagnostics
+
+                checks = await asyncio.to_thread(run_diagnostics)
+                ok_count = sum(1 for _, ok, _ in checks if ok)
+                lines = [f"🩺 **AJA Doctor** ({ok_count}/{len(checks)} OK)"]
+                for name, ok, msg in checks:
+                    icon = "✅" if ok else "⚠️"
+                    short_msg = str(msg).replace("\n", " ").strip()
+                    if len(short_msg) > 120:
+                        short_msg = short_msg[:117] + "..."
+                    lines.append(f"{icon} **{name}**: {short_msg}")
+                response = "\n".join(lines)
             else:
-                status_report += "⚠️ **Worker**: AUTO-BOOTING in background...\n"
-                self._auto_boot_local_worker()
-            
-            pending_missions = self.aja_memory.list_missions(status="PENDING")
-            active_missions = self.aja_memory.list_missions(status="ACTIVE")
-            status_report += f"\n📋 **Missions**:\n  - Active: {len(active_missions)}\n  - Pending: {len(pending_missions)}"
-            
-            all_recent = sorted(active_missions + pending_missions, key=lambda m: m.get("updated_at", ""), reverse=True)
-            if all_recent:
-                top = all_recent[0]
-                status_report += f"\n\n🎯 **Latest Mission** ({top.get('mission_id', 'N/A')}):\n"
-                status_report += f"• **Goal**: {top.get('goal', '')}\n"
-                status_report += f"• **Status**: {top.get('status', 'PENDING')}\n"
-                summary = top.get("result_summary")
-                if summary:
-                    status_report += f"• **Report**: {summary}\n"
-            response = status_report
+                active_workers = self.aja_memory.get_active_workers(timeout_seconds=120)
+                status_report = "📊 **AJA Mission & System Status**\n\n"
+                if active_workers:
+                    status_report += f"✅ **Worker**: ONLINE ({len(active_workers)} active)\n"
+                    for w in active_workers:
+                        status_report += f"  - {w.get('name', 'Worker')} (PID: {w.get('pid', 'N/A')})\n"
+                else:
+                    status_report += "⚠️ **Worker**: AUTO-BOOTING in background...\n"
+                    self._auto_boot_local_worker()
+
+                pending_missions = self.aja_memory.list_missions(status="PENDING")
+                active_missions = self.aja_memory.list_missions(status="ACTIVE")
+                status_report += f"\n📋 **Missions**:\n  - Active: {len(active_missions)}\n  - Pending: {len(pending_missions)}"
+
+                all_recent = sorted(active_missions + pending_missions, key=lambda m: m.get("updated_at", ""), reverse=True)
+                if all_recent:
+                    top = all_recent[0]
+                    status_report += f"\n\n🎯 **Latest Mission** ({top.get('mission_id', 'N/A')}):\n"
+                    status_report += f"• **Goal**: {top.get('goal', '')}\n"
+                    status_report += f"• **Status**: {top.get('status', 'PENDING')}\n"
+                    summary = top.get("result_summary")
+                    if summary:
+                        status_report += f"• **Report**: {summary}\n"
+                response = status_report
         else:
             # Simple Chat Reasoning — delegated to ConversationCore.
             with workspace_scope(ws_ctx):
@@ -1234,7 +1529,7 @@ class UnifiedGateway:
         if status_bubble is not None:
             sent_via_bubble = await status_bubble.finalize(response)
         if not sent_via_bubble:
-            kwargs = {}
+            kwargs: Dict[str, Any] = dict(thread_kwargs)
             if event.platform == "telegram" and event.message_id:
                 with contextlib.suppress(TypeError, ValueError):
                     kwargs["reply_to_message_id"] = int(event.message_id)
@@ -1271,7 +1566,7 @@ class UnifiedGateway:
         # When ConversationCore owns the turn, it persists both user and
         # assistant messages to FileSessionStore — avoid duplicating them in
         # legacy GatewayState history.
-        if not core_owned_turn:
+        if not core_owned_turn and not skip_history_persist:
             session["history"].append(user_entry)
             if response and "AJA Warning" not in response:
                 session["history"].append(
@@ -1281,11 +1576,11 @@ class UnifiedGateway:
                 session["history"] = session["history"][-50:]
             if prev_last_image_url is not None and "last_image_url" not in session:
                 session["last_image_url"] = None
-            await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
-        elif session.get("last_image_url") != prev_last_image_url:
+            await asyncio.to_thread(self.gateway_state.update_session, session_key, session)
+        elif not skip_history_persist and session.get("last_image_url") != prev_last_image_url:
             await asyncio.to_thread(
                 self.gateway_state.update_session,
-                chat_id,
+                session_key,
                 {"last_image_url": session.get("last_image_url")},
             )
 
@@ -1415,7 +1710,7 @@ class UnifiedGateway:
 
         msg = InboundMessage(
             surface="telegram",
-            chat_id=str(event.chat_id),
+            chat_id=_session_key(event.chat_id, getattr(event, "thread_id", None)),
             user_id=str(event.user_id),
             text=text,
         )
@@ -1503,13 +1798,24 @@ class UnifiedGateway:
 
         # ── Layer 1: Deterministic fast-paths (<1ms) ──
         if text.startswith("/"):
-            if text_lower.startswith("/swarm"):
+            first_token = text_lower.split(maxsplit=1)[0]
+            if "@" in first_token:
+                first_token = first_token.split("@", 1)[0]
+            if first_token == "/swarm":
                 return "MISSION"
-            if text_lower in ("/status", "/health", "/doctor", "/logs", "/live", "/kanban"):
+            if first_token == "/help":
+                return "HELP"
+            if first_token == "/missions":
+                return "MISSIONS_LIST"
+            if first_token == "/clear":
+                return "CLEAR_SESSION"
+            if first_token == "/sethome":
+                return "SET_HOME"
+            if first_token in ("/status", "/health", "/doctor", "/logs", "/live", "/kanban"):
                 return "STATUS"
-            if text_lower.startswith(("/run", "/todo", "/doing", "/done", "/failed", "/rmtask", "/boot", "/start_all")):
+            if first_token in ("/run", "/todo", "/doing", "/done", "/failed", "/rmtask", "/boot", "/start_all"):
                 return "MISSION"
-            if text_lower.startswith(("/reminders",)):
+            if first_token == "/reminders":
                 return "REMINDERS_LIST"
 
             return "CHAT"

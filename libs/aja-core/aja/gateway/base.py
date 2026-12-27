@@ -27,6 +27,7 @@ class MessageEvent:
     timestamp: float = field(default_factory=lambda: datetime.now().timestamp())
     reply_to_id: Optional[str] = None
     message_id: Optional[str] = None
+    thread_id: Optional[str] = None
 
 
 class BasePlatformAdapter(abc.ABC):

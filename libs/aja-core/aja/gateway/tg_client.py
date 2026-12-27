@@ -42,6 +42,50 @@ ERROR_REACTION_EMOJI = "👎"
 STATUS_BUBBLE_INITIAL_TEXT = "🔧 Working…"
 
 
+def _parse_thread_id(raw_tid: Any) -> Optional[int]:
+    """Return an int Telegram message_thread_id when raw_tid is numeric."""
+    if raw_tid is None or isinstance(raw_tid, bool):
+        return None
+    if isinstance(raw_tid, int):
+        return raw_tid
+    text = str(raw_tid).strip()
+    if text and text.lstrip("-").isdigit():
+        try:
+            return int(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_env_truthy(name: str, default: str = "1") -> bool:
+    """Return True unless env var is explicitly set to a falsy token."""
+    raw = os.getenv(name, default)
+    if raw is None:
+        return default.strip().lower() not in ("0", "false", "no", "off", "")
+    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def _utf16_slice(text: str, offset: int, length: int) -> str:
+    """Slice text using Telegram's UTF-16 code-unit offset and length."""
+    if not text or offset < 0 or length <= 0:
+        return ""
+    encoded = text.encode("utf-16-le")
+    start = offset * 2
+    end = start + length * 2
+    return encoded[start:end].decode("utf-16-le", errors="ignore")
+
+
+def _clean_routing_field(value: Any) -> Optional[str]:
+    """Normalize a routing metadata field; return None when empty/whitespace."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+TELEGRAM_HOME_KEY = "__telegram_home__"
+
+
 def _extract_retry_after(exc: BaseException) -> Optional[float]:
     """Return backoff seconds when exc carries a Telegram retry_after delay."""
     raw = getattr(exc, "retry_after", None)
@@ -65,9 +109,16 @@ class StatusBubble:
     replies across follow-up messages) or deleted if a separate send is used.
     """
 
-    def __init__(self, bot: Any, chat_id: str, min_interval_s: float = 0.9):
+    def __init__(
+        self,
+        bot: Any,
+        chat_id: str,
+        min_interval_s: float = 0.9,
+        message_thread_id: Optional[int] = None,
+    ):
         self._bot = bot
         self.chat_id = str(chat_id)
+        self.message_thread_id = message_thread_id
         self.message_id: Optional[int] = None
         self._finalized = False
         self._min_interval_s = max(0.0, float(min_interval_s))
@@ -81,11 +132,14 @@ class StatusBubble:
 
     async def start(self) -> "StatusBubble":
         try:
-            msg = await self._bot.send_message(
-                chat_id=self.chat_id,
-                text=STATUS_BUBBLE_INITIAL_TEXT,
-                disable_notification=True,
-            )
+            send_kwargs: Dict[str, Any] = {
+                "chat_id": self.chat_id,
+                "text": STATUS_BUBBLE_INITIAL_TEXT,
+                "disable_notification": True,
+            }
+            if self.message_thread_id is not None:
+                send_kwargs["message_thread_id"] = self.message_thread_id
+            msg = await self._bot.send_message(**send_kwargs)
             self.message_id = getattr(msg, "message_id", None)
             self._last_text = STATUS_BUBBLE_INITIAL_TEXT
         except Exception as e:
@@ -146,9 +200,12 @@ class StatusBubble:
 
     async def _send_with_retry(self, text: str, chunk_idx: int = 0, total_chunks: int = 1) -> bool:
         """Send a follow-up split chunk with one bounded RetryAfter retry."""
+        send_kwargs: Dict[str, Any] = {"chat_id": self.chat_id, "text": text}
+        if self.message_thread_id is not None:
+            send_kwargs["message_thread_id"] = self.message_thread_id
         for attempt in range(2):
             try:
-                await self._bot.send_message(chat_id=self.chat_id, text=text)
+                await self._bot.send_message(**send_kwargs)
                 return True
             except Exception as e:
                 delay = _extract_retry_after(e)
@@ -231,6 +288,7 @@ async def continuous_chat_action(
     chat_id: Any,
     action: str = "typing",
     interval: float = 4.0,
+    message_thread_id: Optional[int] = None,
 ):
     """Periodically sends chat actions (e.g. typing) to Telegram until exited.
 
@@ -245,11 +303,14 @@ async def continuous_chat_action(
     stop_event = asyncio.Event()
 
     async def _pulse():
+        action_kwargs: Dict[str, Any] = {"chat_id": chat_id, "action": action}
+        if message_thread_id is not None:
+            action_kwargs["message_thread_id"] = message_thread_id
         while not stop_event.is_set():
             try:
                 action_sender = getattr(bot, "send_chat_action", None)
                 if action_sender:
-                    await action_sender(chat_id=chat_id, action=action)
+                    await action_sender(**action_kwargs)
             except Exception as e:
                 logger.debug("ChatAction pulse failed (cosmetic): %s", e)
             with suppress(asyncio.TimeoutError):
@@ -299,6 +360,8 @@ class TelegramAdapter(BasePlatformAdapter):
         self.token = config.get("token")
         self._app: Optional[Application] = None
         self._bot: Optional[Bot] = None
+        self._bot_username: Optional[str] = None
+        self._bot_id: Optional[int] = None
         self._poll_task: Optional[asyncio.Task] = None
         self._dispatcher_task: Optional[asyncio.Task] = None
         self._tail_tasks: Dict[str, asyncio.Task] = {}
@@ -383,6 +446,21 @@ class TelegramAdapter(BasePlatformAdapter):
             try:
                 print("Telegram: Calling initialize()...")
                 await self._app.initialize()
+                # Best-effort bot identity cache for group require_mention gating.
+                try:
+                    uname = getattr(self._bot, "username", None)
+                    bid = getattr(self._bot, "id", None)
+                    if not uname and callable(getattr(self._bot, "get_me", None)):
+                        me = await self._bot.get_me()
+                        uname = getattr(me, "username", None)
+                        if bid is None:
+                            bid = getattr(me, "id", None)
+                    if isinstance(uname, str) and uname.strip():
+                        self._bot_username = uname.strip().lstrip("@").lower()
+                    if isinstance(bid, int) and not isinstance(bid, bool):
+                        self._bot_id = bid
+                except Exception as me_err:
+                    logger.debug("Could not cache bot username: %s", me_err)
                 print("Telegram: Calling start()...")
                 await self._app.start()
                 print("Telegram: Calling start_polling()...")
@@ -449,6 +527,107 @@ class TelegramAdapter(BasePlatformAdapter):
         """Backward compatibility alias for test suites and scripts."""
         return await self._handle_message(update, context)
 
+    def _get_bot_identity(self) -> tuple[Optional[str], Optional[int]]:
+        """Return cached (bot_username_lower, bot_id), checking self._bot attributes if unset."""
+        username = self._bot_username
+        bot_id = self._bot_id
+        if not username and self._bot is not None:
+            raw_uname = getattr(self._bot, "username", None)
+            if isinstance(raw_uname, str) and raw_uname.strip():
+                username = raw_uname.strip().lstrip("@").lower()
+                self._bot_username = username
+        if bot_id is None and self._bot is not None:
+            raw_id = getattr(self._bot, "id", None)
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                bot_id = raw_id
+                self._bot_id = bot_id
+        return username, bot_id
+
+    def _is_bot_mentioned(self, message: Any, text_content: str) -> bool:
+        """Return True when a group message directly addresses this bot."""
+        bot_username, bot_id = self._get_bot_identity()
+
+        reply_to = getattr(message, "reply_to_message", None)
+        if reply_to is not None:
+            reply_from = getattr(reply_to, "from_user", None)
+            if reply_from is not None and getattr(reply_from, "is_bot", False):
+                reply_id = getattr(reply_from, "id", None)
+                reply_uname = getattr(reply_from, "username", None)
+                if bot_id is not None and reply_id == bot_id:
+                    return True
+                if (
+                    bot_username
+                    and isinstance(reply_uname, str)
+                    and reply_uname.strip().lstrip("@").lower() == bot_username
+                ):
+                    return True
+
+        for source_text, entities in (
+            (getattr(message, "text", None) or "", getattr(message, "entities", None) or ()),
+            (
+                getattr(message, "caption", None) or "",
+                getattr(message, "caption_entities", None) or (),
+            ),
+        ):
+            for ent in entities:
+                etype = getattr(ent, "type", None)
+                if etype == "text_mention":
+                    ent_user = getattr(ent, "user", None)
+                    if (
+                        ent_user is not None
+                        and bot_id is not None
+                        and getattr(ent_user, "id", None) == bot_id
+                    ):
+                        return True
+                elif etype in ("mention", "bot_command") and bot_username:
+                    offset = getattr(ent, "offset", None)
+                    length = getattr(ent, "length", None)
+                    if isinstance(offset, int) and isinstance(length, int):
+                        token = _utf16_slice(source_text, offset, length).lower()
+                        if etype == "mention" and token == f"@{bot_username}":
+                            return True
+                        if etype == "bot_command" and token.endswith(f"@{bot_username}"):
+                            return True
+
+        return bool(
+            bot_username
+            and text_content
+            and re.search(
+                rf"(?<!\w)@{re.escape(bot_username)}(?!\w)",
+                text_content,
+                flags=re.IGNORECASE,
+            )
+        )
+
+    def _resolve_home_channel(self) -> tuple[Optional[str], Optional[str]]:
+        """Resolve saved Telegram home channel, falling back to env config."""
+        gw = getattr(self, "gateway", None)
+        gs = getattr(gw, "gateway_state", None) if gw is not None else None
+        if gs is not None and hasattr(gs, "get_session"):
+            try:
+                saved = gs.get_session(TELEGRAM_HOME_KEY)
+                if isinstance(saved, dict) and saved.get("home_chat_id"):
+                    raw_tid = saved.get("home_thread_id")
+                    return (
+                        str(saved["home_chat_id"]),
+                        str(raw_tid) if raw_tid is not None and str(raw_tid).strip() else None,
+                    )
+            except Exception as e:
+                logger.debug("Could not read saved Telegram home channel: %s", e)
+
+        env_chat = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+        if env_chat:
+            return env_chat, None
+        env_allowed = (os.getenv("TELEGRAM_ALLOWED_USER_ID") or "").strip()
+        if env_allowed:
+            first_id = next(
+                (part.strip() for part in env_allowed.split(",") if part.strip()),
+                "",
+            )
+            if first_id:
+                return first_id, None
+        return None, None
+
     async def _handle_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ):
@@ -470,15 +649,62 @@ class TelegramAdapter(BasePlatformAdapter):
 
         # Guard the chat edge: a message without resolvable chat identity
         # cannot be routed or replied to.
-        if (
-            getattr(update.message, "chat", None) is None
-            and getattr(update.message, "chat_id", None) is None
-        ):
+        chat_obj = getattr(update.message, "chat", None)
+        if chat_obj is None and getattr(update.message, "chat_id", None) is None:
             logger.info("Skipping Telegram message without chat context.")
             self.metrics["events_rejected"] += 1
             return
 
+        raw_thread_id = getattr(update.message, "message_thread_id", None)
+        message_thread_id = _parse_thread_id(raw_thread_id)
+        thread_id: Optional[str] = (
+            str(raw_thread_id)
+            if raw_thread_id is not None and not isinstance(raw_thread_id, bool)
+            else None
+        )
+        thread_reply_kwargs: Dict[str, Any] = (
+            {"message_thread_id": message_thread_id}
+            if message_thread_id is not None
+            else {}
+        )
+
         text_content = getattr(update.message, "text", None) or getattr(update.message, "caption", None) or ""
+
+        # Group require_mention gating + bounded observe mode.
+        # Ignored for private chats and test fakes without chat.type.
+        chat_type = getattr(chat_obj, "type", None) if chat_obj is not None else None
+        if (
+            chat_type in ("group", "supergroup")
+            and _is_env_truthy("AJA_TELEGRAM_REQUIRE_MENTION", "1")
+            and not self._is_bot_mentioned(update.message, text_content)
+        ):
+            if text_content and hasattr(self, "gateway") and self.gateway:
+                gs = getattr(self.gateway, "gateway_state", None)
+                if gs is not None:
+                    session_key = (
+                        f"{update.message.chat_id}:thread:{thread_id}"
+                        if thread_id is not None
+                        else str(update.message.chat_id)
+                    )
+                    entry = {
+                        "role": "user",
+                        "text": text_content,
+                        "time": time.time(),
+                        "observed": True,
+                        "user_id": str(getattr(from_user, "id", "")),
+                    }
+                    try:
+                        if hasattr(gs, "append_history"):
+                            await asyncio.to_thread(gs.append_history, session_key, entry, 50)
+                        else:
+                            session = await asyncio.to_thread(gs.get_session, session_key)
+                            session.setdefault("history", []).append(entry)
+                            session["history"] = session["history"][-50:]
+                            await asyncio.to_thread(gs.update_session, session_key, session)
+                    except Exception as obs_err:
+                        logger.debug("Group observe-history write skipped: %s", obs_err)
+            return None
+
         media_urls = []
         msg_type = MessageType.TEXT
 
@@ -501,6 +727,7 @@ class TelegramAdapter(BasePlatformAdapter):
                         f"⚠️ Image skipped: it is too large for Telegram's file API "
                         f"({file_size / (1024 * 1024):.1f} MB > 20 MB limit). "
                         f"I'll continue with your text.",
+                        **thread_reply_kwargs,
                     )
                 except Exception as notify_err:
                     logger.error("Failed to deliver oversized-photo notice: %s", notify_err)
@@ -533,6 +760,7 @@ class TelegramAdapter(BasePlatformAdapter):
                         str(update.message.chat_id),
                         f"⚠️ Document '{doc_file_name}' skipped: file size "
                         f"({file_size / (1024 * 1024):.1f} MB > 20 MB limit).",
+                        **thread_reply_kwargs,
                     )
                 except Exception as notify_err:
                     logger.error("Failed to deliver oversized-document notice: %s", notify_err)
@@ -670,6 +898,7 @@ class TelegramAdapter(BasePlatformAdapter):
             media_urls=media_urls,
             message_id=str(update.message.message_id),
             raw_event=update,
+            thread_id=thread_id,
         )
         logger.info(f"Received message ({msg_type.value}) from {event.user_id}: {event.text[:50]}")
         # Ack reaction: cosmetic "seen" signal; silently degrades in groups
@@ -721,6 +950,15 @@ class TelegramAdapter(BasePlatformAdapter):
                     "command": payload.get("command", ""),
                     "timestamp": datetime.now(timezone.utc).isoformat()
                 }
+                ev_chat_id = _clean_routing_field(payload.get("chat_id"))
+                ev_platform = _clean_routing_field(payload.get("platform"))
+                ev_thread_id = _clean_routing_field(payload.get("thread_id"))
+                if ev_chat_id is not None:
+                    ev["chat_id"] = ev_chat_id
+                if ev_platform is not None:
+                    ev["platform"] = ev_platform
+                if ev_thread_id is not None:
+                    ev["thread_id"] = ev_thread_id
                 self._put_telemetry(ev)
             except Exception as e:
                 logger.error(f"[TelegramAdapter] Failed to queue event {event_name}: {e}")
@@ -773,13 +1011,37 @@ class TelegramAdapter(BasePlatformAdapter):
         self._chat_queues.clear()
 
     async def _dispatch_telemetry(self):
-        """Single consumer of the shared telemetry queue that fans each event
-        out to every subscribed chat's queue. Without this, N competing
-        consumers delivered each event to exactly ONE arbitrary chat."""
+        """Single consumer of the shared telemetry queue that routes each event
+        to its target chat queue, configured home channel (for unaddressed
+        events), or broadcasts to all subscribed chat queues as fallback."""
         while True:
             try:
                 ev = await self.telemetry_queue.get()
-                for chat_q in list(self._chat_queues.values()):
+                ev_platform = _clean_routing_field(ev.get("platform"))
+                if ev_platform and ev_platform.lower() != "telegram":
+                    self.telemetry_queue.task_done()
+                    continue
+
+                target_chat_id = _clean_routing_field(ev.get("chat_id"))
+                if target_chat_id is not None and target_chat_id in self._chat_queues:
+                    target_queues = [self._chat_queues[target_chat_id]]
+                elif target_chat_id is not None:
+                    target_queues = list(self._chat_queues.values())
+                else:
+                    home_chat_id, home_thread_id = await asyncio.to_thread(
+                        self._resolve_home_channel
+                    )
+                    if home_chat_id and home_chat_id in self._chat_queues:
+                        if (
+                            home_thread_id is not None
+                            and _clean_routing_field(ev.get("thread_id")) is None
+                        ):
+                            ev = {**ev, "thread_id": home_thread_id}
+                        target_queues = [self._chat_queues[home_chat_id]]
+                    else:
+                        target_queues = list(self._chat_queues.values())
+
+                for chat_q in target_queues:
                     try:
                         chat_q.put_nowait(ev)
                     except asyncio.QueueFull:
@@ -805,6 +1067,14 @@ class TelegramAdapter(BasePlatformAdapter):
             try:
                 ev = await chat_queue.get()
                 
+                ev_thread_str = _clean_routing_field(ev.get("thread_id"))
+                ev_thread_id = _parse_thread_id(ev_thread_str)
+                history_key = (
+                    f"{chat_id}:thread:{ev_thread_str}"
+                    if ev_thread_str is not None
+                    else str(chat_id)
+                )
+
                 # Dynamic History Update: Inject significant events into conversational session history
                 if hasattr(self, "gateway") and self.gateway:
                     try:
@@ -818,22 +1088,27 @@ class TelegramAdapter(BasePlatformAdapter):
                             if hasattr(self.gateway.gateway_state, "append_history"):
                                 await asyncio.to_thread(
                                     self.gateway.gateway_state.append_history,
-                                    chat_id,
+                                    history_key,
                                     entry,
                                     50,
                                 )
                             else:
                                 session = await asyncio.to_thread(
-                                    self.gateway.gateway_state.get_session, chat_id
+                                    self.gateway.gateway_state.get_session, history_key
                                 )
                                 session["history"].append(entry)
                                 session["history"] = session["history"][-50:]
                                 await asyncio.to_thread(
-                                    self.gateway.gateway_state.update_session, chat_id, session
+                                    self.gateway.gateway_state.update_session, history_key, session
                                 )
                     except Exception as he:
                         logger.error(f"Failed to update session history from event: {he}")
 
+                ev_thread_kwargs: Dict[str, Any] = (
+                    {"message_thread_id": ev_thread_id}
+                    if ev_thread_id is not None
+                    else {}
+                )
                 if ev['kind'] == "AWAITING_APPROVAL":
                     keyboard = [
                         [
@@ -842,7 +1117,12 @@ class TelegramAdapter(BasePlatformAdapter):
                         ]
                     ]
                     reply_markup = InlineKeyboardMarkup(keyboard)
-                    await self.send_message(chat_id, f"⚠️ APPROVAL REQUIRED: {ev['message']}", reply_markup=reply_markup)
+                    await self.send_message(
+                        chat_id,
+                        f"⚠️ APPROVAL REQUIRED: {ev['message']}",
+                        reply_markup=reply_markup,
+                        **ev_thread_kwargs,
+                    )
                 else:
                     importance = "low"
                     if ev['status'] == "ERROR":
@@ -855,7 +1135,9 @@ class TelegramAdapter(BasePlatformAdapter):
                     if importance == "low":
                         should_emit = self._should_emit_low_priority(chat_id, msg)
                     if should_emit:
-                        await self.send_notification(chat_id, msg, importance=importance)
+                        await self.send_notification(
+                            chat_id, msg, importance=importance, **ev_thread_kwargs
+                        )
                 chat_queue.task_done()
             except asyncio.CancelledError:
                 break
@@ -1008,6 +1290,27 @@ class TelegramAdapter(BasePlatformAdapter):
                             "command": ev.get("command", ""),
                             "timestamp": ev.get("timestamp") or datetime.now(timezone.utc).isoformat()
                         }
+                        ev_chat_id = _clean_routing_field(
+                            metadata.get("chat_id")
+                            if metadata.get("chat_id") is not None
+                            else ev.get("chat_id")
+                        )
+                        ev_platform = _clean_routing_field(
+                            metadata.get("platform")
+                            if metadata.get("platform") is not None
+                            else ev.get("platform")
+                        )
+                        ev_thread_id = _clean_routing_field(
+                            metadata.get("thread_id")
+                            if metadata.get("thread_id") is not None
+                            else ev.get("thread_id")
+                        )
+                        if ev_chat_id is not None:
+                            payload["chat_id"] = ev_chat_id
+                        if ev_platform is not None:
+                            payload["platform"] = ev_platform
+                        if ev_thread_id is not None:
+                            payload["thread_id"] = ev_thread_id
 
                         await self.telemetry_queue.put(payload)
                     except asyncio.CancelledError:
@@ -1200,9 +1503,12 @@ class TelegramAdapter(BasePlatformAdapter):
             logger.info("Ignoring /start without a resolvable chat_id.")
             self.metrics["events_rejected"] += 1
             return
+        tid = _parse_thread_id(getattr(message, "message_thread_id", None))
+        thread_kwargs: Dict[str, Any] = {"message_thread_id": tid} if tid is not None else {}
         await self.send_message(
             str(chat_id),
             "Hello! I am AJA (Assistant of Joint Agents), your personal natural-language secretary.",
+            **thread_kwargs,
         )
 
     async def _handle_app(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1210,6 +1516,8 @@ class TelegramAdapter(BasePlatformAdapter):
         chat_id = getattr(message, "chat_id", None)
         if chat_id is None:
             return
+        tid = _parse_thread_id(getattr(message, "message_thread_id", None))
+        thread_kwargs: Dict[str, Any] = {"message_thread_id": tid} if tid is not None else {}
 
         webapp_url = os.getenv("AJA_WEBAPP_URL") or os.getenv("WEBAPP_URL")
         if webapp_url:
@@ -1231,6 +1539,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     "⚡ *AJA Mission Control*\nTap below to launch live visual control directly inside Telegram:",
                     reply_markup=markup,
                     parse_mode=ParseMode.MARKDOWN,
+                    **thread_kwargs,
                 )
                 return
             except Exception as e:
@@ -1256,6 +1565,7 @@ class TelegramAdapter(BasePlatformAdapter):
             str(chat_id),
             f"⚡ *AJA Mission Control*\n\nLocal Web Dashboard is active at:\n`{local_url}`\n\n_To enable Telegram Mini App modal inside this chat, set `AJA_WEBAPP_URL=https://...` (via Cloudflare tunnel, ngrok, or domain SSL)._",
             parse_mode=ParseMode.MARKDOWN,
+            **thread_kwargs,
         )
 
 
@@ -1264,6 +1574,8 @@ class TelegramAdapter(BasePlatformAdapter):
             return None
 
         reply_to = kwargs.pop("reply_to_message_id", None)
+        if kwargs.get("message_thread_id") is None:
+            kwargs.pop("message_thread_id", None)
         success_emoji = None
         if reply_to is not None:
             # Final reply to a specific user message: swap the 👀 ack for ✅.
@@ -1284,41 +1596,68 @@ class TelegramAdapter(BasePlatformAdapter):
         reply_markup = kwargs.pop("reply_markup", None)
 
         # Telegram hard-rejects any message >4096 chars (400 TEXT_TOO_LONG).
-        # The old single-shot send silently dropped long final replies, so
-        # split on newline/space boundaries and send every part. Decorations
-        # (parse_mode / reply_markup) ride only on the final chunk.
+        # Split on newline/space boundaries and send every part:
+        # - parse_mode is only sent for single-chunk replies (splitting can
+        #   sever Markdown/HTML delimiters and trigger 400 parse-entity errors).
+        # - reply_markup rides only on the final chunk.
         chunks = split_for_telegram(processed_text)
         result = None
         for index, chunk in enumerate(chunks):
             chunk_kwargs = dict(kwargs)
             if index == len(chunks) - 1:
                 chunk_kwargs["reply_markup"] = reply_markup
+            chunk_parse_mode = parse_mode if len(chunks) == 1 else None
             try:
                 result = await self._bot.send_message(
                     chat_id=chat_id,
                     text=chunk,
-                    parse_mode=parse_mode,
+                    parse_mode=chunk_parse_mode,
                     **chunk_kwargs,
                 )
-                self.metrics["messages_sent"] += 1
-                # ✅ is not always in Telegram's allowed reaction set;
-                # retry once with 👍, then give up silently.
-                if (
-                    index == len(chunks) - 1
-                    and reply_to is not None
-                    and success_emoji
-                    and not await _safe_set_reaction(
-                        self._bot, chat_id, reply_to, success_emoji
-                    )
-                ):
-                    await _safe_set_reaction(
-                        self._bot, chat_id, reply_to, DONE_REACTION_FALLBACK_EMOJI
-                    )
             except Exception as e:
-                logger.error(f"Failed to send Telegram message: {e}")
-                self.metrics["send_failures"] += 1
-                self.metrics["last_error"] = str(e)
-                self.metrics["last_error_at"] = datetime.now(timezone.utc).isoformat()
+                err_low = str(e).lower()
+                if chunk_parse_mode is not None and (
+                    "parse entities" in err_low or "can't parse" in err_low
+                ):
+                    logger.warning(
+                        "Telegram rejected parse_mode=%r (%s); retrying plain text.",
+                        chunk_parse_mode,
+                        e,
+                    )
+                    try:
+                        result = await self._bot.send_message(
+                            chat_id=chat_id,
+                            text=chunk,
+                            parse_mode=None,
+                            **chunk_kwargs,
+                        )
+                    except Exception as retry_err:
+                        logger.error(f"Failed to send Telegram message: {retry_err}")
+                        self.metrics["send_failures"] += 1
+                        self.metrics["last_error"] = str(retry_err)
+                        self.metrics["last_error_at"] = datetime.now(timezone.utc).isoformat()
+                        continue
+                else:
+                    logger.error(f"Failed to send Telegram message: {e}")
+                    self.metrics["send_failures"] += 1
+                    self.metrics["last_error"] = str(e)
+                    self.metrics["last_error_at"] = datetime.now(timezone.utc).isoformat()
+                    continue
+
+            self.metrics["messages_sent"] += 1
+            # ✅ is not always in Telegram's allowed reaction set;
+            # retry once with 👍, then give up silently.
+            if (
+                index == len(chunks) - 1
+                and reply_to is not None
+                and success_emoji
+                and not await _safe_set_reaction(
+                    self._bot, chat_id, reply_to, success_emoji
+                )
+            ):
+                await _safe_set_reaction(
+                    self._bot, chat_id, reply_to, DONE_REACTION_FALLBACK_EMOJI
+                )
 
         # Deliver MEDIA: attachments after the text (Tier 2 item 6).
         if media_paths:
@@ -1326,7 +1665,10 @@ class TelegramAdapter(BasePlatformAdapter):
                 from aja.gateway.reply_extras import send_documents
 
                 delivered, failed = await send_documents(
-                    self._bot, chat_id, media_paths
+                    self._bot,
+                    chat_id,
+                    media_paths,
+                    message_thread_id=kwargs.get("message_thread_id"),
                 )
                 self.metrics["documents_sent"] = (
                     self.metrics.get("documents_sent", 0) + len(delivered)
@@ -1338,7 +1680,11 @@ class TelegramAdapter(BasePlatformAdapter):
         return result
 
     async def send_notification(
-        self, chat_id: str, text: str, importance: str = "normal"
+        self,
+        chat_id: str,
+        text: str,
+        importance: str = "normal",
+        message_thread_id: Optional[int] = None,
     ):
         """
         Handles importance-based delivery.
@@ -1347,9 +1693,10 @@ class TelegramAdapter(BasePlatformAdapter):
         - 'high': Critical errors or approval requests, always with ping.
         """
         disable_notification = importance == "low"
-        await self.send_message(
-            chat_id, text, disable_notification=disable_notification
-        )
+        send_kwargs: Dict[str, Any] = {"disable_notification": disable_notification}
+        if message_thread_id is not None:
+            send_kwargs["message_thread_id"] = message_thread_id
+        await self.send_message(chat_id, text, **send_kwargs)
 
     def _prepare_text_for_mobile(self, text: str) -> str:
         """Applies mobile-friendly formatting (e.g. table-to-bullet)."""

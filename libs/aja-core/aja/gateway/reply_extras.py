@@ -125,6 +125,7 @@ async def send_documents(
     chat_id: str,
     paths: List[Path],
     caption: str = "",
+    message_thread_id: Optional[int] = None,
 ) -> Tuple[List[Path], List[str]]:
     """Sends files as Telegram documents. Returns (delivered, failed_paths).
 
@@ -140,11 +141,14 @@ async def send_documents(
                 failed.append(f"{p.name}: too large ({size // (1024*1024)} MB)")
                 continue
             with open(p, "rb") as document_handle:
-                await bot.send_document(
-                    chat_id=chat_id,
-                    document=document_handle,
-                    caption=caption if p is paths[-1] else "",
-                )
+                doc_kwargs = {
+                    "chat_id": chat_id,
+                    "document": document_handle,
+                    "caption": caption if p is paths[-1] else "",
+                }
+                if message_thread_id is not None:
+                    doc_kwargs["message_thread_id"] = message_thread_id
+                await bot.send_document(**doc_kwargs)
             delivered.append(p)
         except Exception as e:
             logger.warning("Document send failed for %s: %s", p, e)
