@@ -15,7 +15,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pyarrow as pa
 from aja.memory.manager import get_lancedb_connection, list_tables_defensive
@@ -163,7 +163,7 @@ class ExperienceStore:
                 goal_emb = None
 
         dim = self._get_dimension()
-        vector = goal_emb if (goal_emb and len(goal_emb) == dim) else [0.0] * dim
+        vector = goal_emb if (goal_emb is not None and len(goal_emb) == dim) else [0.0] * dim
 
         if reward is None:
             reward = 1.0 if success else 0.0
@@ -223,10 +223,63 @@ class ExperienceStore:
             ]
             table.add(arrow_row)
         except Exception as exc:
-            logger.debug("[ExperienceStore] Failed persisting to LanceDB: %s", exc)
+            logger.warning("[ExperienceStore] Failed persisting to LanceDB: %s", exc)
 
         self._check_stability()
         return exp_id
+
+    @staticmethod
+    def _parse_metadata_json(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (ValueError, TypeError):
+                pass
+        return {}
+
+    @staticmethod
+    def _has_embedding(vec: Any) -> bool:
+        if vec is None:
+            return False
+        try:
+            return len(vec) > 0
+        except TypeError:
+            return False
+
+    @classmethod
+    def _row_to_record(cls, row: Dict[str, Any], score: Optional[float] = None) -> Dict[str, Any]:
+        meta = cls._parse_metadata_json(row.get("metadata_json"))
+        raw_latency = meta.get("latency", 0.0)
+        try:
+            latency = float(raw_latency) if raw_latency not in (None, "") else 0.0
+        except (ValueError, TypeError):
+            latency = 0.0
+        rec: Dict[str, Any] = {
+            "experience_id": row.get("experience_id"),
+            "goal": row.get("goal"),
+            "objective": row.get("goal"),
+            "action_sequence": row.get("action_sequence"),
+            "plan_structure": row.get("action_sequence"),
+            "outcome": row.get("outcome"),
+            "success": bool(row.get("success", False)),
+            "reward": float(row.get("reward", 0.0)),
+            "reflection": row.get("reflection") or "",
+            "latency": latency,
+            "fail_reason": meta.get("fail_reason", ""),
+            "plan_type": meta.get("plan_type", ""),
+            "metrics": meta.get("metrics") if isinstance(meta.get("metrics"), dict) else {},
+            "timestamp": float(row.get("timestamp") or 0.0),
+            "created_at": row.get("created_at") or "",
+            "embedding_model": row.get("embedding_model") or "",
+            "goal_embedding": row.get("vector"),
+        }
+        if score is not None:
+            rec["score"] = float(score)
+        return rec
 
     def _check_stability(self):
         if len(self.store) < 10:
@@ -234,40 +287,65 @@ class ExperienceStore:
         recent = self.store[-10:]
         success_rate = sum(1 for r in recent if r.get("success", False)) / len(recent)
         if success_rate < 0.4:
-            print("[ExperienceStore] [STABILITY GUARD] Success rate dropped significantly. Disabling learning.")
+            logger.warning("[ExperienceStore] [STABILITY GUARD] Success rate dropped significantly. Disabling learning.")
             self.learning_enabled = False
 
     def retrieve_similar(self, goal: str, top_k: int = 3) -> List[Dict]:
-        if not self.learning_enabled:
+        if not self.learning_enabled or top_k <= 0:
             return []
-        if self.store:
-            return self._retrieve_similar_from_memory(goal, top_k)
-        return self.retrieve_similar_experiences(goal, limit=top_k)
+        if not self.store:
+            return self.retrieve_similar_experiences(goal, limit=top_k)
 
-    def _retrieve_similar_from_memory(self, goal: str, top_k: int = 3) -> List[Dict]:
+        scored_mem = self._score_memory_candidates(goal)
+        db_hits = self.retrieve_similar_experiences(goal, limit=top_k)
+
+        merged: Dict[Any, Tuple[float, Dict[str, Any]]] = {}
+        for score, rec in scored_mem:
+            key = rec.get("experience_id") or (rec.get("goal"), rec.get("timestamp"))
+            existing = merged.get(key)
+            if existing is None or score > existing[0]:
+                merged[key] = (score, rec)
+        for rec in db_hits:
+            key = rec.get("experience_id") or (rec.get("goal"), rec.get("timestamp"))
+            score = float(rec.get("score", 0.0))
+            if key not in merged:
+                merged[key] = (score, rec)
+
+        ranked = sorted(merged.values(), key=lambda x: x[0], reverse=True)
+        return [rec for _, rec in ranked[:top_k]]
+
+    def _score_memory_candidates(self, goal: str) -> List[Tuple[float, Dict[str, Any]]]:
         if not self.embedding_service or not self.store:
             return []
 
         goal_emb = self.embedding_service.embed(goal)
         curr_model = self.embedding_service.get_model_name()
-        scored = []
+        clean_curr = curr_model.replace("fastembed/", "")
+        scored: List[Tuple[float, Dict[str, Any]]] = []
         for record in self.store:
-            if record.get("goal_embedding"):
+            rec_emb = record.get("goal_embedding")
+            if self._has_embedding(rec_emb):
                 rec_model = record.get("embedding_model", "mock-bag-of-words")
-                if rec_model != curr_model:
-                    print(
-                        f"[ExperienceStore] WARNING: Mismatched embedding model '{rec_model}' vs current '{curr_model}'. Skipping record."
+                clean_rec = rec_model.replace("fastembed/", "")
+                if clean_rec != clean_curr:
+                    logger.warning(
+                        "[ExperienceStore] Mismatched embedding model '%s' vs current '%s'. Skipping record.",
+                        rec_model,
+                        curr_model,
                     )
                     continue
 
-                sim = cosine_similarity(goal_emb, record["goal_embedding"])
-                elapsed_hours = (time.time() - record.get("timestamp", time.time())) / 3600.0
+                sim = cosine_similarity(goal_emb, rec_emb)
+                elapsed_hours = max(0.0, (time.time() - record.get("timestamp", time.time())) / 3600.0)
                 decay_factor = math.exp(-0.01 * elapsed_hours)
                 decayed_sim = sim * decay_factor
                 scored.append((decayed_sim, record))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [r for s, r in scored[:top_k]]
+        return scored
+
+    def _retrieve_similar_from_memory(self, goal: str, top_k: int = 3) -> List[Dict]:
+        return [r for _, r in self._score_memory_candidates(goal)[:top_k]]
 
     def retrieve_similar_experiences(
         self,
@@ -302,7 +380,7 @@ class ExperienceStore:
 
         dim = self._get_dimension()
         try:
-            if goal_emb and len(goal_emb) == dim:
+            if self._has_embedding(goal_emb) and len(goal_emb) == dim:
                 search_builder = table.search(goal_emb)
             else:
                 search_builder = table.search()
@@ -332,7 +410,7 @@ class ExperienceStore:
 
             sim = 1.0
             row_vec = row.get("vector")
-            if goal_emb and row_vec and len(row_vec) == len(goal_emb):
+            if self._has_embedding(goal_emb) and self._has_embedding(row_vec) and len(row_vec) == len(goal_emb):
                 sim = cosine_similarity(goal_emb, row_vec)
             elif "_distance" in row:
                 sim = max(0.0, 1.0 - (row["_distance"] / 2.0))
@@ -342,23 +420,7 @@ class ExperienceStore:
             decay_factor = math.exp(-0.01 * elapsed_hours)
             decayed_sim = sim * decay_factor
 
-            rec = {
-                "experience_id": row.get("experience_id"),
-                "goal": row.get("goal"),
-                "objective": row.get("goal"),
-                "action_sequence": row.get("action_sequence"),
-                "plan_structure": row.get("action_sequence"),
-                "outcome": row.get("outcome"),
-                "success": bool(row.get("success", False)),
-                "reward": float(row.get("reward", 0.0)),
-                "reflection": row.get("reflection") or "",
-                "fail_reason": row.get("reflection") or "",
-                "timestamp": float(ts),
-                "created_at": row.get("created_at") or "",
-                "embedding_model": rec_model,
-                "score": float(decayed_sim),
-                "goal_embedding": row_vec,
-            }
+            rec = self._row_to_record({**row, "timestamp": float(ts)}, score=decayed_sim)
             scored.append((decayed_sim, rec))
 
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -383,28 +445,21 @@ class ExperienceStore:
             if self.table_name in list_tables_defensive(self.db):
                 table = self.db.open_table(self.table_name)
                 rows = table.to_arrow().to_pylist()
-                self.store = [
-                    {
-                        "experience_id": r.get("experience_id"),
-                        "goal": r.get("goal"),
-                        "objective": r.get("goal"),
-                        "action_sequence": r.get("action_sequence"),
-                        "plan_structure": r.get("action_sequence"),
-                        "outcome": r.get("outcome"),
-                        "success": bool(r.get("success", False)),
-                        "reward": float(r.get("reward", 0.0)),
-                        "reflection": r.get("reflection") or "",
-                        "fail_reason": r.get("reflection") or "",
-                        "timestamp": float(r.get("timestamp") or 0.0),
-                        "created_at": r.get("created_at") or "",
-                        "embedding_model": r.get("embedding_model") or "",
-                        "goal_embedding": r.get("vector"),
-                    }
-                    for r in rows
-                ]
+                existing_ids = {
+                    r.get("experience_id")
+                    for r in self.store
+                    if r.get("experience_id")
+                }
+                for r in rows:
+                    exp_id = r.get("experience_id")
+                    if exp_id and exp_id in existing_ids:
+                        continue
+                    self.store.append(self._row_to_record(r))
+                    if exp_id:
+                        existing_ids.add(exp_id)
                 return len(self.store)
         except Exception as exc:
-            logger.debug("[ExperienceStore] Sync failed: %s", exc)
+            logger.warning("[ExperienceStore] Sync failed: %s", exc)
         return 0
 
     def clear(self) -> None:

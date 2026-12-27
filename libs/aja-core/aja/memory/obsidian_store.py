@@ -6,6 +6,7 @@ It supports atomic writes via file locking, YAML frontmatter for metadata, secre
 and efficient search capabilities over markdown notes.
 """
 
+import logging
 import os
 import re
 import yaml
@@ -16,9 +17,11 @@ from datetime import datetime
 from dataclasses import dataclass, field
 from filelock import FileLock, Timeout as FileLockTimeout
 
-from aja.config import DATA_DIR
+from aja.paths import AJAPaths
 from aja.utils.redact import redact_secrets
 import contextlib
+
+logger = logging.getLogger(__name__)
 
 _STOP_WORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "if", "is", "are", "was", "were",
@@ -143,21 +146,17 @@ class ObsidianVaultStore:
         Initialize the Obsidian VaultStore.
         
         Args:
-            vault_path: Optional custom path for the vault. If None, checks AJA_VAULT_PATH,
-                        then OBSIDIAN_VAULT_PATH, then falls back to DATA_DIR/vault.
+            vault_path: Optional custom path for the vault. If None, delegates to
+                        AJAPaths.get_vault_path() (AJA_VAULT_PATH > OBSIDIAN_VAULT_PATH > config > default).
             namespace: Optional subfolder namespace for AJA memories (e.g. 'AJA').
             default_author: Default author identity for written notes (e.g. 'aja', 'antigravity').
         """
         self._default_author = default_author
-        env_vault = os.environ.get("AJA_VAULT_PATH") or os.environ.get("OBSIDIAN_VAULT_PATH")
         if vault_path is not None:
             self._vault_path = Path(vault_path)
             self._namespace = namespace
-        elif env_vault:
-            self._vault_path = Path(env_vault).expanduser()
-            self._namespace = namespace or os.environ.get("AJA_VAULT_NAMESPACE")
         else:
-            self._vault_path = Path(DATA_DIR) / "vault"
+            self._vault_path = AJAPaths.get_vault_path().expanduser()
             self._namespace = namespace or os.environ.get("AJA_VAULT_NAMESPACE")
         
         self._vault_path.mkdir(parents=True, exist_ok=True)
@@ -170,20 +169,32 @@ class ObsidianVaultStore:
             
         # In-memory index cache for fast O(1) ID-to-Path lookups
         self._id_to_path_cache: Dict[str, Path] = {}
-        
-        from aja.memory.entity_registry import EntityRegistry
-        self._entity_registry = EntityRegistry(self._vault_path)
+        self._entity_registry = None
 
     @property
     def entity_registry(self):
-        """Return canonical EntityRegistry instance for the vault."""
+        """Return canonical EntityRegistry instance for the vault (lazily initialized)."""
+        if self._entity_registry is None:
+            from aja.memory.entity_registry import EntityRegistry
+            self._entity_registry = EntityRegistry(self._vault_path)
         return self._entity_registry
+
+    def _is_excluded_path(self, md_file: Path) -> bool:
+        """Return True if md_file is a lock file or lives under a dot/excluded dir inside the vault."""
+        if md_file.name.endswith(".lock"):
+            return True
+        from aja.memory.vault_indexer import DEFAULT_EXCLUDED_DIRS
+        try:
+            rel_parts = md_file.relative_to(self._vault_path).parts
+        except ValueError:
+            rel_parts = md_file.parts
+        return any(part.startswith(".") or part in DEFAULT_EXCLUDED_DIRS for part in rel_parts)
 
     def _rebuild_index_cache(self) -> None:
         """Scan all markdown files in the vault to populate note ID-to-Path and stem-to-Path cache."""
         cache: Dict[str, Path] = {}
         for md_file in self._vault_path.rglob("*.md"):
-            if md_file.name.endswith(".lock") or any(part.startswith(".") for part in md_file.parts):
+            if self._is_excluded_path(md_file):
                 continue
             # Map file stem (original and normalized)
             cache[md_file.stem] = md_file
@@ -732,38 +743,46 @@ class ObsidianVaultStore:
             try:
                 from aja.embeddings.service import get_embedding_service
                 from aja.memory.vector import MultimodalVectorMemory
-                from aja.memory.manager import list_tables_defensive
+                from aja.memory.manager import get_memory_manager, list_tables_defensive
 
-                mm = MultimodalVectorMemory()
-                if mm.table_name in list_tables_defensive(mm.db):
-                    emb_svc = get_embedding_service(model_name="bge-m3")
-                    q_vec = emb_svc.embed_query(query_clean)
-                    # Search up to limit * 3 candidates
-                    v_results = mm.search_column(
-                        query_vector=q_vec,
-                        vector_column_name="bge_vector",
-                        limit=min(limit * 3, 100),
-                    )
-                    for v in v_results:
-                        p = v.get("file_path", "")
-                        if p:
-                            # Distance to similarity (0 to 1)
-                            dist = v.get("score", 1.0)
-                            sim = max(0.0, 1.0 - (dist / 2.0))
-                            stem_key = Path(p).stem.lower()
-                            vector_hits[stem_key] = max(vector_hits.get(stem_key, 0.0), sim)
-                            vector_hits[p.lower()] = max(vector_hits.get(p.lower(), 0.0), sim)
-            except Exception:
-                pass
+                mgr = get_memory_manager()
+                if "vault_multimodal_memory" in list_tables_defensive(mgr.db):
+                    mm = MultimodalVectorMemory(db=mgr.db)
+                    tbl = mm.db.open_table(mm.table_name)
+                    row_count = tbl.count_rows() if hasattr(tbl, "count_rows") else len(tbl)
+                    if row_count > 0:
+                        emb_svc = get_embedding_service(model_name="bge-m3")
+                        q_vec = emb_svc.embed_query(query_clean)
+                        # Search up to limit * 3 candidates
+                        v_results = mm.search_column(
+                            query_vector=q_vec,
+                            vector_column_name="bge_vector",
+                            limit=min(limit * 3, 100),
+                        )
+                        for v in v_results:
+                            p = v.get("file_path", "")
+                            if p:
+                                # Distance to similarity (0 to 1)
+                                dist = v.get("score", 1.0)
+                                sim = max(0.0, 1.0 - (dist / 2.0))
+                                stem_key = Path(p).stem.lower()
+                                vector_hits[stem_key] = max(vector_hits.get(stem_key, 0.0), sim)
+                                vector_hits[p.lower()] = max(vector_hits.get(p.lower(), 0.0), sim)
+            except Exception as exc:
+                logger.warning("Vault semantic vector search failed; falling back to lexical: %s", exc)
 
         scored_results: List[Tuple[float, datetime, MemoryNote]] = []
 
         # Iterate through all markdown files in vault (including subcategories)
         for md_file in self._vault_path.rglob("*.md"):
-            if md_file.name.endswith(".lock"):
+            if self._is_excluded_path(md_file):
                 continue
             try:
-                is_cat = any(sub in md_file.parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
+                try:
+                    rel_parts = md_file.relative_to(self._vault_path).parts
+                except ValueError:
+                    rel_parts = md_file.parts
+                is_cat = any(sub in rel_parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
                 note = MemoryNote.from_file(md_file, strict=is_cat)
                 
                 # Check tag filter if explicitly supplied
@@ -909,7 +928,11 @@ class ObsidianVaultStore:
         
         for md_file in md_files:
             try:
-                is_cat = any(sub in md_file.parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
+                try:
+                    rel_parts = md_file.relative_to(self._vault_path).parts
+                except ValueError:
+                    rel_parts = md_file.parts
+                is_cat = any(sub in rel_parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
                 MemoryNote.from_file(md_file, strict=is_cat)
                 health_report["valid_notes"] += 1
             except (ValueError, FileNotFoundError):

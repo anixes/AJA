@@ -16,7 +16,7 @@ def cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
     
     Returns a float between -1.0 and 1.0 (or 0.0 if either vector has 0 magnitude).
     """
-    if not vec_a or not vec_b:
+    if vec_a is None or vec_b is None or len(vec_a) == 0 or len(vec_b) == 0:
         return 0.0
     
     if len(vec_a) != len(vec_b):

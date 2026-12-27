@@ -44,7 +44,11 @@ def _default_graph():
     return BiTemporalEntityGraph()
 
 
-def sync_to_graph(graph=None, days_ahead: int = 7) -> List[str]:
+def sync_to_graph(
+    graph=None,
+    days_ahead: int = 7,
+    calendar_ids: Optional[List[str]] = None,
+) -> List[str]:
     """Pull upcoming events and upsert each into the bi-temporal graph.
 
     Accepts an injected graph for tests; constructs a default
@@ -58,7 +62,7 @@ def sync_to_graph(graph=None, days_ahead: int = 7) -> List[str]:
     time_max = (now + timedelta(days=int(days_ahead))).isoformat()
 
     synced: List[str] = []
-    for event in list_events(time_min, time_max):
+    for event in list_events(time_min, time_max, calendar_ids=calendar_ids):
         title = (event.get("title") or "").strip()
         if not title:
             continue

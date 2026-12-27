@@ -474,21 +474,138 @@ class BatonManager(HandoverManager):
         return code
 
     def cleanup_expired(self):
-        """Removes batons and their associated Arrow Tables past TTL."""
+        """Removes batons, associated Arrow Tables, orphaned Arrow files, and cached entries past TTL."""
+        import math
+
         now = time.time()
-        for baton_path in self.baton_dir.glob("*.json"):
+        default_ttl = 3600.0
+        baton_dir_resolved = self.baton_dir.resolve()
+        referenced_arrows = set()
+        expired_items = []
+
+        for baton_path in list(self.baton_dir.glob("*.json")):
             try:
                 with baton_path.open("r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if now - data["timestamp"] > data.get("ttl", 3600):
-                        baton_path.unlink()
-                        arrow_path = baton_path.with_suffix(".arrow")
-                        if arrow_path.exists():
-                            arrow_path.unlink()
-                        with _BATON_LOCK:
-                            _IN_MEMORY_BATONS.pop(data.get("code", baton_path.stem.removeprefix("baton_")), None)
-            except Exception:
-                logger.exception("Failed to clean up baton %s", baton_path)
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+                logger.warning("Skipping unreadable/malformed baton metadata %s: %s", baton_path, exc)
+                continue
+
+            if not isinstance(data, dict):
+                logger.warning("Skipping malformed baton metadata %s: expected JSON object", baton_path)
+                continue
+
+            timestamp = data.get("timestamp")
+            ttl = data.get("ttl", default_ttl)
+            if (
+                not isinstance(timestamp, (int, float))
+                or isinstance(timestamp, bool)
+                or not isinstance(ttl, (int, float))
+                or isinstance(ttl, bool)
+                or not math.isfinite(timestamp)
+                or math.isnan(ttl)
+            ):
+                logger.warning("Skipping baton metadata %s: invalid timestamp/ttl", baton_path)
+                continue
+
+            arrow_ref_path: Optional[Path] = None
+            raw_arrow_ref = data.get("arrow_ref")
+            if raw_arrow_ref is not None:
+                ref_str = str(raw_arrow_ref).strip() if isinstance(raw_arrow_ref, str) else ""
+                if not ref_str or ref_str == ".":
+                    logger.warning("Ignoring empty/invalid arrow_ref %r in baton %s", raw_arrow_ref, baton_path)
+                else:
+                    try:
+                        candidate = Path(ref_str)
+                        if not candidate.is_absolute():
+                            candidate = self.baton_dir / candidate
+                        resolved = candidate.resolve()
+                        resolved.relative_to(baton_dir_resolved)
+                        if resolved == baton_dir_resolved or resolved.is_dir():
+                            logger.warning(
+                                "Ignoring directory arrow_ref %r in baton %s",
+                                raw_arrow_ref,
+                                baton_path,
+                            )
+                        else:
+                            arrow_ref_path = resolved
+                    except (ValueError, OSError):
+                        logger.warning(
+                            "Rejected arrow_ref %r in baton %s: escapes baton directory",
+                            raw_arrow_ref,
+                            baton_path,
+                        )
+
+            companion_arrow = baton_path.with_suffix(".arrow")
+            if now - float(timestamp) > float(ttl):
+                stem_code = baton_path.stem.removeprefix("baton_")
+                raw_code = data.get("code")
+                codes = [stem_code]
+                if isinstance(raw_code, str) and raw_code and raw_code != stem_code:
+                    codes.append(raw_code)
+                expired_items.append((baton_path, arrow_ref_path, companion_arrow, codes))
+            else:
+                if arrow_ref_path is not None:
+                    referenced_arrows.add(arrow_ref_path)
+                with contextlib.suppress(OSError):
+                    referenced_arrows.add(companion_arrow.resolve())
+
+        # Pass 2: delete expired metadata and any arrow file not referenced by a live baton
+        for baton_path, arrow_ref_path, companion_arrow, codes in expired_items:
+            try:
+                baton_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to delete expired baton metadata %s: %s", baton_path, exc)
+
+            if arrow_ref_path is not None and arrow_ref_path not in referenced_arrows:
+                try:
+                    arrow_ref_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Failed to delete expired baton arrow %s: %s", arrow_ref_path, exc)
+
+            try:
+                companion_resolved = companion_arrow.resolve()
+                companion_resolved.relative_to(baton_dir_resolved)
+                if (
+                    companion_resolved != arrow_ref_path
+                    and companion_resolved != baton_dir_resolved
+                    and not companion_resolved.is_dir()
+                    and companion_resolved not in referenced_arrows
+                ):
+                    companion_resolved.unlink(missing_ok=True)
+            except (ValueError, OSError) as exc:
+                logger.warning("Failed to delete companion arrow %s: %s", companion_arrow, exc)
+
+            with _BATON_LOCK:
+                for code in codes:
+                    _IN_MEMORY_BATONS.pop(code, None)
+
+        # Sweep orphaned *.arrow files past TTL with no pointer .json
+        for arrow_file in list(self.baton_dir.glob("*.arrow")):
+            try:
+                resolved_arrow = arrow_file.resolve()
+                resolved_arrow.relative_to(baton_dir_resolved)
+                if (
+                    resolved_arrow == baton_dir_resolved
+                    or not arrow_file.is_file()
+                    or resolved_arrow in referenced_arrows
+                    or arrow_file.with_suffix(".json").exists()
+                ):
+                    continue
+                if now - arrow_file.stat().st_mtime > default_ttl:
+                    arrow_file.unlink(missing_ok=True)
+            except (ValueError, OSError) as exc:
+                logger.warning("Failed to sweep orphan arrow file %s: %s", arrow_file, exc)
+
+        # Evict expired entries from in-memory baton cache
+        with _BATON_LOCK:
+            stale_codes = [
+                cached_code
+                for cached_code, (cached_at, _cached_buffer) in _IN_MEMORY_BATONS.items()
+                if now - cached_at > _IN_MEMORY_BATON_TTL_SECONDS
+            ]
+            for cached_code in stale_codes:
+                _IN_MEMORY_BATONS.pop(cached_code, None)
 
     def clear_memory_cache(self, code: Optional[str] = None):
         """Clear the process-local baton cache owned by this runtime (or for a specific code)."""

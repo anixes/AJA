@@ -15,6 +15,7 @@ child down gracefully.
 import asyncio
 import logging
 import signal
+import threading
 from pathlib import Path
 from typing import Optional, Set
 
@@ -24,6 +25,11 @@ from aja.scheduler.cron_scheduler import CronScheduler
 import contextlib
 
 logger = logging.getLogger(__name__)
+
+# Grace period before the first background maintenance pass so startup I/O
+# (gateway, scheduler, autonomy, MCP, web bridge) completes uncontested and
+# short-lived runs stop cleanly without kicking off compaction/reflection.
+_MAINTENANCE_STARTUP_DELAY_SECONDS = 30.0
 
 
 def _install_signal_handlers(stop_event: asyncio.Event):
@@ -207,6 +213,67 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
         logger.warning("AJA Web Dashboard startup skipped: %s", exc)
 
     print("[*] AJA serving: gateway + scheduler + autonomy + web dashboard")
+
+    # Managed maintenance daemon thread (bridge background thread is disabled under aja serve)
+    maint_stop = threading.Event()
+    maint_thread: Optional[threading.Thread] = None
+    try:
+        from aja.utils.maintenance import run_maintenance
+
+        def _run_maintenance_after_grace() -> None:
+            if _MAINTENANCE_STARTUP_DELAY_SECONDS > 0 and maint_stop.wait(
+                timeout=_MAINTENANCE_STARTUP_DELAY_SECONDS
+            ):
+                return
+            run_maintenance(stop_event=maint_stop)
+
+        maint_thread = threading.Thread(
+            target=_run_maintenance_after_grace,
+            daemon=True,
+            name="aja-serve-maintenance",
+        )
+        maint_thread.start()
+    except Exception as exc:
+        logger.warning("Maintenance service startup skipped: %s", exc)
+
+    # Periodic Google Calendar graph sync (only when configured and enabled)
+    calendar_sync_task = None
+    try:
+        from aja.config import CONFIG
+
+        gcal_cfg = getattr(CONFIG, "google_calendar", None)
+        if gcal_cfg is not None and getattr(gcal_cfg, "enabled", False):
+            interval_seconds = max(60.0, float(getattr(gcal_cfg, "sync_interval_minutes", 60)) * 60.0)
+            calendar_ids = list(getattr(gcal_cfg, "calendar_ids", None) or ["primary"])
+
+            async def _calendar_sync_loop() -> None:
+                from aja.calendar.graph_sync import sync_to_graph
+
+                warned_unavailable = False
+                while not stop_event.is_set():
+                    try:
+                        await asyncio.to_thread(sync_to_graph, calendar_ids=calendar_ids)
+                        warned_unavailable = False
+                    except (ImportError, RuntimeError) as exc:
+                        if not warned_unavailable:
+                            logger.info("Google Calendar sync skipped: %s", exc)
+                            warned_unavailable = True
+                    except Exception as exc:
+                        logger.warning("Google Calendar sync failed: %s", exc)
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+                    except asyncio.TimeoutError:
+                        continue
+
+            calendar_sync_task = asyncio.create_task(_calendar_sync_loop(), name="aja-serve-calendar-sync")
+            logger.info(
+                "Google Calendar periodic sync started (interval=%sm, calendars=%s).",
+                getattr(gcal_cfg, "sync_interval_minutes", 60),
+                calendar_ids,
+            )
+    except Exception as exc:
+        logger.warning("Google Calendar sync startup skipped: %s", exc)
+
     mcp_boot_task = None
     try:
         from aja.api.mcp_client import ensure_mcp_booted
@@ -223,6 +290,13 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
     finally:
         restore_signals()
         stop_waiter.cancel()
+        maint_stop.set()
+        if maint_thread is not None and maint_thread.is_alive():
+            maint_thread.join(timeout=2.0)
+        if calendar_sync_task is not None and not calendar_sync_task.done():
+            calendar_sync_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await calendar_sync_task
         if mcp_boot_task is not None and not mcp_boot_task.done():
             mcp_boot_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

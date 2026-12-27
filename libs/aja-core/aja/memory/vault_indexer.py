@@ -3,8 +3,9 @@ vault_indexer.py - Incremental Heading-Aware Vault Indexer for Obsidian on Lance
 ===================================================================================
 Scans personal vault (e.g. via AJAPaths), chunks Markdown notes hierarchically
 (H1/H2 -> H3/H4 -> paragraphs), tracks SHA-256 hashes to prevent redundant work,
-generates BGE-M3 1024D embeddings (and companion VLM Gemma embeddings for media),
-and indexes them into LanceDB table `vault_multimodal_memory`.
+generates BGE-M3 1024D embeddings for Markdown notes only (with zero-padded
+gemma_vector placeholders), and indexes them into LanceDB table
+`vault_multimodal_memory`.
 """
 
 import hashlib
@@ -30,8 +31,6 @@ DEFAULT_EXCLUDED_DIRS = {
     "Templates",
     ".system_generated",
 }
-
-DEFAULT_VAULT_PATH = AJAPaths.get_vault_path()
 
 
 class MarkdownHeadingChunker:
@@ -167,7 +166,7 @@ class VaultIndexer:
         multimodal_memory=None,
         embedding_service=None,
     ):
-        self.vault_path = Path(vault_path or DEFAULT_VAULT_PATH).resolve()
+        self.vault_path = Path(vault_path or AJAPaths.get_vault_path()).expanduser().resolve()
         
         if multimodal_memory is None:
             from aja.memory.vector import MultimodalVectorMemory
@@ -263,7 +262,7 @@ class VaultIndexer:
         """
         stored_hashes = self._get_stored_hashes()
         seen_files = set()
-        to_index: List[Tuple[Path, str, str, Dict[str, Any]]] = []
+        to_index: List[Tuple[Path, str, str, Tuple[Dict[str, Any], List[str], str]]] = []
 
         # 1. Discover modified/new notes
         for md_path in self.scan_vault_files():
@@ -363,28 +362,35 @@ class VaultIndexer:
 
     @staticmethod
     def _parse_frontmatter(raw_text: str) -> Tuple[Dict[str, Any], List[str], str]:
-        """Parses YAML frontmatter without external PyYAML dependency if possible."""
-        tags = []
-        meta = {}
-        body = raw_text
+        """Parse YAML frontmatter with PyYAML, returning (meta, tags, body)."""
+        import yaml
 
-        if raw_text.startswith("---"):
-            end_fm = raw_text.find("\n---", 3)
-            if end_fm != -1:
-                fm_text = raw_text[3:end_fm].strip()
-                body = raw_text[end_fm + 4:].strip()
-                # Parse basic keys
-                for line in fm_text.splitlines():
-                    if ":" in line:
-                        k, v = line.split(":", 1)
-                        k = k.strip().lower()
-                        v = v.strip().strip('"').strip("'")
-                        if k == "tags":
-                            if v.startswith("[") and v.endswith("]"):
-                                tags = [t.strip().strip('"').strip("'") for t in v[1:-1].split(",") if t.strip()]
-                            elif v:
-                                tags = [v]
-                        else:
-                            meta[k] = v
+        match = re.match(
+            r"^---[ \t]*\r?\n(?:(.*?)\r?\n)?---[ \t]*(?:\r?\n(.*))?$",
+            raw_text,
+            re.DOTALL,
+        )
+        if not match:
+            return {}, [], raw_text
 
+        fm_text = match.group(1) or ""
+        body = (match.group(2) or "").strip()
+        try:
+            parsed = yaml.safe_load(fm_text) or {}
+        except yaml.YAMLError as exc:
+            logger.warning("Invalid YAML frontmatter ignored: %s", exc)
+            return {}, [], body
+
+        if not isinstance(parsed, dict):
+            return {}, [], body
+
+        raw_tags = parsed.get("tags", [])
+        if isinstance(raw_tags, list):
+            tags = [str(t).strip() for t in raw_tags if t is not None and str(t).strip()]
+        elif isinstance(raw_tags, str):
+            tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        else:
+            tags = []
+
+        meta = {str(k).lower(): v for k, v in parsed.items() if str(k).lower() != "tags"}
         return meta, tags, body
