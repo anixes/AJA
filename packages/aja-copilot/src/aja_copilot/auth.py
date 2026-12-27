@@ -124,6 +124,29 @@ def validate_copilot_token(token: str) -> tuple[bool, str]:
     return True, "OK"
 
 
+def _build_ssl_context():
+    """Return a verifying SSLContext, loading certifi's CA bundle when available.
+
+    Never disables TLS verification. On Windows Python installs where OpenSSL's
+    default verify paths lack root/intermediate certificates, loading certifi
+    prevents CERTIFICATE_VERIFY_FAILED errors while preserving OS/env trust roots.
+    """
+    import ssl
+
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if cafile:
+            ctx.load_verify_locations(cafile=cafile)
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.debug("Could not load certifi CA bundle (%s); using default SSL context.", exc)
+    return ctx
+
+
 def _restrict_file_acl(path) -> None:
     """Restrict a file's permissions to the current user only. Never raises."""
     try:
@@ -331,7 +354,7 @@ def copilot_device_code_login(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=15, context=_build_ssl_context()) as resp:
             device_data = json.loads(resp.read().decode())
     except Exception as exc:
         print(f"[Copilot] Failed to start device authorization: {exc}")
@@ -368,7 +391,7 @@ def copilot_device_code_login(
             headers={"Accept": "application/json", "User-Agent": "AJA-Gateway/1.0"},
         )
         try:
-            with urllib.request.urlopen(poll_req, timeout=10) as resp:
+            with urllib.request.urlopen(poll_req, timeout=10, context=_build_ssl_context()) as resp:
                 result = json.loads(resp.read().decode())
         except Exception:
             print(".", end="", flush=True)
@@ -499,7 +522,7 @@ def exchange_copilot_token(raw_token: str, timeout: float = 10.0) -> tuple[str, 
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
                 data = json.loads(resp.read().decode())
         except Exception as exc:
             try:

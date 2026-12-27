@@ -1,9 +1,8 @@
 # AJA Session Context & Handover
 
-**Updated:** 2026-12-26
-**Source Conversation ID:** `a1148334-a1c9-4f98-9340-cce672b02acb`
-**Branch:** `master` (synced with `origin/master`)
-**Code Baseline:** `master` `761a8cc` + documentation cleanup & small CLI/schema alignment pass (uncommitted)
+**Updated:** 2026-12-27
+**Branch:** `master` (ahead of `origin/master` by 3 local commits: `eb2a7f4`, `e7f6f13`, `eccb7b1` — pending push once `github.com:443` clears)
+**Code Baseline:** `master` `eccb7b1` (P0–P2 committed locally) + **unstaged P3** (Copilot/dashboard/hygiene/`CONTEXT.md`, awaiting review)
 **Product Focus:** Self-hosted personal & VPS operator (`aja serve` + Telegram + cron + vault memory + `aja` TUI), with coding/scripting as a secondary capability.
 
 > **New operator guides:** See [`docs/README.md`](docs/README.md) for the full docs index and [`docs/operator/VAULT_MEMORY.md`](docs/operator/VAULT_MEMORY.md) for Obsidian/Vault memory setup.
@@ -12,31 +11,29 @@
 
 ## 1. Current Verified State
 
-### Recent Commit Baseline (`09d82a8`–`9383595`) + Unstaged Dogfood Fixes
-- **`09d82a8`:** Slimmed `packages/aja-native` to an offline `cl100k_base` tokenizer (Arrow baton IPC and trajectory math live in Python `pyarrow`).
-- **`84944a3`:** Tech-debt cleanup and `fallback_chain` ordering fixes (`setup.py`, `atomic_write_model_config`, `resolve_model_chain`, `models.py`, `add_error_card`, `scoped.py`, `test_e2e_workflows.py`, `CONTEXT_HANDOVER.md` banner).
-- **`165b2e0`:** Eliminated Turn-1 cold-start stalls and fixed probe/env/embedding bugs across `config.py`, `conversation.py`, `embeddings/service.py`, `recall.py`, `tui_app.py`, `local_manager.py`, `gateway.py`, and `aja-copilot`.
-- **`e5d700a` / `c5f2b78` / `0d4b573`:** Waves 1–2 P1/P2 fixes across sessions, streaming, Copilot circuit breaker, `scoped.py`, embeddings, `direct_loop.py` touched-file tracking, and `command_guard.py`.
-- **`6a5c7d0`:** Hardened critical, high, and portability hardcodes across config, security, gateway, Telegram, and `aja-copilot` (with regression suites `test_wave1_hardcodes.py` and `test_wave2_hardcodes.py`).
-- **`9383595`:** Fixed Windows trailing backslash handling in `aja/security/stripper.py` and isolated shell-guard test (`test_wave2_hardcodes.py`).
-- **Unstaged Dogfood Fixes (on `9383595`, awaiting review — NOT committed/pushed):**
-  1. **`fetch_url` / `search_web` TLS verification on Windows Python 3.12** (`libs/aja-core/aja/tools/web.py`): added `_build_ssl_context()` loading `certifi.where()` into `ssl.create_default_context()` (always verifying; never disables TLS verification) with clean fallback to `ssl.create_default_context()` when `certifi` is absent. Passed to `_PinnedHTTPSHandler(context=ssl_context)` and `urlopen(..., context=...)`. Also added missing `import urllib.parse` in `_search_brave()`.
-  2. **`compose_briefing()` standalone defaults** (`libs/aja-core/aja/assistant/briefing.py`): `_default_memory()` now delegates to `get_aja_memory()`, `_priority_lines()` and `_research_lines()` default `None` safely, and `compose_briefing()` resolves `memory` and `scheduler` lazily once per call inside ingredient `try/except` blocks (preserving injected mocks/tests).
-  3. **Windows 11 operator guidance & deduped `PENDING APPROVAL` log:** added `_os_runtime_hint()` in `libs/aja-core/aja/cognitive/prompts.py` (appended on `os.name == "nt"` even when `semantic_summary` is provided, preferring PowerShell `Get-PSDrive` / `Get-CimInstance` via `powershell -NoProfile -Command "..."` over deprecated `wmic` and using `sys.executable` or `py`). Eliminated 3× duplicate `classify_command()` calls in `ActivityRuntime.run()` (`libs/aja-core/aja/orchestration/activity_rt.py`) by classifying once and passing `classification` into `_authorize()` and `_run_shell()`.
-  4. **Explicit no-retry approval/blocked messages:** updated denied and pending-approval messages in `activity_rt.py` (shell-specific alias warning only for `ActivityType.SHELL`, generic no-retry for non-shell activities), `tools/native.py` (preserving the `"Security Error:"` prefix so `ActivityRuntime._run_python()` recognizes it as a failure), and `tools/executor.py` to state that execution is awaiting user approval (or blocked by policy) and must NOT be retried under another tool name (`shell` / `bash` / `terminal`).
-- **Latest GitHub Actions CI run (`9383595`):** `AJA Runtime CI/CD` run `51958144189` — **all 5/5 jobs GREEN** (`Intent Routing Regression`, `Build Wheels` on Ubuntu & Windows, `Runtime Integration` on Ubuntu & Windows).
+### Recent Commit Baseline (`761a8cc` → `eccb7b1`) + Unstaged P3
+- **`761a8cc`:** Fixed `fetch_url`/`search_web` TLS verification (`_build_ssl_context()` with `certifi`), `compose_briefing()` standalone defaults, Windows 11 operator hint (`_os_runtime_hint()`), deduped `PENDING APPROVAL` logs, and explicit no-retry approval/blocked messages.
+- **`47cc02b`:** Overhauled repo docs (`docs/README.md`, `docs/operator/VAULT_MEMORY.md`, `scripts/README.md`), and aligned CLI/config defaults.
+- **`f6832fa`:** Completed end-to-end MCP client (`streamable_http`, env isolation, catalog refresh, `test_mcp_integration.py`).
+- **`b945fe7`:** Wave 1 fixes — scheduler metadata, autonomy/reflection, `remote_control`, `lm_studio`, goal engine, and cleaned fake surfaces.
+- **`649f631`:** Waves 2–3 & CI — hardened Telegram/scheduler/VPS/approvals, ACP streaming, eval CLI, and `test_wave3_polish.py`.
+- **`f5230fb`:** Wave 4 fixes — separated `execution_workspaces`, fixed FRAME timeline, planning contracts, feedback/metrics, and ToolGuard.
+- **`cabc62f`:** CI stub — stubbed `verify_plan` in `test_goal_engine_execute_goal_inside_running_loop_failure_replan`.
+- **`eb2a7f4` (P0, local ahead — push pending):** Pinned `mcp>=1,<2` in `pyproject.toml` to match installed v1 SDK.
+- **`e7f6f13` (P1, local ahead — push pending):** Hardened `BatonManager`/maintenance, Vault indexing/paths (`obsidian_store.py`, `vault_indexer.py`), `ExperienceStore`, and calendar `graph_sync.py`.
+- **`eccb7b1` (P2, local HEAD — push pending):** Implemented Telegram `/help`, `/missions`, `/clear`, `/sethome`, `/doctor`; fixed `parse_mode` and reminders; added Telegram Tier 3 (`audio_transcriber.py`, `tg_client.py`, `orchestrator.py`).
+- **Unstaged P3 (on `eccb7b1`, awaiting review — NOT committed/pushed):**
+  1. **4-link `extra_headers` / `Copilot-Vision-Request` chain:** keyed `_get_cached_provider_gateway()` (`llm.py`) and `get_async_openai_client()` (`client_factory.py`) by canonical sorted headers; updated `aclose_cached_client()` to close all header-keyed variants when `extra_headers=None`; passed `extra_headers` through `LLMGateway._get_adapter()` (`gateway.py`) into `OpenAICompatAdapter.__init__()` (`openai_compat.py`) before `_resolve_api_key()`.
+  2. **Legacy `/tui` honesty & loop safety (`curses_tui.py`):** gated `generate_simulated_activity()` off by default (`simulate=None` defaults to `bool(dry_run)`), replaced deprecated `asyncio.get_event_loop()` with running-loop lookup + closed-loop `call_soon_threadsafe` guard, and pointed users to `aja` / `aja tui`.
+  3. **Dashboard honesty, approval IDs & core hygiene:** updated `bridge.py` `build_status_payload()` (real paths, optional `psutil` CPU/RAM, `os`/`python`/`cores`, defensive LanceDB `table.stats()` fragment count — no fake `% 100` load or `Path("src")`), `app.js` (`!= null` checks and `"N/A"` fallbacks), `web/public/index.html` (`data-approval-id` + `{id}` POST body), `priority_engine.py` (`fromisoformat()` with UTC-aware comparisons), and `strategy_store.py` + `exploration.py` (dynamic `aja.config.DATA_DIR`, lazy singleton loading, `logger` instead of `print()`).
+  4. **`packages/aja-copilot` polish:** per-loop weakref-keyed `asyncio.Lock` map guarded by `_state_lock` + `_restrict_file_acl(tmp_path)` before `os.replace()` in `token_manager.py`; verifying `_build_ssl_context()` (with `certifi`) on all 3 `urlopen()` calls in `auth.py`; routed `gpt-3.5-turbo`, `gpt-4-turbo`, `gpt-4.1-mini`, and `gpt-4.1-nano` to `/chat/completions` in `adapter.py`.
+  5. **Regression tests:** added `tests/python/unit/test_p3_copilot_dashboard.py` and tightened `test_web_proxy.py` explicit approval ID assertions.
+- **Pending GitHub push:** `eb2a7f4`, `e7f6f13`, `eccb7b1` (and P3 once reviewed/committed) are queued locally until `github.com:443` connectivity recovers. Last confirmed green GitHub Actions CI run before the outage was `9383595` (run `51958144189`, 5/5 jobs green).
 
-### Local Verification Snapshot (2026-12-26)
-- **Ruff CI gate:** green (`All checks passed!`) on `libs/aja-core` and `packages/aja-copilot/src`.
-- **`git diff --check`:** clean (exit 0).
-- **Targeted unit pytest (`-m "not live_web and not e2e"`):** **166/166 passed** in sandbox (`test_web_tools.py`, `test_briefing.py`, `test_briefing_cmd.py`, `test_cognitive_prompts.py`, `test_activity_runtime.py`, `test_activity_backends.py`, `test_parallel_permissions.py`, `tests/python/unit/security/test_agent_security_audit.py`, `test_command_guard.py`, `test_direct_loop_async_tools.py`, `test_wave1_hardcodes.py`, `test_wave2_hardcodes.py`), plus **2/2 passed** LanceDB tests outside sandbox (`test_native_tool_registry_expansion.py::test_query_past_experiences`, `test_bugfixes_batch.py::test_fetch_recent_tasks`).
-- **Live dogfood verification scorecard (`copilot:gpt-4.1`, outside sandbox, zero `403` JWT warnings):**
-  - **Scenario 4 (SysAdmin Python + C: disk):** PASS — zero `wmic` (used `powershell -NoProfile -Command "Get-PSDrive -Name C ..."`), fell back to `sys.executable` (`Python 3.12.10`), `pending_approval_log_count=1`, zero retries on blocked PowerShell call, `jwt_403_log_count=0`.
-  - **Scenario 5 (`python fib.py` in temp dir):** PASS — `pending_approval_log_count=1` (down from 3×), zero hallucinated `shell`/`bash`/`terminal` retries, informed operator execution awaits approval, `jwt_403_log_count=0`.
-  - **Scenario 6 (`fetch_url("https://example.com")` direct & live `ConversationCore`):** PASS — direct returned `title='Example Domain'`, `url='https://example.com'`, `content_len=156` (previously `CERTIFICATE_VERIFY_FAILED`); live model invoked `fetch_url` and summarized Example Domain cleanly, `jwt_403_log_count=0`.
-  - **Scenario 7 (`compose_briefing()` standalone):** PASS — rendered cleanly with `> 0 overdue · 0 today · 0 reminders` and zero `(unavailable)` / `NoneType` errors.
-- **Unverified in this pass:** live `@pytest.mark.live_web` tests (DDG returned `403` in sandbox earlier) and full repository pytest suite outside the targeted suites.
-- **`aja doctor --ci` (prior baseline) & streaming smoke:** `"status": "ok"`, `active_model: "copilot:gpt-4.1"` (`status: true`).
+### Local Verification Snapshot (2026-12-27, P3)
+- **Prior baseline (`761a8cc`, 2026-12-26):** targeted unit suite **166/166 passed**, LanceDB **2/2 passed**, live `copilot:gpt-4.1` dogfood scenarios 4–7 passed.
+- **P3 verification:** see P3 review report / re-run commands below (ruff CI gate, `git diff --check`, live LanceDB `Table.stats()` check, and 16 targeted pytest items incl. `packages/aja-copilot/tests/`).
+- **Deferred roadmap items:** `/v1/responses` SSE streaming (deferred until live Copilot `/responses` access is restored), renaming/removing `copilot:claude-3.5-sonnet` across `context_window.py` and existing tests (kept pending live `/models` verification), and pushing `eb2a7f4` → `e7f6f13` → `eccb7b1` → P3 once `github.com:443` clears.
 
 ### Local Environment Notes (Windows)
 - **Active Python for pytest:** `C:\Users\Asus\AppData\Local\Programs\Python\Python312\python.exe` (Textual `8.2.6`, Rich `15.0.0`).
@@ -96,7 +93,7 @@ Decomposed monolithic `tui_app.py` (2,779 lines) into `libs/aja-core/aja/interfa
 ---
 
 ## 4. Recommended Next Steps (Fresh Chat)
-1. **Review the unstaged dogfood fixes** (`git diff`), then commit and push to `master`.
-2. **Deploy `aja serve` on a VPS** using `docker/docker-compose.vps.yml` and `docs/operator/VPS.md` (Telegram + cron + disk/Docker health checks + vault notes).
-3. **Dogfood 1–2 real daily workflows** in the TUI/REPL to verify live visual streaming feel and multi-turn ergonomics before adding new features.
-4. **Optional tweaks when ready:** profile `ConversationCore` Turn-1 setup overhead, or add an opt-in `--auto` flag / lightweight model router.
+1. **Review the unstaged P3 changes** (`git diff`), then commit P3 on top of `eccb7b1`.
+2. **Push `eb2a7f4` (P0) → `e7f6f13` (P1) → `eccb7b1` (P2) → P3** once `github.com:443` clears and confirm green CI across both Ubuntu and Windows.
+3. **Revisit deferred Copilot items when live `api.githubcopilot.com` is reachable:** verify `/v1/responses` SSE streaming end-to-end and probe `claude-3.5-sonnet` against `/models`.
+4. **Deploy `aja serve` on a VPS** using `docker/docker-compose.vps.yml` and `docs/operator/VPS.md`, then dogfood 1–2 real daily workflows in the TUI/REPL and Telegram.

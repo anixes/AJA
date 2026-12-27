@@ -138,7 +138,8 @@ def _login_with_mocked_flow(tmp_path, monkeypatch):
 
     payloads = [_FakeResponse(DEVICE_PAYLOAD), _FakeResponse({"access_token": TOKEN})]
     monkeypatch.setattr(
-        "urllib.request.urlopen", lambda req, timeout=None: payloads.pop(0)
+        "urllib.request.urlopen",
+        lambda req, timeout=None, context=None: payloads.pop(0),  # noqa: ARG005
     )
     return copilot_device_code_login()
 

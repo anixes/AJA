@@ -67,7 +67,7 @@ class _FakeResponse:
 def _fake_urlopen_factory(payloads):
     pending = [(_FakeResponse(p)) for p in payloads]
 
-    def fake_urlopen(req, timeout=None):  # noqa: ARG001
+    def fake_urlopen(req, timeout=None, context=None):  # noqa: ARG001
         return pending.pop(0)
 
     return fake_urlopen

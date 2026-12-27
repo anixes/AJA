@@ -1,47 +1,57 @@
-from aja.config import DATA_DIR
-import random
 import json
 import logging
-from typing import List, Dict, Any
+from typing import Dict
 
 import aja.config
-from aja.learning.strategy_store import strategy_store
 
 logger = logging.getLogger(__name__)
 
-EXPLORATION_STATE_FILE = aja.config.DATA_DIR / "agent_exploration_state.json"
+
+def _exploration_state_file():
+    return aja.config.DATA_DIR / "agent_exploration_state.json"
+
 
 class ExplorationController:
-    def __init__(self):
+    def __init__(self, lazy: bool = False):
         self.epsilon = 0.2
         self.strategy_usage: Dict[str, int] = {}
         self.total_usages = 0
-        self.load_state()
+        self._loaded = False
+        if not lazy:
+            self.load_state()
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self.load_state()
 
     def load_state(self):
-        if EXPLORATION_STATE_FILE.exists():
+        state_file = _exploration_state_file()
+        self._loaded = True
+        if state_file.exists():
             try:
-                with EXPLORATION_STATE_FILE.open("r", encoding="utf-8") as f:
+                with state_file.open("r", encoding="utf-8") as f:
                     state = json.load(f)
                 self.epsilon = state.get("epsilon", 0.2)
                 self.strategy_usage = state.get("strategy_usage", {})
                 self.total_usages = sum(self.strategy_usage.values())
             except Exception:
-                logger.exception("Failed to load exploration state from %s", EXPLORATION_STATE_FILE)
+                logger.exception("Failed to load exploration state from %s", state_file)
 
     def save_state(self):
+        state_file = _exploration_state_file()
         try:
             state = {
                 "epsilon": self.epsilon,
                 "strategy_usage": self.strategy_usage
             }
-            EXPLORATION_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with EXPLORATION_STATE_FILE.open("w", encoding="utf-8") as f:
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            with state_file.open("w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2)
         except Exception:
-            logger.exception("Failed to save exploration state to %s", EXPLORATION_STATE_FILE)
+            logger.exception("Failed to save exploration state to %s", state_file)
 
     def load_from_mission(self, mission_id: str):
+        self._loaded = True
         try:
             from aja.runtime.mission_journal import MissionJournal
             journal = MissionJournal(mission_id)
@@ -73,6 +83,7 @@ class ExplorationController:
         """
         Part D — Strategy Diversity Tracking
         """
+        self._ensure_loaded()
         self.strategy_usage[strategy_id] = self.strategy_usage.get(strategy_id, 0) + 1
         self.total_usages += 1
         self.save_state()
@@ -89,6 +100,7 @@ class ExplorationController:
         """
         Part B — Adaptive Exploration
         """
+        self._ensure_loaded()
         if success:
             self.epsilon = max(0.05, self.epsilon * 0.9) # Decrease epsilon
         else:
@@ -109,6 +121,7 @@ class ExplorationController:
         Part E — Safe Exploration
         Part C — Forced Exploration
         """
+        self._ensure_loaded()
         # Part E - Safe exploration only
         if not is_sandbox and risk_level > 0.5:
             return False
@@ -117,16 +130,16 @@ class ExplorationController:
         if self.total_usages > 10:
             for _strat, count in self.strategy_usage.items():
                 if count / self.total_usages > 0.8:
-                    print("[Exploration] Top strategy dominates >80%. Forcing exploration.")
+                    logger.debug("[Exploration] Top strategy dominates >80%%. Forcing exploration.")
                     return True
 
         # Part D - Strategy Diversity Tracking
         if len(self.strategy_usage) < 3 and self.total_usages > 10:
-            print("[Exploration] Low strategy diversity. Forcing exploration.")
+            logger.debug("[Exploration] Low strategy diversity. Forcing exploration.")
             return True
 
         # Part A - Epsilon-greedy
         from aja.runtime.replay_guards import replay_safe_random
         return replay_safe_random(run_id, 0, "exploration") < self.epsilon
 
-exploration_controller = ExplorationController()
+exploration_controller = ExplorationController(lazy=True)

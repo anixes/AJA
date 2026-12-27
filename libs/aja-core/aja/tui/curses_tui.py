@@ -3,7 +3,7 @@ import time
 import json
 import random
 import asyncio
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from rich.console import Console, RenderableType
 from rich.layout import Layout
 from rich.panel import Panel
@@ -49,12 +49,29 @@ import threading
 import contextlib
 
 class AsyncKeyboardInput:
-    def __init__(self):
+    def __init__(self, loop: Optional[asyncio.AbstractEventLoop] = None):
         self.queue = asyncio.Queue()
-        self.loop = asyncio.get_event_loop()
+        self._owns_loop = False
+        if loop is not None:
+            self.loop = loop
+        else:
+            try:
+                self.loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.loop = asyncio.new_event_loop()
+                self._owns_loop = True
         self.running = True
         self.thread = threading.Thread(target=self._read_loop, daemon=True)
         self.thread.start()
+
+    def _enqueue_key(self, key: str) -> None:
+        if not self.running or self.loop.is_closed():
+            return
+        try:
+            self.loop.call_soon_threadsafe(self.queue.put_nowait, key)
+        except RuntimeError:
+            # Event loop closed between check and dispatch during shutdown.
+            return
 
     def _read_loop(self):
         if sys.platform == "win32":
@@ -76,7 +93,7 @@ class AsyncKeyboardInput:
                         except UnicodeDecodeError:
                             key = None
                     if key:
-                        self.loop.call_soon_threadsafe(self.queue.put_nowait, key)
+                        self._enqueue_key(key)
                 time.sleep(0.05)
         else:
             import select
@@ -113,7 +130,7 @@ class AsyncKeyboardInput:
                         else:
                             key = ch
                         if key:
-                            self.loop.call_soon_threadsafe(self.queue.put_nowait, key)
+                            self._enqueue_key(key)
             except Exception:
                 pass
             finally:
@@ -122,6 +139,9 @@ class AsyncKeyboardInput:
 
     def stop(self):
         self.running = False
+        if getattr(self, "_owns_loop", False) and not self.loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                self.loop.close()
 
 
 class TerminalDashboard:
@@ -131,8 +151,11 @@ class TerminalDashboard:
     Supports dynamic cyberpunk/ares/default skins.
     """
     
-    def __init__(self, dry_run: bool = False):
+    def __init__(self, dry_run: bool = False, simulate: Optional[bool] = None):
         self.dry_run = dry_run
+        # Gate simulated activity off by default; keep dry_run=True opt-in
+        # compatibility for demo mode and existing unit tests.
+        self.simulate = bool(dry_run) if simulate is None else bool(simulate)
         self.current_skin_key = "cyberpunk"
         self.paused = False
         self.running = True
@@ -142,29 +165,31 @@ class TerminalDashboard:
         self.mcp_catalog = get_catalog()
         self.selected_mcp_index = 0
 
-        # Mock/Real state
-        self.nodes = [
-            {"id": "node-1", "task": "Load project environment configuration", "status": "COMPLETED"},
-            {"id": "node-2", "task": "Check soft-dependency package imports", "status": "COMPLETED"},
-            {"id": "node-3", "task": "Scan libs/aja-core/ for core vulnerabilities", "status": "RUNNING"},
-            {"id": "node-4", "task": "Validate Pydantic configurations schema", "status": "PENDING"},
-            {"id": "node-5", "task": "Initialize LanceDB table stores", "status": "PENDING"},
-            {"id": "node-6", "task": "Synthesize report and export walkthrough", "status": "PENDING"}
-        ]
-        
-        self.logs = [
-            "[09:40:01] INFO [BatonManager] Scanning local mmap batons directory...",
-            "[09:40:02] INFO [MemoryManager] LanceDB connection established on ./.aja/lancedb",
-            "[09:40:03] INFO [doctor] psutil dependency checked successfully (Soft-Dependency verified)",
-            "[09:40:15] INFO [SwarmEngine] Dispatched plan decomposition: 'Perform security audit'",
-            "[09:40:16] SUCCESS [Planner] HTN Decompositions succeeded. Generated 6 primitive steps.",
-            "[09:40:18] INFO [SwarmEngine] Executing step 1/6: Load project environment configuration",
-            "[09:40:22] SUCCESS [Worker-1] Step 1/6 successfully executed. Status: COMPLETED",
-            "[09:40:23] INFO [SwarmEngine] Executing step 2/6: Check soft-dependency package imports",
-            "[09:40:25] SUCCESS [Worker-2] Step 2/6 successfully executed. Status: COMPLETED",
-            "[09:40:26] INFO [SwarmEngine] Executing step 3/6: Scan libs/aja-core/ for core vulnerabilities",
-            "[09:40:27] WARNING [AJAGuard] Shell execution audited: grep command detected. Checked against AJAGuard rules."
-        ]
+        if self.simulate:
+            self.nodes = [
+                {"id": "node-1", "task": "Load project environment configuration", "status": "COMPLETED"},
+                {"id": "node-2", "task": "Check soft-dependency package imports", "status": "COMPLETED"},
+                {"id": "node-3", "task": "Scan libs/aja-core/ for core vulnerabilities", "status": "RUNNING"},
+                {"id": "node-4", "task": "Validate Pydantic configurations schema", "status": "PENDING"},
+                {"id": "node-5", "task": "Initialize LanceDB table stores", "status": "PENDING"},
+                {"id": "node-6", "task": "Synthesize report and export walkthrough", "status": "PENDING"}
+            ]
+            self.logs = [
+                "[09:40:01] INFO [BatonManager] Scanning local mmap batons directory...",
+                "[09:40:02] INFO [MemoryManager] LanceDB connection established on ./.aja/lancedb",
+                "[09:40:03] INFO [doctor] psutil dependency checked successfully (Soft-Dependency verified)",
+                "[09:40:15] INFO [SwarmEngine] Dispatched plan decomposition: 'Perform security audit'",
+                "[09:40:16] SUCCESS [Planner] HTN Decompositions succeeded. Generated 6 primitive steps.",
+                "[09:40:18] INFO [SwarmEngine] Executing step 1/6: Load project environment configuration",
+                "[09:40:22] SUCCESS [Worker-1] Step 1/6 successfully executed. Status: COMPLETED",
+                "[09:40:23] INFO [SwarmEngine] Executing step 2/6: Check soft-dependency package imports",
+                "[09:40:25] SUCCESS [Worker-2] Step 2/6 successfully executed. Status: COMPLETED",
+                "[09:40:26] INFO [SwarmEngine] Executing step 3/6: Scan libs/aja-core/ for core vulnerabilities",
+                "[09:40:27] WARNING [AJAGuard] Shell execution audited: grep command detected. Checked against AJAGuard rules."
+            ]
+        else:
+            self.nodes = []
+            self.logs = []
         self.log_counter = 0
 
     def get_skin(self) -> Dict[str, Any]:
@@ -176,7 +201,9 @@ class TerminalDashboard:
         self.current_skin_key = keys[(current_idx + 1) % len(keys)]
 
     def generate_simulated_activity(self):
-        """Simulate real-time task progression and worker logs."""
+        """Simulate real-time task progression and worker logs (only when simulate=True)."""
+        if not self.simulate:
+            return
         self.log_counter += 1
         if self.log_counter % 8 == 0 and not self.paused:
             # Shift node status
@@ -214,32 +241,39 @@ class TerminalDashboard:
         skin = self.get_skin()
         spinner = skin["spinners"][int(time.time() * 4) % len(skin["spinners"])]
         
-        table = Table.grid(expand=True, padding=0)
-        table.add_column("Status", width=12, justify="left")
-        table.add_column("Task Description", justify="left")
-        
-        for idx, n in enumerate(self.nodes):
-            status = n["status"]
-            desc = n["task"]
+        if not self.nodes:
+            content: RenderableType = Text(
+                "No live HTN execution loaded.\nFor the primary full-screen workspace, run `aja` or `aja tui`.",
+                style="dim white",
+            )
+        else:
+            table = Table.grid(expand=True, padding=0)
+            table.add_column("Status", width=12, justify="left")
+            table.add_column("Task Description", justify="left")
             
-            if status == "COMPLETED":
-                status_text = Text("✔ COMPLETED", style="bold green")
-                desc_style = "dim white"
-            elif status == "RUNNING":
-                status_text = Text(f"{spinner} RUNNING", style="bold yellow")
-                desc_style = "bold yellow"
-            elif status == "FAILED":
-                status_text = Text("✘ FAILED", style="bold red")
-                desc_style = "bold red"
-            else:
-                status_text = Text("⧖ PENDING", style="dim cyan")
-                desc_style = "dim cyan"
+            for idx, n in enumerate(self.nodes):
+                status = n["status"]
+                desc = n["task"]
                 
-            table.add_row(status_text, Text(f"{idx+1}. {desc}", style=desc_style))
-            table.add_row("", "") # spacing row
+                if status == "COMPLETED":
+                    status_text = Text("✔ COMPLETED", style="bold green")
+                    desc_style = "dim white"
+                elif status == "RUNNING":
+                    status_text = Text(f"{spinner} RUNNING", style="bold yellow")
+                    desc_style = "bold yellow"
+                elif status == "FAILED":
+                    status_text = Text("✘ FAILED", style="bold red")
+                    desc_style = "bold red"
+                else:
+                    status_text = Text("⧖ PENDING", style="dim cyan")
+                    desc_style = "dim cyan"
+
+                table.add_row(status_text, Text(f"{idx+1}. {desc}", style=desc_style))
+                table.add_row("", "") # spacing row
+            content = table
             
         return Panel(
-            Align.left(table),
+            Align.left(content),
             title=f"[{skin['title_color']}]█ HTN Plan DAG Graph [/{skin['title_color']}]",
             border_style=skin["border_color"],
             box=skin["box_style"]
@@ -308,7 +342,10 @@ class TerminalDashboard:
                 
             formatted_logs.append(Text(line, style=style))
             
-        log_content = Text("\n").join(formatted_logs)
+        if not formatted_logs:
+            log_content: RenderableType = Text("No live worker telemetry yet.", style="dim white")
+        else:
+            log_content = Text("\n").join(formatted_logs)
         return Panel(
             log_content,
             title=f"[{skin['title_color']}]█ Trailing Worker Telemetry Logs [/{skin['title_color']}]",
@@ -348,7 +385,7 @@ class TerminalDashboard:
         
         return Panel(
             bindings_table,
-            title=f"[{skin['title_color']}]█ Executive Control Panel [/{skin['title_color']}]",
+            title=f"[{skin['title_color']}]█ Executive Control Panel — Legacy View (use `aja` / `aja tui` for Textual workspace) [/{skin['title_color']}]",
             border_style=skin["border_color"],
             box=skin["box_style"]
         )
@@ -401,7 +438,8 @@ class TerminalDashboard:
         self.logs.append(f"[{time.strftime('%H:%M:%S')}] SUCCESS [MCP Hub] Catalog refreshed.")
 
     def generate_layout(self) -> Layout:
-        self.generate_simulated_activity()
+        if self.simulate:
+            self.generate_simulated_activity()
         
         layout = Layout()
         layout.split_column(
@@ -423,16 +461,19 @@ class TerminalDashboard:
         return layout
 
 
-async def run_curses_tui_main(dry_run: bool = False):
+async def run_curses_tui_main(dry_run: bool = False, simulate: Optional[bool] = None):
     """
     Main loop using rich.live to draw the three viewports, supporting
     dynamic theme switching and keyboard interrupts gracefully.
     """
-    dashboard = TerminalDashboard(dry_run=dry_run)
-    console.print("[cyan]Initializing AJA Premium Live TUI...[/]")
+    dashboard = TerminalDashboard(dry_run=dry_run, simulate=simulate)
+    console.print(
+        "[cyan]Initializing AJA legacy MCP Hub TUI... "
+        "(Tip: run `aja` or `aja tui` for the primary full-screen Textual workspace.)[/]"
+    )
     time.sleep(0.5)
     
-    keyboard = AsyncKeyboardInput()
+    keyboard = AsyncKeyboardInput(loop=asyncio.get_running_loop())
     
     with Live(dashboard.generate_layout(), refresh_per_second=4, screen=True) as live:
         try:

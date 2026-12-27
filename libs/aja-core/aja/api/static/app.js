@@ -361,11 +361,13 @@
       if (!res.ok) return;
       const data = await res.json();
 
-      elements.statOs.textContent = data.os || "Host Native";
-      elements.statPython.textContent = `Python ${data.python || "3.11"}`;
-      elements.statCpu.textContent = `${data.cores || 8} Cores`;
-      elements.statRam.textContent = `RAM: ${data.memory_mb ? Math.round(data.memory_mb) + "MB" : "Optimal"}`;
-      elements.statFragments.textContent = data.lancedb_fragments || "Compact";
+      elements.statOs.textContent = data.os != null ? data.os : "N/A";
+      elements.statPython.textContent = data.python != null ? `Python ${data.python}` : "N/A";
+      elements.statCpu.textContent = data.cores != null ? `${data.cores} Cores` : "N/A";
+      elements.statRam.textContent =
+        data.memory_mb != null ? `RAM: ${Math.round(data.memory_mb)}MB` : "RAM: N/A";
+      elements.statFragments.textContent =
+        data.lancedb_fragments != null ? String(data.lancedb_fragments) : "N/A";
     } catch (e) {
       console.error("loadTelemetry error:", e);
     }

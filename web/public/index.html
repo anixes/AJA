@@ -408,8 +408,8 @@
             <p class="text-slate-300">${escapeHtml(p.operatorReason || 'Requires operator confirmation.')}</p>
             <p class="text-slate-500">Rollback: ${escapeHtml(p.rollbackPath || 'N/A')}</p>
             <div class="flex gap-2 pt-1">
-              <button data-action="decide-approval" data-decision="approve" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve</button>
-              <button data-action="decide-approval" data-decision="deny" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
+              <button data-action="decide-approval" data-decision="approve" data-approval-id="${escapeHtml(p.id)}" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Approve</button>
+              <button data-action="decide-approval" data-decision="deny" data-approval-id="${escapeHtml(p.id)}" class="flex-1 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">Deny</button>
             </div>
           </div>
         `;
@@ -418,8 +418,9 @@
       }
     }
 
-    async function decideApproval(action) {
-      await fetchJSON('/runtime/' + action, { method: 'POST' });
+    async function decideApproval(action, id) {
+      const body = id ? JSON.stringify({ id }) : undefined;
+      await fetchJSON('/runtime/' + action, { method: 'POST', body });
       await refreshAll();
     }
 
@@ -698,7 +699,10 @@
       } else if (action === 'seed-workers') {
         seedWorkers();
       } else if (action === 'decide-approval') {
-        decideApproval(target.getAttribute('data-decision') || '');
+        decideApproval(
+          target.getAttribute('data-decision') || '',
+          target.getAttribute('data-approval-id') || '',
+        );
       } else if (action === 'complete-task') {
         completeTask(target.getAttribute('data-task-id') || '');
       } else if (action === 'archive-task') {

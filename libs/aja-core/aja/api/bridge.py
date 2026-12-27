@@ -773,37 +773,130 @@ def load_runtime_state():
     return {"pendingApproval": pending, "events": formatted_events, "tokenStats": None}
 
 
+def _status_monitored_paths() -> List[Path]:
+    """Return configured territory paths, falling back to real repo/data directories."""
+    try:
+        from aja.config import CONFIG
+
+        configured = getattr(CONFIG, "territories", None) or []
+        paths: List[Path] = []
+        for item in configured:
+            raw = item.get("path") if isinstance(item, dict) else getattr(item, "path", None)
+            if raw:
+                p = Path(raw)
+                paths.append(p if p.is_absolute() else PROJECT_ROOT / p)
+        if paths:
+            return paths
+    except Exception:
+        pass
+    defaults = [PROJECT_ROOT / "libs" / "aja-core" / "aja", Path(DATA_DIR)]
+    return [p for p in defaults if p.exists()] or defaults
+
+
+def _count_lancedb_fragments() -> Optional[int]:
+    """Sum fragment counts defensively across existing LanceDB tables."""
+    if not AJA_MEMORY_DIR.exists():
+        return None
+    try:
+        from aja.memory.manager import get_lancedb_connection, list_tables_defensive
+
+        db = get_lancedb_connection(AJA_MEMORY_DIR)
+        table_names = list_tables_defensive(db)
+        total = 0
+        saw_stats = False
+        for name in table_names:
+            try:
+                table = db.open_table(name)
+                stats = table.stats()
+                frag_stats = (
+                    stats.get("fragment_stats")
+                    if isinstance(stats, dict)
+                    else getattr(stats, "fragment_stats", None)
+                )
+                num_frags = (
+                    frag_stats.get("num_fragments")
+                    if isinstance(frag_stats, dict)
+                    else getattr(frag_stats, "num_fragments", None)
+                )
+                if num_frags is not None:
+                    total += int(num_frags)
+                    saw_stats = True
+            except Exception:
+                continue
+        return total if saw_stats else None
+    except Exception:
+        return None
+
+
 def build_status_payload(runtime_state=None):
+    import platform
+
     territories = []
-    monitored_paths = ["src/prod", "src/vault", "src/tools"]
+    monitored_paths = _status_monitored_paths()
     runtime_state = runtime_state or load_runtime_state()
 
-    for folder in monitored_paths:
-        path = Path(folder)
+    cpu_percent: Optional[float] = None
+    memory_mb: Optional[float] = None
+    try:
+        import psutil
+
+        cpu_percent = round(float(psutil.cpu_percent(interval=None)), 1)
+        memory_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+    except Exception:
+        pass
+
+    skip_dirs = {"__pycache__", ".git", "node_modules"}
+    root_file_counts: dict[Path, int] = {}
+    total_files = 0
+
+    for path in monitored_paths:
         baton = path / ".baton"
-        status = "healing" if baton.exists() else "stable"
-        file_count = len(list(path.glob("*"))) if path.exists() else 0
-        load = (file_count * 15) % 100
+        status = "healing" if baton.exists() else ("stable" if path.exists() else "missing")
+        file_count = 0
+        if path.exists():
+            resolved = path.resolve()
+            if resolved not in root_file_counts:
+                walked_files = 0
+                try:
+                    for _root, dirs, files in os.walk(path):
+                        dirs[:] = [d for d in dirs if d not in skip_dirs]
+                        walked_files += len(files)
+                except OSError:
+                    walked_files = 0
+                root_file_counts[resolved] = walked_files
+                total_files += walked_files
+            file_count = root_file_counts[resolved]
+
+        try:
+            display_name = str(path.relative_to(PROJECT_ROOT))
+        except ValueError:
+            display_name = str(path)
 
         territories.append(
             {
-                "name": folder,
+                "name": display_name,
                 "status": status,
-                "load": f"{load}%",
+                "load": f"{cpu_percent:.0f}% CPU" if cpu_percent is not None else "N/A",
+                "file_count": file_count,
             }
         )
 
     pending = runtime_state.get("pendingApproval")
+    os_label = f"{platform.system()} {platform.release()}".strip() or None
     return {
         "territories": territories,
-        "total_files": sum(len(files) for _, _, files in os.walk("src"))
-        if Path("src").exists()
-        else 0,
+        "total_files": total_files,
         "active_agents": len(territories),
         "safety_alerts": 1 if pending else 0,
         "pending_approval": pending,
         "baton_count": len(load_baton_state()),
         "token_stats": runtime_state.get("tokenStats"),
+        "os": os_label,
+        "python": platform.python_version(),
+        "cores": os.cpu_count(),
+        "cpu_percent": cpu_percent,
+        "memory_mb": memory_mb,
+        "lancedb_fragments": _count_lancedb_fragments(),
     }
 
 

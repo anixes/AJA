@@ -136,9 +136,18 @@ def _close_client_safely(client: Any, loop_ref: Optional[weakref.ref] = None) ->
         _close_client_off_loop(client)
 
 
+def _headers_cache_key(
+    extra_headers: Optional[Dict[str, str]],
+) -> Tuple[Tuple[str, str], ...]:
+    """Canonical hashable representation of request headers for cache keying."""
+    if not extra_headers:
+        return ()
+    return tuple(sorted((str(k), str(v)) for k, v in extra_headers.items()))
+
+
 def _prune_closed_clients() -> None:
     """Evict and close cached clients whose owning event loops are dead/closed."""
-    stale: List[Tuple[Tuple[str, str, int], weakref.ref, Any]] = []
+    stale: List[Tuple[Tuple[Any, ...], weakref.ref, Any]] = []
     for key, entry in list(_CLIENT_CACHE.items()):
         loop_ref, client = entry
         owner_loop = loop_ref()
@@ -172,7 +181,12 @@ def get_async_openai_client(
         asyncio.set_event_loop(loop)
 
     resolved_key = api_key or PLACEHOLDER_API_KEY
-    cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
+    cache_key = (
+        base_url.rstrip("/"),
+        resolved_key,
+        id(loop),
+        _headers_cache_key(extra_headers),
+    )
 
     existing = _CLIENT_CACHE.get(cache_key)
     if existing is not None:
@@ -201,8 +215,16 @@ def get_async_openai_client(
     return client
 
 
-async def aclose_cached_client(base_url: str, api_key: Optional[str] = None) -> None:
-    """Pop and close the cached AsyncOpenAI client for the current event loop."""
+async def aclose_cached_client(
+    base_url: str,
+    api_key: Optional[str] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> None:
+    """Pop and close cached AsyncOpenAI client(s) for the current event loop.
+
+    When ``extra_headers`` is omitted (``None``), closes all header-keyed
+    entries matching ``(base_url.rstrip('/'), resolved_key, id(loop))``.
+    """
     _prune_closed_clients()
     try:
         loop = asyncio.get_running_loop()
@@ -210,15 +232,21 @@ async def aclose_cached_client(base_url: str, api_key: Optional[str] = None) -> 
         return
 
     resolved_key = api_key or PLACEHOLDER_API_KEY
-    cache_key = (base_url.rstrip("/"), resolved_key, id(loop))
-    entry = _CLIENT_CACHE.pop(cache_key, None)
-    if entry is None:
-        return
-    loop_ref, client = entry
-    if loop_ref() is loop and not loop.is_closed():
-        await _close_best_effort(client)
+    prefix = (base_url.rstrip("/"), resolved_key, id(loop))
+    if extra_headers is not None:
+        target_keys = [prefix + (_headers_cache_key(extra_headers),)]
     else:
-        _close_client_safely(client, loop_ref)
+        target_keys = [key for key in list(_CLIENT_CACHE) if key[:3] == prefix]
+
+    for cache_key in target_keys:
+        entry = _CLIENT_CACHE.pop(cache_key, None)
+        if entry is None:
+            continue
+        loop_ref, client = entry
+        if loop_ref() is loop and not loop.is_closed():
+            await _close_best_effort(client)
+        else:
+            _close_client_safely(client, loop_ref)
 
 
 def clear_client_cache() -> None:

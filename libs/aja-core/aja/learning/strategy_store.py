@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 import uuid
 import re
 from typing import Dict, Any, List
@@ -8,15 +9,22 @@ import aja.config
 
 logger = logging.getLogger(__name__)
 
-STRATEGY_FILE = aja.config.DATA_DIR / "agent_strategies.json"
 
-import time
+def _strategy_file():
+    return aja.config.DATA_DIR / "agent_strategies.json"
+
 
 class StrategyStore:
-    def __init__(self, max_capacity: int = 50):
+    def __init__(self, max_capacity: int = 50, lazy: bool = False):
         self.strategies: List[Dict[str, Any]] = []
         self.max_capacity = max_capacity
-        self.load()
+        self._loaded = False
+        if not lazy:
+            self.load()
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self.load()
 
     def score_experience(self, exp: Dict[str, Any]) -> float:
         """
@@ -37,6 +45,7 @@ class StrategyStore:
         return (success_weight * success) + (latency_weight * latency) + (stability_weight * consistency)
 
     def add(self, strategy: Dict[str, Any]):
+        self._ensure_loaded()
         strategy["id"] = str(uuid.uuid4())[:8]
         strategy["success_rate"] = 1.0
         strategy["executions"] = 1
@@ -48,12 +57,13 @@ class StrategyStore:
         self.strategies.append(strategy)
         self.cleanup()
         self.save()
-        print(f"[StrategyStore] Added new strategy: {strategy.get('strategy_type')}")
+        logger.debug("[StrategyStore] Added new strategy: %s", strategy.get("strategy_type"))
 
     def cleanup(self):
         """
         Part C — Top-K Memory
         """
+        self._ensure_loaded()
         if len(self.strategies) > self.max_capacity:
             # Sort by score ascending (lowest first) to drop them
             self.strategies.sort(key=lambda x: self.score_experience(x))
@@ -63,15 +73,18 @@ class StrategyStore:
         """
         Part G — Trusted Memory
         """
+        self._ensure_loaded()
         return [s for s in self.strategies if self.score_experience(s) >= 0.7 and s["executions"] > 2]
         
     def get_experimental_strategies(self) -> List[Dict[str, Any]]:
+        self._ensure_loaded()
         return [s for s in self.strategies if self.score_experience(s) < 0.7 or s["executions"] <= 2]
 
     def decay_old_knowledge(self):
         """
         Part E — Decay Old Knowledge
         """
+        self._ensure_loaded()
         now = time.time()
         threshold = 86400 * 7 # 7 days
         for s in self.strategies:
@@ -79,6 +92,7 @@ class StrategyStore:
                 s["weight"] *= 0.9
 
     def search(self, goal: str, top_k: int = 3) -> List[Dict[str, Any]]:
+        self._ensure_loaded()
         self.decay_old_knowledge()
         
         if not self.strategies:
@@ -97,6 +111,7 @@ class StrategyStore:
         return [s for s, sc in scored if sc > 0][:top_k]
 
     def update_strategy(self, strategy_id: str, success: bool, latency: float = 0.0, failed_step: str = None):
+        self._ensure_loaded()
         from aja.learning.exploration import exploration_controller
         exploration_controller.track_usage(strategy_id)
         exploration_controller.update_epsilon(success)
@@ -112,40 +127,43 @@ class StrategyStore:
                     s["weight"] += 0.1
                     # Part G — Discovery Bonus
                     if s["executions"] <= 2:
-                        print(f"[StrategyStore] Discovery Bonus! New strategy {strategy_id} succeeded.")
+                        logger.debug("[StrategyStore] Discovery Bonus! New strategy %s succeeded.", strategy_id)
                         s["weight"] += 0.3
                 else:
                     # Part F — Failure Feedback Loop
                     s["failures"] += 1
                     s["success_rate"] = ((s["success_rate"] * (s["executions"] - 1))) / s["executions"]
                     s["weight"] -= 0.2 # Penalty
-                    print(f"[StrategyStore] Marked strategy {strategy_id} as weak due to failure at: {failed_step}")
+                    logger.warning("[StrategyStore] Marked strategy %s as weak due to failure at: %s", strategy_id, failed_step)
                 
                 # Part B — Filtering Bad Knowledge
                 if s["success_rate"] < 0.6 and s["executions"] > 3:
-                    print(f"[StrategyStore] Discarding bad strategy {strategy_id} (success rate: {s['success_rate']})")
+                    logger.warning("[StrategyStore] Discarding bad strategy %s (success rate: %s)", strategy_id, s["success_rate"])
                     self.strategies.remove(s)
                 
                 self.save()
                 break
 
     def load(self):
-        if STRATEGY_FILE.exists():
+        strategy_file = _strategy_file()
+        self._loaded = True
+        if strategy_file.exists():
             try:
-                with STRATEGY_FILE.open("r", encoding="utf-8") as f:
+                with strategy_file.open("r", encoding="utf-8") as f:
                     self.strategies = json.load(f)
             except Exception:
-                logger.exception("Failed to load strategies from %s", STRATEGY_FILE)
+                logger.exception("Failed to load strategies from %s", strategy_file)
 
     def save(self):
+        strategy_file = _strategy_file()
         try:
-            STRATEGY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with STRATEGY_FILE.open("w", encoding="utf-8") as f:
+            strategy_file.parent.mkdir(parents=True, exist_ok=True)
+            with strategy_file.open("w", encoding="utf-8") as f:
                 json.dump(self.strategies, f, indent=2)
         except Exception:
-            logger.exception("Failed to save strategies to %s", STRATEGY_FILE)
+            logger.exception("Failed to save strategies to %s", strategy_file)
 
-strategy_store = StrategyStore()
+strategy_store = StrategyStore(lazy=True)
 
 def extract_strategy(goal: str, plan: Any, result: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -186,7 +204,7 @@ Return ONLY JSON:
             raw = raw.split("```")[1].split("```")[0].strip()
         return json.loads(raw)
     except Exception as e:
-        print(f"[StrategyExtractor] Error: {e}")
+        logger.warning("[StrategyExtractor] Error: %s", e)
         return None
 
 def process_strategy_learning(goal: str, plan: Any, result: Dict[str, Any]):

@@ -9,16 +9,17 @@ The TokenManager class provides get_token(), invalidate(), and status properties
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import tempfile
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
-import contextlib
+from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +110,7 @@ class TokenManager:
         self._in_memory_cache: Optional[TokenData] = None
         self._generation: int = 0
         self._state_lock = threading.Lock()
-        self._lock: Optional[asyncio.Lock] = None
-        self._lock_event_loop_id: Optional[int] = None
+        self._loop_locks: Dict[int, Tuple[weakref.ref, asyncio.Lock]] = {}
 
         # Attempt to load from disk on initialization (read-through cache)
         self._load_from_disk()
@@ -118,8 +118,9 @@ class TokenManager:
     def _get_lock(self) -> asyncio.Lock:
         """Get or create an asyncio.Lock bound to the current running event loop.
 
-        Ensures that each event loop gets its own lock instance to avoid
-        cross-loop issues. Uses double-check pattern internally via the caller.
+        Stores per-loop locks in a dict guarded by ``_state_lock`` and prunes
+        dead/closed loops so concurrent threads using separate loops never
+        overwrite each other's lock slot.
 
         Returns:
             An asyncio.Lock instance associated with the current event loop.
@@ -131,13 +132,34 @@ class TokenManager:
             raise RuntimeError("No running event loop. Call get_token() from an async context.") from exc
 
         loop_id = id(loop)
+        with self._state_lock:
+            for existing_id, (loop_ref, _lock) in list(self._loop_locks.items()):
+                owner = loop_ref()
+                if owner is None or owner.is_closed():
+                    self._loop_locks.pop(existing_id, None)
 
-        if self._lock is None or self._lock_event_loop_id != loop_id:
-            # Create a new lock for this event loop
-            self._lock = asyncio.Lock()
-            self._lock_event_loop_id = loop_id
+            entry = self._loop_locks.get(loop_id)
+            if entry is not None:
+                loop_ref, lock = entry
+                if loop_ref() is loop and not loop.is_closed():
+                    return lock
 
-        return self._lock
+            lock = asyncio.Lock()
+            self._loop_locks[loop_id] = (weakref.ref(loop), lock)
+            return lock
+
+    @property
+    def _lock(self) -> Optional[asyncio.Lock]:
+        """Read-only view of the lock for the current running event loop, if created."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        with self._state_lock:
+            entry = self._loop_locks.get(id(loop))
+            if entry is not None and entry[0]() is loop and not loop.is_closed():
+                return entry[1]
+            return None
 
     def _load_from_disk(self) -> Optional[TokenData]:
         """Attempt to read a token from the disk cache.
@@ -201,6 +223,13 @@ class TokenManager:
                         json.dump(token_data.to_dict(), tmp_file, indent=2)
                         tmp_file.flush()
                         os.fsync(tmp_file.fileno())
+
+                    try:
+                        from aja_copilot.auth import _restrict_file_acl
+
+                        _restrict_file_acl(tmp_path)
+                    except ImportError:
+                        pass
 
                     # Guard final publication against concurrent invalidate()
                     with self._state_lock:

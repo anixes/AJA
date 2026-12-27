@@ -5,7 +5,7 @@ Extracted from api/bridge.py so the scoring logic is testable and reusable
 independently of the FastAPI app.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict
 
 if TYPE_CHECKING:
@@ -59,13 +59,21 @@ def _days_until(due_date_str: str | None) -> float | None:
     """Return signed days until due_date_str. Negative means overdue."""
     if not due_date_str:
         return None
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S%z"):
-        try:
-            due = datetime.strptime(due_date_str[:19], fmt[: len(due_date_str[:19])])
-            return (due - datetime.now()).total_seconds() / 86400
-        except ValueError:
-            continue
-    return None
+    raw = due_date_str.strip()
+    if not raw:
+        return None
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        due = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if due.tzinfo is not None and due.utcoffset() is not None:
+        now = datetime.now(timezone.utc)
+        due = due.astimezone(timezone.utc)
+    else:
+        now = datetime.now()
+    return (due - now).total_seconds() / 86400
 
 
 def _stakeholder_weight(task: dict) -> int:

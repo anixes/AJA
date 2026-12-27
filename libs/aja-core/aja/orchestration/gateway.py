@@ -278,7 +278,11 @@ class LLMGateway:
             self._session = None
         if getattr(self, "_owns_cached_openai_client", False):
             self._owns_cached_openai_client = False
-            await aclose_cached_client(self.base_url, self.api_key)
+            await aclose_cached_client(
+                self.base_url,
+                self.api_key,
+                extra_headers=self.extra_headers,
+            )
 
     async def close(self) -> None:
         """Alias for aclose() to support standard closing conventions."""
@@ -450,6 +454,7 @@ class LLMGateway:
                     session_getter=self._get_session,
                     client_getter=self._get_openai_client,
                     backoff_sleep_func=_backoff_sleep,
+                    extra_headers=dict(self.extra_headers),
                     **extra_kw,
                 )
             except TypeError:

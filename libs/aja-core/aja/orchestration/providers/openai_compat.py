@@ -122,6 +122,7 @@ class OpenAICompatAdapter:
         base_url: str = "",
         client_getter: Any = None,
         backoff_sleep_func: Any = None,
+        extra_headers: Optional[Dict[str, str]] = None,
         **kwargs,
     ):
         self.provider_name = (provider or "openai").lower()
@@ -141,6 +142,7 @@ class OpenAICompatAdapter:
             raise ValueError(
                 f"Unknown provider '{provider}'. Please provide a base_url for custom endpoints."
             )
+        self.extra_headers: Dict[str, str] = dict(extra_headers or {})
         self.api_key = self._resolve_api_key(api_key)
         self._client_getter = client_getter
         self._backoff_sleep_func = backoff_sleep_func
@@ -163,20 +165,23 @@ class OpenAICompatAdapter:
 
     # ---------------------------------------------------------------- client
 
-    def _get_client(self) -> "AsyncOpenAI":
-        """Loop-aware lazy AsyncOpenAI client (recreated across event loops)."""
-        if self._client_getter is not None:
-            return self._client_getter()
+    def _effective_client_headers(self) -> Dict[str, str]:
         extra_headers = {
             "HTTP-Referer": "https://github.com/anixes/AJA",
             "X-Title": "AJA Swarm Toolkit",
         }
         extra_headers.update(getattr(self, "extra_headers", {}) or {})
+        return extra_headers
+
+    def _get_client(self) -> "AsyncOpenAI":
+        """Loop-aware lazy AsyncOpenAI client (recreated across event loops)."""
+        if self._client_getter is not None:
+            return self._client_getter()
         self._owns_cached_client = True
         return get_async_openai_client(
             base_url=self.base_url,
             api_key=self.api_key or PLACEHOLDER_API_KEY,
-            extra_headers=extra_headers,
+            extra_headers=self._effective_client_headers(),
             timeout=_llm_timeout_s(),
         )
 
@@ -601,6 +606,7 @@ class OpenAICompatAdapter:
                 await aclose_cached_client(
                     self.base_url,
                     self.api_key or PLACEHOLDER_API_KEY,
+                    extra_headers=self._effective_client_headers(),
                 )
             except Exception as exc:  # best-effort teardown
                 logger.debug("[%s] cached client close error: %s", self.provider, exc)

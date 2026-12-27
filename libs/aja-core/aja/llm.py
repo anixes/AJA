@@ -47,12 +47,19 @@ def _get_cached_provider_gateway(provider, api_key, base_url=None, extra_headers
     key_fragment = (
         hashlib.sha256((api_key or "").encode()).hexdigest()[:12] if api_key else ""
     )
-    cache_key = f"{provider}:{key_fragment}:{base_url or ''}"
+    headers_sig = ""
+    if extra_headers:
+        canonical_headers = json.dumps(
+            sorted((str(k), str(v)) for k, v in extra_headers.items()),
+            separators=(",", ":"),
+        )
+        headers_sig = hashlib.sha256(canonical_headers.encode("utf-8")).hexdigest()[:12]
+    cache_key = f"{provider}:{key_fragment}:{base_url or ''}:{headers_sig}"
     gw = _provider_gateway_cache.get(cache_key)
     if gw is None:
         if len(_provider_gateway_cache) >= _PROVIDER_GATEWAY_CACHE_MAX:
             _provider_gateway_cache.pop(next(iter(_provider_gateway_cache)))
-        kwargs = {"extra_headers": extra_headers} if extra_headers else {}
+        kwargs = {"extra_headers": dict(extra_headers)} if extra_headers else {}
         gw = LLMGateway(
             provider=provider, api_key=api_key or "", base_url=base_url, **kwargs
         )
