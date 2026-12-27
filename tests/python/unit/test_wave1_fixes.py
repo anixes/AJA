@@ -490,17 +490,29 @@ def test_goal_engine_execute_goal_honest_states():
 
 def test_goal_engine_execute_goal_inside_running_loop_failure_replan(monkeypatch):
     """execute_goal works inside an active event loop when SwarmEngine fails and triggers retry/replan."""
+    import aja.goals.goal_engine as goal_engine_mod
     import aja.orchestration.swarm as swarm_mod
     from aja.goals.goal_engine import Goal, GoalEngine
     from aja.planning.models import PlanGraph, PlanNode
 
-    calls = {"exec": 0}
+    calls = {"exec": 0, "verify": 0}
+
+    def fake_verify(plan, state):
+        calls["verify"] += 1
+        return {
+            "valid": True,
+            "missing_preconditions": [],
+            "conflicts": [],
+            "state_consistency": 1.0,
+            "risk_score": 0.0,
+        }
 
     class FailingSwarm:
         async def execute_direct(self, task_str):
             calls["exec"] += 1
             raise RuntimeError("boom")
 
+    monkeypatch.setattr(goal_engine_mod, "verify_plan", fake_verify)
     monkeypatch.setattr(swarm_mod, "SwarmEngine", FailingSwarm)
 
     engine = GoalEngine.__new__(GoalEngine)
