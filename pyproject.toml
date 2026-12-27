@@ -42,7 +42,7 @@ dependencies = [
     "croniter",
     "platformdirs",
     "pandas>=2.0",
-    "mcp",
+    "mcp>=1,<2",
     "filelock>=3.12",
     "keyring>=25.0",
     "pyyaml>=6.0"
