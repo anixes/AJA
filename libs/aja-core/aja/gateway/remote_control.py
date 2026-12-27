@@ -51,6 +51,8 @@ async def _run_local_direct_loop(
                 working_history.append({"role": role, "content": str(c)})
     working_history.append({"role": "user", "content": f"Please execute this task directly: {objective}"})
 
+    from aja.config import CONFIG
+
     outcome = await run_direct_loop(
         objective,
         gateway=gw,
@@ -65,6 +67,7 @@ async def _run_local_direct_loop(
         interactive=True,
         hooks=hooks,
         trace_id_fn=lambda: trace_id,
+        settings=CONFIG.swarm_settings,
     )
 
     if outcome and outcome.get("result"):

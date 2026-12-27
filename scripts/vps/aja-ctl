@@ -54,7 +54,7 @@ case "$CMD" in
         echo ""
         echo -e "${BLUE}Running AJA Health Checks:${NC}"
         if [[ -x "$INSTALL_DIR/venv/bin/aja" ]]; then
-            sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/aja" doctor || true
+            sudo -u "$AJA_USER" env AJA_DATA_DIR="$INSTALL_DIR/.data" "$INSTALL_DIR/venv/bin/aja" doctor || true
         fi
         ;;
     logs)
@@ -62,7 +62,7 @@ case "$CMD" in
         sudo journalctl -u "$SERVICE_NAME" -f -n 50
         ;;
     doctor)
-        sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/aja" doctor
+        sudo -u "$AJA_USER" env AJA_DATA_DIR="$INSTALL_DIR/.data" "$INSTALL_DIR/venv/bin/aja" doctor
         ;;
     update)
         echo -e "${BLUE}Updating AJA repository and dependencies...${NC}"
@@ -70,7 +70,7 @@ case "$CMD" in
         sudo -u "$AJA_USER" git fetch origin
         sudo -u "$AJA_USER" git pull || true
         AJA_HOME="$(getent passwd "$AJA_USER" | cut -d: -f6 || echo "$INSTALL_DIR")"
-        sudo -u "$AJA_USER" env PATH="${AJA_HOME}/.cargo/bin:${INSTALL_DIR}/.cargo/bin:$PATH" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[all]"
+        sudo -u "$AJA_USER" env PATH="${AJA_HOME}/.cargo/bin:${INSTALL_DIR}/.cargo/bin:$PATH" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[vps,copilot]"
         echo -e "${BLUE}Restarting service...${NC}"
         sudo systemctl restart "$SERVICE_NAME"
         echo -e "${GREEN}AJA updated and restarted successfully.${NC}"

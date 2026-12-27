@@ -863,7 +863,7 @@ class AJATuiApp(App):
         if fn is not None:
             fn()
             return
-        if action in ("doctor", "status"):
+        if action in ("doctor", "status", "mcp", "local", "briefing", "reminders"):
             await self.execute_slash_command(f"/{action}")
 
     async def execute_slash_command(self, prompt: str) -> bool:
@@ -936,7 +936,88 @@ class AJATuiApp(App):
         if cmd == "/doctor":
             await self._run_quick_doctor()
             return True
+        if cmd == "/mcp":
+            await self._show_mcp_status()
+            return True
+        if cmd == "/local":
+            await self._show_local_status()
+            return True
+        if cmd == "/briefing":
+            await self._show_briefing(arg)
+            return True
+        if cmd == "/reminders":
+            await self._show_reminders()
+            return True
         return False
+
+    async def _show_mcp_status(self) -> None:
+        from aja.api.mcp_client import get_default_mcp_manager
+
+        manager = get_default_mcp_manager()
+        servers = manager.get_status()
+        lines = [f"[bold {COLOR_INFO}]MCP Servers[/] ({len(servers)} configured, {len(manager.tools)} tools)"]
+        if not servers:
+            lines.append("  [dim]No MCP servers configured.[/]")
+        else:
+            for srv in servers:
+                sid = escape(str(srv.get("id") or srv.get("server_id") or "?"))
+                state = escape(str(srv.get("status") or ("connected" if srv.get("connected") else "disconnected")))
+                tool_count = srv.get("tool_count", 0)
+                lines.append(f"  • {sid}: {state} ({tool_count} tools)")
+        self.conversation_viewport.add_system_message("\n".join(lines))
+
+    async def _show_local_status(self) -> None:
+        import asyncio
+        from aja.models.local_manager import LocalModelManager
+
+        engines = await asyncio.to_thread(LocalModelManager.probe_engines)
+        active = await asyncio.to_thread(LocalModelManager.get_active_model)
+        lines = [
+            f"[bold {COLOR_INFO}]Local LLM Backends[/]",
+            f"  Mode:   {escape(str(active.get('mode', 'hybrid')))}",
+            f"  Active: {escape(str(active.get('active_model', 'unknown')))}",
+        ]
+        for name, info in engines.items():
+            running = getattr(info, "running", False)
+            badge = f"[bold {COLOR_SUCCESS}]running[/]" if running else "[dim]offline[/]"
+            lines.append(f"  • {escape(name)}: {badge}")
+        self.conversation_viewport.add_system_message("\n".join(lines))
+
+    async def _show_briefing(self, arg: str = "") -> None:
+        import asyncio
+        from aja.assistant.briefing import compose_briefing
+
+        include_news = "no-news" not in arg.lower()
+        try:
+            text = await asyncio.to_thread(compose_briefing, include_news=include_news)
+        except Exception as exc:
+            text = f"Briefing unavailable: {exc}"
+        self.conversation_viewport.add_system_message(
+            f"[bold {COLOR_INFO}]Daily Briefing[/]\n{escape(str(text))}"
+        )
+
+    async def _show_reminders(self) -> None:
+        import asyncio
+        from aja.scheduler.cron_scheduler import CronScheduler
+
+        try:
+            jobs = await asyncio.to_thread(lambda: CronScheduler().list_jobs())
+        except Exception as exc:
+            self.conversation_viewport.add_system_message(
+                f"[bold {COLOR_INFO}]Reminders[/]\n  [dim]Unavailable: {escape(str(exc))}[/]"
+            )
+            return
+        lines = [f"[bold {COLOR_INFO}]Scheduled Reminders & Jobs[/] ({len(jobs)})"]
+        if not jobs:
+            lines.append("  [dim]No scheduled reminders or jobs.[/]")
+        else:
+            for job in jobs[:15]:
+                jid = escape(str(job.get("job_id") or job.get("id") or "?"))
+                goal = escape(str(job.get("goal") or job.get("name") or ""))
+                status = escape(str(job.get("status") or "scheduled"))
+                sched = escape(str(job.get("schedule_expr") or job.get("next_run_at") or job.get("cron_expr") or "-"))
+                lines.append(f"  • [{status}] {jid}: {goal} (schedule: {sched})")
+        self.conversation_viewport.add_system_message("\n".join(lines))
 
     async def _run_quick_doctor(self) -> None:
         from aja.interface.tui_widgets.model_catalog import detect_provider_ready

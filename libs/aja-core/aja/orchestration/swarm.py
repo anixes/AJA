@@ -135,6 +135,7 @@ class SwarmEngine:
         # direct_loop.py. The adapter owns all OS machinery (telemetry journal,
         # activity context, executor/registry construction) — the loop itself
         # constructs nothing and touches no disk.
+        from aja.config import CONFIG
         from aja.orchestration.direct_loop import run_direct_loop
 
         outcome = await run_direct_loop(
@@ -152,6 +153,7 @@ class SwarmEngine:
             interactive=interactive,
             presenter=self.presenter,
             console=console,
+            settings=CONFIG.swarm_settings,
         )
 
         # Preserve the exact legacy return contract: structured dict only when

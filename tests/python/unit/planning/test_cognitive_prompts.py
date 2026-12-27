@@ -105,7 +105,15 @@ def test_windows_runtime_guidance_included_on_nt_even_with_semantic_summary(monk
     import sys
     import aja.cognitive.prompts as prompts_mod
 
-    monkeypatch.setattr(prompts_mod.os, "name", "nt")
+    # Capture the Windows runtime hint while os.name is patched to "nt",
+    # then restore os.name before calling build_system_prompt() so Linux
+    # pathlib.Path.home() does not fail with RuntimeError.
+    with monkeypatch.context() as m:
+        m.setattr(prompts_mod.os, "name", "nt")
+        nt_hint = prompts_mod._os_runtime_hint()
+    assert nt_hint is not None
+
+    monkeypatch.setattr(prompts_mod, "_os_runtime_hint", lambda: nt_hint)
     prompt = build_system_prompt(semantic_summary="## Host Environment Facts\n- custom summary")
     assert "## Windows Runtime Guidance" in prompt
     assert "wmic" in prompt

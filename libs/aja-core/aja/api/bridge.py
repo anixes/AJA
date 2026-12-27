@@ -1466,48 +1466,15 @@ async def post_telegram_command(request: Request):
 
 
 @app.post("/telegram/webhook")
-async def telegram_webhook(
-    request: Request, x_telegram_bot_api_secret_token: str | None = Header(default=None)
-):
-    """Telegram Bot API webhook entrypoint."""
-    ensure_telegram_secret(x_telegram_bot_api_secret_token)
-    update = await request.json()
-    message = get_telegram_message(update)
-    chat = message.get("chat") or {}
-    sender = message.get("from") or {}
-    chat_id = chat.get("id")
-    user_id = sender.get("id")
-    text = message.get("text")
-
-    if not chat_id or not user_id:
-        return {"ok": True, "ignored": "non-message update"}
-
-    if not text:
-        append_telegram_history(
-            {"user_id": user_id, "chat_id": chat_id, "decision": "ignored_non_text"}
-        )
-        await send_telegram_message(
-            chat_id, "Text commands only for now. Send /help for the allowlist."
-        )
-        return {"ok": True}
-
-    if not is_user_authorized("telegram", user_id):
-        append_telegram_history(
-            {
-                "user_id": user_id,
-                "chat_id": chat_id,
-                "command": text,
-                "decision": "unauthorized",
-            }
-        )
-        await send_telegram_message(
-            chat_id, "Access denied: this Telegram user is not whitelisted for AJA."
-        )
-        return {"ok": True}
-
-    reply = await execute_telegram_command(text, int(user_id), chat_id)
-    await send_telegram_message(chat_id, reply)
-    return {"ok": True}
+async def telegram_webhook():
+    """Deprecated legacy Telegram webhook entrypoint (use Telegram polling)."""
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Deprecated: /telegram/webhook has been retired. "
+            "Use the Telegram polling adapter (`aja serve`) or /telegram/command."
+        ),
+    )
 
 
 @app.get("/diff", dependencies=[Depends(verify_token)])
@@ -1547,10 +1514,103 @@ def get_git_history():
         return {"commits": []}
 
 
+def _format_approval_row(row: dict) -> dict:
+    """Serialize an approval row into snake_case fields expected by app.js."""
+    meta = {}
+    raw_meta = row.get("metadata_json")
+    if isinstance(raw_meta, str) and raw_meta.strip():
+        try:
+            parsed = json.loads(raw_meta)
+            if isinstance(parsed, dict):
+                meta = parsed
+        except (json.JSONDecodeError, ValueError):
+            meta = {}
+    elif isinstance(raw_meta, dict):
+        meta = raw_meta
+
+    def _pick(*keys, default=None):
+        for k in keys:
+            val = row.get(k)
+            if val is not None:
+                return val
+            val = meta.get(k)
+            if val is not None:
+                return val
+        return default
+
+    approval_id = _pick("approval_id", "id", default="")
+    command = _pick(
+        "command", "command_preview", "commandPreview", "description", "action", default=""
+    )
+    action = _pick("action", "command", "description", default=command)
+    reasons = _pick("reasons", default=None)
+    reason = _pick(
+        "reason", "operator_reason", "operatorReason", "description", default=""
+    )
+    if not reason and isinstance(reasons, list) and reasons:
+        reason = ", ".join(str(r) for r in reasons)
+
+    return {
+        "id": approval_id,
+        "approval_id": approval_id,
+        "status": _pick("status", default="pending"),
+        "risk_level": _pick("risk_level", "riskLevel", "level", default="HIGH"),
+        "action": action,
+        "command": command,
+        "command_preview": _pick(
+            "command_preview", "commandPreview", "command", default=command
+        ),
+        "reason": reason,
+        "reasons": reasons if isinstance(reasons, list) else ([reason] if reason else []),
+        "requester_source": _pick("requester_source", "requesterSource", default=""),
+        "expires_at": _pick("expires_at", "expiresAt", default=None),
+        "created_at": _pick("created_at", "createdAt", default=None),
+    }
+
+
+async def _read_optional_approval_id(request: Request) -> Optional[str]:
+    """Extract optional approval id/approval_id from a POST JSON body.
+
+    Empty/whitespace bodies and JSON objects without id/approval_id return None
+    (preserving the zero-body fallback to the active pendingApproval). Malformed
+    JSON, non-object payloads, or explicit invalid/empty id values raise 400 so
+    a broken request can never silently approve/deny a different command.
+    """
+    raw = await request.body()
+    if not raw or not raw.strip():
+        return None
+    try:
+        body = json.loads(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON body must be an object.")
+    has_id = "id" in body or "approval_id" in body
+    if not has_id:
+        return None
+    val = body.get("id") if "id" in body else body.get("approval_id")
+    if not isinstance(val, str) or not val.strip():
+        raise HTTPException(
+            status_code=400, detail="Approval 'id'/'approval_id' must be a non-empty string."
+        )
+    return val.strip()
+
+
 @app.get("/runtime/approvals", dependencies=[Depends(verify_token)])
 def get_pending_approval():
     state = load_runtime_state()
-    return {"pending": state.get("pendingApproval")}
+    approvals: list[dict] = []
+    try:
+        mem = get_aja_memory()
+        if hasattr(mem, "list_approvals"):
+            rows = mem.list_approvals(statuses=["pending"], limit=100)
+            approvals = [_format_approval_row(r) for r in rows if isinstance(r, dict)]
+    except Exception as exc:
+        logger.debug("Failed to list pending approvals from memory: %s", exc)
+    pending = state.get("pendingApproval")
+    if not approvals and isinstance(pending, dict):
+        approvals = [_format_approval_row(pending)]
+    return {"approvals": approvals, "pending": pending}
 
 
 @app.get("/runtime/events", dependencies=[Depends(verify_token)])
@@ -1588,37 +1648,49 @@ async def runtime_stream(request: Request):
 
 
 @app.post("/runtime/approve", dependencies=[Depends(verify_token)])
-async def approve_pending():
+async def approve_pending(request: Request):
+    requested_id = await _read_optional_approval_id(request)
     state = await asyncio.to_thread(load_runtime_state)
     pending = state.get("pendingApproval")
-    if not pending:
+    target_id = requested_id or (pending.get("id") if pending else None)
+    if not target_id:
         raise HTTPException(status_code=404, detail="There is no pending approval.")
-    result = await approve_runtime_approval(pending.get("id"))
+    result = await approve_runtime_approval(target_id)
     if not result["ok"]:
         raise HTTPException(status_code=400, detail=result["message"])
-    if pending.get("requesterSource") == "Telegram":
+    if (
+        pending
+        and pending.get("id") == target_id
+        and pending.get("requesterSource") == "Telegram"
+    ):
         chat_id = (pending.get("telegram") or {}).get("chatId")
         if chat_id:
             await send_telegram_message(
-                chat_id, f"Dashboard approved {pending.get('id')}.\n{result['message']}"
+                chat_id, f"Dashboard approved {target_id}.\n{result['message']}"
             )
     return result
 
 
 @app.post("/runtime/deny", dependencies=[Depends(verify_token)])
-async def deny_pending():
+async def deny_pending(request: Request):
+    requested_id = await _read_optional_approval_id(request)
     state = await asyncio.to_thread(load_runtime_state)
     pending = state.get("pendingApproval")
-    if not pending:
+    target_id = requested_id or (pending.get("id") if pending else None)
+    if not target_id:
         raise HTTPException(status_code=404, detail="There is no pending approval.")
-    result = await asyncio.to_thread(reject_runtime_approval, pending.get("id"))
+    result = await asyncio.to_thread(reject_runtime_approval, target_id)
     if not result["ok"]:
         raise HTTPException(status_code=400, detail=result["message"])
-    if pending.get("requesterSource") == "Telegram":
+    if (
+        pending
+        and pending.get("id") == target_id
+        and pending.get("requesterSource") == "Telegram"
+    ):
         chat_id = (pending.get("telegram") or {}).get("chatId")
         if chat_id:
             await send_telegram_message(
-                chat_id, f"Dashboard rejected {pending.get('id')}."
+                chat_id, f"Dashboard rejected {target_id}."
             )
     return result
 

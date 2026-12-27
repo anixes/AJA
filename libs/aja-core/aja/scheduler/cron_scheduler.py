@@ -230,12 +230,14 @@ class CronScheduler:
         check_interval: float = 1.0,
         store: Optional[RuntimeTaskStore] = None,
         event_sink: Optional[RuntimeEventSink] = None,
+        deliver_fn: Optional[Any] = None,
     ):
         self.check_interval = check_interval
         self._running = False
         self._task = None
         self.store = store or LanceRuntimeTaskStore()
         self.event_sink = event_sink or LanceRuntimeEventSink()
+        self._deliver_fn = deliver_fn
         self._execution_tasks: Dict[str, asyncio.Task] = {}
         self._running_jobs: set[str] = set()
         self._tick: int = 0
@@ -472,29 +474,37 @@ class CronScheduler:
                 metadata={"job_id": job_id, "run_id": run_id},
             )
 
-            # Lightweight briefing jobs run fully in-process (no SwarmEngine,
-            # no timeout needed) — see aja.assistant.briefing.register_briefing_jobs.
+            # Lightweight briefing and workflow jobs run fully in-process
+            # (no SwarmEngine, no timeout needed).
             # Store read offloaded: LanceDB IO must never run on the loop.
-            try:
-                job_meta = await asyncio.to_thread(self._read_job_meta, job_id)
-            except Exception:
-                job_meta = {}
-            if not isinstance(job_meta, dict):
-                job_meta = {}
-            if job_meta.get("briefing"):
-                await self._execute_briefing_job(job_id, goal)
-                return
-
-            from aja.orchestration.swarm import SwarmEngine
-            from aja.config import CONFIG
-
-            engine = SwarmEngine()
-            timeout_s = get_job_timeout()
-            is_research = is_research_goal(goal, meta=job_meta)
-
             report: Optional[str] = None
+            timeout_s = get_job_timeout()
+            handled_in_process = False
 
             try:
+                try:
+                    job_meta = await asyncio.to_thread(self._read_job_meta, job_id)
+                except Exception:
+                    job_meta = {}
+                if not isinstance(job_meta, dict):
+                    job_meta = {}
+                if job_meta.get("briefing"):
+                    handled_in_process = True
+                    await self._execute_briefing_job(job_id, goal)
+                    return
+                if job_meta.get("workflow_name"):
+                    handled_in_process = True
+                    await self._execute_workflow_job(
+                        job_id, str(job_meta["workflow_name"]), job_meta
+                    )
+                    return
+
+                from aja.orchestration.swarm import SwarmEngine
+                from aja.config import CONFIG
+
+                engine = SwarmEngine()
+                is_research = is_research_goal(goal, meta=job_meta)
+
                 # Enforce the hard interrupt limit (AJA_JOB_TIMEOUT_S, default 600s)
                 if CONFIG.swarm_settings.direct_execution:
                     if is_research:
@@ -550,16 +560,17 @@ class CronScheduler:
                 self._running_jobs.discard(job_id)
                 self._execution_tasks.pop(job_id, None)
 
-                def _finalize(meta: Dict[str, Any]) -> None:
-                    meta.pop("active_run_id", None)
-                    meta.pop("active_trace_id", None)
-                    if report:
-                        meta["last_report"] = report
+                if not handled_in_process:
+                    def _finalize(meta: Dict[str, Any]) -> None:
+                        meta.pop("active_run_id", None)
+                        meta.pop("active_trace_id", None)
+                        if report:
+                            meta["last_report"] = report
 
-                # Store read-modify-write (+ its internal retry sleep) is
-                # blocking; run it in a worker thread. Ordering vs the report
-                # delivery above is preserved: sequential awaits, same task.
-                await asyncio.to_thread(self._mutate_job_meta, job_id, _finalize)
+                    # Store read-modify-write (+ its internal retry sleep) is
+                    # blocking; run it in a worker thread. Ordering vs the report
+                    # delivery above is preserved: sequential awaits, same task.
+                    await asyncio.to_thread(self._mutate_job_meta, job_id, _finalize)
 
     def _read_job_meta(self, job_id: str) -> Dict[str, Any]:
         """Safely reads a job's persistent metadata dict ({} on any failure)."""
@@ -621,6 +632,59 @@ class CronScheduler:
                 f"Briefing job error: {e}",
                 level="error",
                 metadata={"job_id": job_id},
+            )
+        finally:
+            await asyncio.to_thread(self._clear_run_metadata, job_id)
+
+    async def _execute_workflow_job(
+        self,
+        job_id: str,
+        workflow_name: str,
+        job_meta: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Runs a scheduled workflow from DATA_DIR/workflows in-process."""
+        logger.info("Executing scheduled workflow job %s: '%s'", job_id, workflow_name)
+        try:
+            from aja.automation.context import WorkflowContext
+            from aja.automation.workflow import execute_workflow, load_workflows
+            from aja.config import DATA_DIR
+            from aja.llm import get_gateway, resolve_active_model_string
+            from aja.orchestration.tools.native import NativeToolRegistry
+
+            workflows_dir = DATA_DIR / "workflows"
+            workflows = await asyncio.to_thread(load_workflows, workflows_dir)
+            wf = next((w for w in workflows if w.name == workflow_name), None)
+            if wf is None:
+                msg = f"Workflow '{workflow_name}' not found in {workflows_dir}"
+                logger.error(msg)
+                self._emit_event(
+                    "SCHEDULER_JOB_ERROR",
+                    msg,
+                    level="error",
+                    metadata={"job_id": job_id, "workflow_name": workflow_name},
+                )
+                return
+
+            model_str = resolve_active_model_string()
+            ctx = WorkflowContext(
+                tools_registry=NativeToolRegistry(),
+                gateway=get_gateway(model_str),
+                deliver_fn=self._deliver_fn,
+                model=model_str,
+            )
+            await execute_workflow(wf, ctx)
+            self._emit_event(
+                "SCHEDULER_JOB_SUCCESS",
+                f"Workflow completed: {workflow_name}",
+                metadata={"job_id": job_id, "workflow_name": workflow_name},
+            )
+        except Exception as e:
+            logger.exception("Workflow job '%s' failed: %s", workflow_name, e)
+            self._emit_event(
+                "SCHEDULER_JOB_ERROR",
+                f"Workflow job error: {e}",
+                level="error",
+                metadata={"job_id": job_id, "workflow_name": workflow_name},
             )
         finally:
             await asyncio.to_thread(self._clear_run_metadata, job_id)

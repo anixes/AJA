@@ -174,6 +174,8 @@ def cmd_run(
                     except Exception as e:
                         console.print(f"[dim]Plan gate skipped: {e}[/dim]")
 
+            from aja.config import CONFIG
+
             outcome = await run_direct_loop(
                 objective=objective,
                 gateway=gateway,
@@ -186,6 +188,7 @@ def cmd_run(
                 plan_path=plan_file,
                 use_plan=bool(plan_file),
                 console=console,
+                settings=CONFIG.swarm_settings,
             )
         finally:
             if mcp_boot_task is not None and not mcp_boot_task.done():

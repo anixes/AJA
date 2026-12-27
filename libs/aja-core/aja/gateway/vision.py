@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import logging
+import mimetypes
 import os
 import uuid
 import httpx
@@ -66,6 +68,10 @@ class VisionBridge:
                 return await res
             return str(res)
         elif hasattr(self.gateway, "chat"):
+            norm_ext = ext if ext.startswith(".") else f".{ext}"
+            mime = mimetypes.guess_type(f"file{norm_ext}")[0] or "image/jpeg"
+            b64 = base64.b64encode(image_data).decode("ascii")
+            data_url = f"data:{mime};base64,{b64}"
             res = self.gateway.chat(
                 model="gemini-2.5-flash",
                 prompt=[
@@ -73,7 +79,7 @@ class VisionBridge:
                         "role": "user",
                         "content": [
                             {"type": "text", "text": "Describe this image in detail."},
-                            {"type": "image", "data": image_data},
+                            {"type": "image_url", "image_url": {"url": data_url}},
                         ],
                     }
                 ],

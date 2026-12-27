@@ -9,7 +9,7 @@ from aja.cognitive.specialists import CANONICAL_ROLES, SPECIALIST_CLASSES
 from aja.interface.tui_widgets.helpers import get_context_window
 from aja.interface.tui_widgets.model_catalog import CURATED_MODELS, list_model_entries
 from aja.orchestration.tools.native import NativeToolRegistry, desanitize_tool_name
-from aja.orchestration.tools.scoped import ScopedToolRegistry
+from aja.orchestration.tools.scoped import ScopedToolRegistry, is_tool_in_scope
 
 VERIFIED_COPILOT_MODELS = (
     "copilot:gpt-4.1",
@@ -92,12 +92,20 @@ def test_all_specialist_tools_exist_in_native_registry_and_schemas():
         if "*" in tools:
             continue
 
-        for tool_name in tools:
+        exact_tools = [t for t in tools if not t.endswith(".*")]
+        wildcard_tools = [t for t in tools if t.endswith(".*")]
+        for tool_name in exact_tools:
             assert tool_name in registered_tools, (
                 f"Specialist '{role}' ({spec.name}) declares unregistered tool '{tool_name}'"
             )
             assert tool_name in schema_names, (
                 f"Specialist '{role}' ({spec.name}) declares tool '{tool_name}' missing from schemas"
+            )
+        for pattern in wildcard_tools:
+            prefix = pattern[:-1]
+            sample_tool = f"{prefix}dummy.tool"
+            assert is_tool_in_scope(sample_tool, tools), (
+                f"Specialist '{role}' ({spec.name}) wildcard '{pattern}' does not match '{sample_tool}'"
             )
 
         scoped = ScopedToolRegistry(registry, tools)
@@ -105,7 +113,7 @@ def test_all_specialist_tools_exist_in_native_registry_and_schemas():
             desanitize_tool_name(s["function"]["name"])
             for s in scoped.get_schemas()
         }
-        missing = set(tools) - scoped_names
+        missing = set(exact_tools) - scoped_names
         assert not missing, (
             f"Specialist '{role}' ({spec.name}) tools dropped by ScopedToolRegistry: {sorted(missing)}"
         )
@@ -113,7 +121,7 @@ def test_all_specialist_tools_exist_in_native_registry_and_schemas():
             desanitize_tool_name(s["function"]["name"])
             for s in scoped.get_schemas(interactive=False)
         }
-        missing_non_interactive = set(tools) - scoped_non_interactive
+        missing_non_interactive = set(exact_tools) - scoped_non_interactive
         assert not missing_non_interactive, (
             f"Specialist '{role}' ({spec.name}) tools dropped when interactive=False: "
             f"{sorted(missing_non_interactive)}"

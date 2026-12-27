@@ -43,13 +43,8 @@ def llm_critique(plan: PlanGraph, state: dict) -> dict:
     Perform deep reasoning analysis using an LLM.
     Detect logical inconsistencies, hidden assumptions, etc.
     """
-    try:
-        from aja.llm import completion
-    except ImportError:
-        # Mock LLM completion for testing
-        def completion(prompt, system_prompt=""):
-            return '```json\n{"issues": [{"type": "hidden_assumption", "node": "n1", "detail": "Mocked LLM assumption detected"}], "severity": 2}\n```'
-    
+    from aja.llm import completion
+
     import json
     import re
     plan_json = json.dumps(plan.to_dict() if hasattr(plan, "to_dict") else str(plan))

@@ -7,7 +7,9 @@ The WorkflowContext provides tool execution, LLM calls, and delivery.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import inspect
 import logging
 import time
 from pathlib import Path
@@ -23,7 +25,7 @@ class WorkflowContext:
         self,
         tools_registry: Any = None,
         gateway: Any = None,
-        deliver_fn: Optional[Callable[[str], None]] = None,
+        deliver_fn: Optional[Callable[[str], Any]] = None,
         model: str = "",
         state: Optional[Dict[str, Any]] = None,
     ):
@@ -34,10 +36,14 @@ class WorkflowContext:
         self.state = state if state is not None else {}
 
     async def tool(self, name: str, **kwargs: Any) -> str:
-        """Executes a registered tool by name."""
+        """Executes a registered tool by name without blocking the event loop."""
         if self._tools is None:
             raise RuntimeError("No tools registry configured")
-        result = self._tools.execute(name, kwargs)
+        exec_async = getattr(self._tools, "execute_async", None)
+        if inspect.iscoroutinefunction(exec_async):
+            result = await exec_async(name, kwargs)
+        else:
+            result = await asyncio.to_thread(self._tools.execute, name, kwargs)
         return result if isinstance(result, str) else str(result)
 
     async def llm(self, prompt: str, system: str = "You are a helpful assistant.") -> str:
@@ -47,7 +53,11 @@ class WorkflowContext:
         return await self._gateway.chat(model=self.model, prompt=prompt, system=system)
 
     async def deliver(self, text: str) -> None:
-        """Publishes result on the event bus for platform delivery."""
+        """Invokes deliver_fn (if configured) and publishes on the event bus."""
+        if self._deliver_fn is not None:
+            res = self._deliver_fn(text)
+            if inspect.isawaitable(res):
+                await res
         from aja.runtime.event_bus import bus, EVENTS
 
         bus.publish(EVENTS["MISSION_COMPLETED"], {"message": text})

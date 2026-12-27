@@ -150,6 +150,8 @@ Output ONLY a valid JSON array of step objects with this exact structure:
             f"Acceptance Criteria: {', '.join(step.acceptance_criteria)}"
         )
 
+        from aja.config import CONFIG
+
         outcome = await run_direct_loop(
             step_objective,
             gateway=self.gateway,
@@ -161,6 +163,7 @@ Output ONLY a valid JSON array of step objects with this exact structure:
             session_history=session_history,
             console=console,
             dry_run=self.dry_run,
+            settings=CONFIG.swarm_settings,
         )
 
         step.result = outcome

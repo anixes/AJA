@@ -6,8 +6,5 @@
     delaycompress
     notifempty
     create 0640 aja aja
-    sharedscripts
-    postrotate
-        /bin/systemctl kill -s HUP aja.service >/dev/null 2>&1 || true
-    endscript
+    copytruncate
 }

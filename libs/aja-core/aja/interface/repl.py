@@ -296,6 +296,14 @@ class TerminalREPL:
         except Exception:  # best-effort: gateway falls back to its default model
             pass
 
+        loop_overrides = None
+        try:
+            from aja.config import CONFIG
+
+            loop_overrides = {"settings": CONFIG.swarm_settings}
+        except Exception:  # best-effort: direct loop falls back to defaults
+            pass
+
         gateway, tools_registry, executor = _resolve_production_stack(model=model)
 
         return ConversationCore(
@@ -305,6 +313,7 @@ class TerminalREPL:
             recall_fn=_recall,
             model=model,
             system_prompt=system_prompt,
+            loop_overrides=loop_overrides,
         )
 
     def _get_session(self) -> Any:

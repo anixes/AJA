@@ -299,32 +299,72 @@ class CommandRegistry:
         elif cmd == "eval":
             from aja.cli.commands.eval_cmd import cmd_eval
 
-            mode = next(
-                (
-                    a.split("=", 1)[1]
-                    for a in args[1:]
-                    if a.startswith("--mode=")
-                ),
-                None,
-            )
-            case = next(
-                (a for a in args[1:] if not a.startswith("--")),
-                None,
-            )
-            mission_id = next(
-                (a.split("=", 1)[1] for a in args[1:] if a.startswith("--mission=")),
-                None,
-            )
-            baseline = next(
-                (a.split("=", 1)[1] for a in args[1:] if a.startswith("--baseline=")),
-                None,
-            )
-            if baseline:
+            mode: Optional[str] = None
+            case: Optional[str] = None
+            mission_id: Optional[str] = None
+            baseline: Optional[str] = None
+            session_id: Optional[str] = None
+            positionals: List[str] = []
+
+            i = 1
+            while i < len(args):
+                arg = args[i]
+                if arg.startswith(("--mode=", "--mission=", "--baseline=", "--session=")):
+                    flag, val = arg.split("=", 1)
+                    val = val.strip()
+                    if not val:
+                        print_error(f"Flag '{flag}' requires a value.")
+                        sys.exit(2)
+                    if flag == "--mode":
+                        mode = val
+                    elif flag == "--mission":
+                        mission_id = val
+                    elif flag == "--baseline":
+                        baseline = val
+                    elif flag == "--session":
+                        session_id = val
+                    i += 1
+                elif arg in ("--mode", "--mission", "--baseline", "--session"):
+                    if i + 1 >= len(args) or args[i + 1].startswith("--") or not args[i + 1].strip():
+                        print_error(f"Flag '{arg}' requires a value.")
+                        sys.exit(2)
+                    val = args[i + 1].strip()
+                    if arg == "--mode":
+                        mode = val
+                    elif arg == "--mission":
+                        mission_id = val
+                    elif arg == "--baseline":
+                        baseline = val
+                    elif arg == "--session":
+                        session_id = val
+                    i += 2
+                elif not arg.startswith("--"):
+                    positionals.append(arg)
+                    i += 1
+                else:
+                    i += 1
+
+            # Explicit subcommand handling: `aja eval run|gate|list ...`
+            if positionals and positionals[0].lower() in ("run", "gate", "list"):
+                if mode is None:
+                    mode = positionals[0].lower()
+                positionals = positionals[1:]
+            if positionals:
+                case = positionals[0]
+
+            if mode == "gate" or (mode is None and baseline):
                 cmd_eval(mode="gate", baseline=baseline)
-            elif mode == "list" or not case:
+            elif mode == "list" or (
+                mode is None and not case and not mission_id and not session_id
+            ):
                 cmd_eval(mode="list")
             else:
-                cmd_eval(mode="run", case=case, mission_id=mission_id)
+                cmd_eval(
+                    mode="run",
+                    case=case,
+                    mission_id=mission_id,
+                    session_id=session_id,
+                )
 
         elif cmd == "pickup":
             # Internal-only: kept functional for fleet baton handover, hidden from help.

@@ -1,4 +1,3 @@
-from aja.config import DATA_DIR
 import json
 import logging
 import uuid
@@ -6,7 +5,6 @@ import re
 from typing import Dict, Any, List
 
 import aja.config
-from aja.llm import get_gateway_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +96,7 @@ class StrategyStore:
         scored.sort(key=lambda x: x[1], reverse=True)
         return [s for s, sc in scored if sc > 0][:top_k]
 
-    def update_strategy(self, strategy_id: str, success: bool, latency: float = 1.0, failed_step: str = None):
+    def update_strategy(self, strategy_id: str, success: bool, latency: float = 0.0, failed_step: str = None):
         from aja.learning.exploration import exploration_controller
         exploration_controller.track_usage(strategy_id)
         exploration_controller.update_epsilon(success)
@@ -202,7 +200,8 @@ def process_strategy_learning(goal: str, plan: Any, result: Dict[str, Any]):
             sims = strategy_store.search(goal, top_k=1)
             if sims and sims[0]["success_rate"] > 0.5:
                 # Update existing successful strategy weight
-                strategy_store.update_strategy(sims[0]["id"], True, latency=1.0) # Using 1.0 as dummy latency
+                measured_latency = float(result.get("latency", 0.0) or 0.0)
+                strategy_store.update_strategy(sims[0]["id"], True, latency=measured_latency)
             else:
                 strategy_store.add(strategy)
     else:

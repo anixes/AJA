@@ -136,6 +136,10 @@ COMMAND_REGISTRY: Tuple[CommandSpec, ...] = (
     CommandSpec("/clear",    "CORE",       "Clear Conversation Viewport","Reset visible timeline (keeps session)",  "Ctrl+L",   "clear"),
     CommandSpec("/doctor",   "SYSTEM",     "Run System Diagnostics",     "Quick environment & provider health",     "",         "doctor"),
     CommandSpec("/status",   "SYSTEM",     "Show Runtime Status",        "Workspace, model, tokens, and session",   "",         "status"),
+    CommandSpec("/mcp",      "SYSTEM",     "MCP Server Status",          "Inspect connected MCP servers & tools",   "",         "mcp"),
+    CommandSpec("/local",    "SYSTEM",     "Local LLM Backends",         "Probe Ollama / llama.cpp / LM Studio",    "",         "local"),
+    CommandSpec("/briefing", "ASSISTANT",  "Daily Briefing",             "Compose morning/evening summary",         "",         "briefing"),
+    CommandSpec("/reminders","ASSISTANT",  "List Reminders",             "View scheduled reminders and jobs",       "",         "reminders"),
     CommandSpec("/help",     "CORE",       "Show Keyboard Help",         "Open categorized shortcut cheat-sheet",   "Ctrl+X h", "help"),
     CommandSpec("/exit",     "CORE",       "Exit AJA OS Workspace",      "Quit the full-screen TUI",                "Ctrl+Q",   "exit"),
 )

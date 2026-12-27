@@ -197,7 +197,13 @@ def test_sync_supersedes_on_change(monkeypatch, tmp_path):
         return [payloads[idx]]
 
     monkeypatch.setattr(gcal_graph_sync, "list_events", fake_list)
-    graph = BiTemporalEntityGraph(db_path=tmp_path / "graph.db")
+    tick = {"t": 1_700_000_000.0}
+
+    def fake_clock() -> float:
+        tick["t"] += 1.0
+        return tick["t"]
+
+    graph = BiTemporalEntityGraph(db_path=tmp_path / "graph.db", clock=fake_clock)
 
     gcal_graph_sync.sync_to_graph(graph=graph)
     gcal_graph_sync.sync_to_graph(graph=graph)

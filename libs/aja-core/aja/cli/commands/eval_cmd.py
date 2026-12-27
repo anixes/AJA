@@ -8,7 +8,7 @@ and run baseline regression gates.
 from aja.interface.modern import console, print_error, print_info
 
 
-def cmd_eval(mode: str = "run", case=None, mission_id=None, baseline=None):
+def cmd_eval(mode: str = "run", case=None, mission_id=None, baseline=None, session_id=None):
     """
     `aja eval` entry point.
 
@@ -21,6 +21,9 @@ def cmd_eval(mode: str = "run", case=None, mission_id=None, baseline=None):
     from aja.evals.runner import run_case, run_regression_gate
 
     mode = (mode or "run").strip().lower()
+    if mode not in ("list", "gate", "run"):
+        print_error(f"Unknown eval mode '{mode}'. Expected one of: list, gate, run.")
+        raise SystemExit(2)
 
     if mode == "list":
         print_info("Available eval cases:")
@@ -52,19 +55,22 @@ def cmd_eval(mode: str = "run", case=None, mission_id=None, baseline=None):
             raise SystemExit(1)
         return
 
-    # Default: run a single case against a mission.
-    if not mission_id:
-        print_error("Usage: aja eval run <case> --mission <mission_id> | --baseline <path>")
+    # Default: run a single case against a mission or replay session.
+    if not mission_id and not session_id:
+        print_error(
+            "Usage: aja eval run <case> (--mission <mission_id> | --session <session_id>) | aja eval gate [--baseline <path>]"
+        )
         raise SystemExit(2)
 
     try:
-        result = run_case(case, mission_id=mission_id)
+        result = run_case(case, mission_id=mission_id, session_id=session_id)
     except KeyError as e:
         print_error(str(e))
         raise SystemExit(2) from e
 
     status = "[green]PASS[/]" if result.passed else "[red]FAIL[/]"
-    console.print(f"{status}  case=[cyan]{result.name}[/]  mission={mission_id}  score={result.score:.2f}")
+    target = f"session={session_id}" if session_id else f"mission={mission_id}"
+    console.print(f"{status}  case=[cyan]{result.name}[/]  {target}  score={result.score:.2f}")
     for failure in result.failures:
         console.print(f"  - {failure}")
     if not result.passed:

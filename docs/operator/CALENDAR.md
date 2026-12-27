@@ -79,6 +79,7 @@ graph_sync.sync_to_graph(days_ahead=7)
 graph_sync.events_between("2026-08-23T00:00:00Z", "2026-08-30T00:00:00Z")
 ```
 
-If `google-api-python-client` / `google-auth-oauthlib` are not installed,
+If `google-api-python-client` / `google-auth-oauthlib` are not installed
+(`pip install "aja[calendar]"` or `pip install -e ".[calendar]"`),
 calendar features degrade cleanly (`is_connected()` returns False;
 `get_service()` raises ImportError with an actionable message).

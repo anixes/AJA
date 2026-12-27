@@ -275,7 +275,7 @@ def get_service():
         raise ImportError(
             "Google Calendar support requires the optional dependencies "
             "'google-api-python-client' and 'google-auth-oauthlib'. "
-            "Install them to enable calendar features."
+            'Install them with: pip install "aja[calendar]"'
         )
 
     refresh_token = resolve_refresh_token()
@@ -329,13 +329,15 @@ def connect(interactive: bool = True) -> Dict[str, Any]:
     if not GOOGLE_LIBS_AVAILABLE:
         raise ImportError(
             "Google Calendar support requires the optional dependencies "
-            "'google-api-python-client' and 'google-auth-oauthlib'."
+            "'google-api-python-client' and 'google-auth-oauthlib'. "
+            'Install them with: pip install "aja[calendar]"'
         )
     try:
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError as exc:
         raise ImportError(
-            "'google-auth-oauthlib' is required for the connect flow."
+            "'google-auth-oauthlib' is required for the connect flow. "
+            'Install it with: pip install "aja[calendar]"'
         ) from exc
 
     client_cfg = load_client_config()

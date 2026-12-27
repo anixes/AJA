@@ -92,7 +92,7 @@ fi
 # 3. Create Dedicated AJA System User & Directories
 log_info "Step 3: Creating dedicated '$AJA_USER' system user and directory structure..."
 if ! id -u "$AJA_USER" &>/dev/null; then
-    useradd --system --shell /bin/bash --home-dir "$INSTALL_DIR" --create-home "$AJA_USER"
+    useradd --system --shell /bin/bash --home-dir "$INSTALL_DIR" "$AJA_USER"
     log_success "Created system user '$AJA_USER'."
 else
     log_info "User '$AJA_USER' already exists."
@@ -135,7 +135,7 @@ log_info "Installing AJA packages into venv..."
 sudo -u "$AJA_USER" bash -c "
     export PATH=\"\$HOME/.cargo/bin:\$PATH\"
     $INSTALL_DIR/venv/bin/pip install maturin
-    $INSTALL_DIR/venv/bin/pip install ./packages/aja-copilot -e '.[all]'
+    $INSTALL_DIR/venv/bin/pip install ./packages/aja-copilot -e '.[vps,copilot]'
 "
 log_success "AJA installed successfully."
 
@@ -181,7 +181,7 @@ systemctl enable aja.service
 
 # 8. Run Diagnostic Doctor Check
 log_info "Step 8: Running AJA diagnostic health check..."
-sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/aja" doctor || true
+sudo -u "$AJA_USER" env AJA_DATA_DIR=/opt/aja/.data "$INSTALL_DIR/venv/bin/aja" doctor || true
 
 # 9. Completion Summary
 echo ""

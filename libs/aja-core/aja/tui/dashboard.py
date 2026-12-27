@@ -458,11 +458,20 @@ class AJADashboard(App):
             from aja.orchestration.tools.executor import ToolExecutor
             from aja.orchestration.tools.native import NativeToolRegistry
 
+            loop_overrides = None
+            try:
+                from aja.config import CONFIG
+
+                loop_overrides = {"settings": CONFIG.swarm_settings}
+            except Exception:  # best-effort: direct loop falls back to defaults
+                pass
+
             self.core = ConversationCore(
                 gateway=get_gateway(),
                 tools_registry=NativeToolRegistry(),
                 executor=ToolExecutor(),
                 model=self._resolve_default_model(),
+                loop_overrides=loop_overrides,
             )
         return self.core
 

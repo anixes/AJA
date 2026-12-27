@@ -45,22 +45,22 @@ dependencies = [
     "mcp",
     "filelock>=3.12",
     "keyring>=25.0",
-    "google-api-python-client>=2.0",
-    "google-auth-oauthlib>=1.0",
     "pyyaml>=6.0"
 ]
 
 [project.optional-dependencies]
-embed   = ["sentence-transformers>=2.0"]
-metrics = ["psutil>=5.9"]
-pty-win = ["pywinpty>=2.0; sys_platform=='win32'"]
-discord = ["discord.py>=2.3"] # optional / planned adapter (not yet implemented)
-slack   = ["slack-sdk>=3.27"] # optional / planned adapter (not yet implemented)
-browser = ["playwright>=1.40"]
-desktop = ["pyautogui>=0.9"]
-vps     = ["fastembed>=0.3"]
-copilot = ["aja-copilot"]
-all     = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,vps,copilot]"]
+embed    = ["sentence-transformers>=2.0"]
+metrics  = ["psutil>=5.9"]
+pty-win  = ["pywinpty>=2.0; sys_platform=='win32'"]
+discord  = ["discord.py>=2.3"] # optional / planned adapter (not yet implemented)
+slack    = ["slack-sdk>=3.27"] # optional / planned adapter (not yet implemented)
+browser  = ["playwright>=1.40"]
+desktop  = ["pyautogui>=0.9"]
+calendar = ["google-api-python-client>=2.0", "google-auth-oauthlib>=1.0"]
+watcher  = ["watchdog>=4.0"]
+vps      = ["fastembed>=0.3"]
+copilot  = ["aja-copilot"]
+all      = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,calendar,watcher,vps,copilot]"]
 dev     = [
     # Build
     "maturin>=1.4,<2.0",

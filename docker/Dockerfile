@@ -52,7 +52,7 @@ COPY --from=builder /build/dist /app/dist
 COPY --chown=aja:aja providers.json /app/providers.json
 
 RUN set -ex && \
-    WHEEL=$(ls /app/dist/aja-*.whl | head -1) && \
+    WHEEL=$(ls /app/dist/aja-[0-9]*.whl | head -1) && \
     test -n "${WHEEL}" && \
     pip install --no-cache-dir --find-links /app/dist "${WHEEL}[vps,copilot]"
 

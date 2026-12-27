@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
@@ -41,24 +42,38 @@ ERROR_REACTION_EMOJI = "👎"
 STATUS_BUBBLE_INITIAL_TEXT = "🔧 Working…"
 
 
+def _extract_retry_after(exc: BaseException) -> Optional[float]:
+    """Return backoff seconds when exc carries a Telegram retry_after delay."""
+    raw = getattr(exc, "retry_after", None)
+    if raw is None:
+        return None
+    if hasattr(raw, "total_seconds"):
+        return max(0.0, float(raw.total_seconds()))
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 class StatusBubble:
     """Single in-place '🔧 Working…' progress message for one turn.
 
-    Sent silently (disable_notification=True) at turn start, edited as tools
-    run, then either edited into the final answer or deleted when the final
-    answer is sent as a separate message.
-
-    NOTE: not yet wired — the turn lifecycle lives in
-    UnifiedGateway.handle_gateway_event (libs/aja-core/aja/gateway/orchestrator.py).
-    Wiring point: create the bubble right before intent dispatch (~L520) and
-    finalize/delete around the final send_message at ~L809.
+    Wired into UnifiedGateway.handle_gateway_event
+    (libs/aja-core/aja/gateway/orchestrator.py): sent silently
+    (disable_notification=True) at turn start, throttled-edited as tools run
+    and tokens stream, then edited into the final reply (splitting >4096-char
+    replies across follow-up messages) or deleted if a separate send is used.
     """
 
-    def __init__(self, bot: Any, chat_id: str):
+    def __init__(self, bot: Any, chat_id: str, min_interval_s: float = 0.9):
         self._bot = bot
         self.chat_id = str(chat_id)
         self.message_id: Optional[int] = None
         self._finalized = False
+        self._min_interval_s = max(0.0, float(min_interval_s))
+        self._last_edit_ts: float = 0.0
+        self._next_allowed_edit_ts: float = 0.0
+        self._last_text: Optional[str] = None
 
     @property
     def active(self) -> bool:
@@ -72,13 +87,23 @@ class StatusBubble:
                 disable_notification=True,
             )
             self.message_id = getattr(msg, "message_id", None)
+            self._last_text = STATUS_BUBBLE_INITIAL_TEXT
         except Exception as e:
             logger.debug("StatusBubble start failed (cosmetic): %s", e)
             self.message_id = None
         return self
 
     async def update(self, text: str) -> None:
-        if not self.active:
+        if not self.active or not text or not text.strip():
+            return
+        if len(text) > TELEGRAM_MESSAGE_LIMIT:
+            text = text[: TELEGRAM_MESSAGE_LIMIT - 1] + "…"
+        if text == self._last_text:
+            return
+        now = time.monotonic()
+        if now < self._next_allowed_edit_ts:
+            return
+        if self._last_edit_ts > 0.0 and (now - self._last_edit_ts) < self._min_interval_s:
             return
         try:
             await self._bot.edit_message_text(
@@ -87,23 +112,86 @@ class StatusBubble:
                 text=text,
                 disable_notification=True,
             )
+            self._last_edit_ts = now
+            self._last_text = text
         except Exception as e:
-            logger.debug("StatusBubble update failed (cosmetic): %s", e)
+            delay = _extract_retry_after(e)
+            if delay is not None:
+                self._next_allowed_edit_ts = time.monotonic() + delay
+                logger.debug("StatusBubble update rate-limited; backing off %.2fs", delay)
+            else:
+                logger.debug("StatusBubble update failed (cosmetic): %s", e)
+
+    async def _edit_with_retry(self, text: str) -> bool:
+        """Edit the bubble text with one bounded RetryAfter retry."""
+        for attempt in range(2):
+            try:
+                await self._bot.edit_message_text(
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                    text=text,
+                )
+                self._last_text = text
+                return True
+            except Exception as e:
+                if "message is not modified" in str(e).lower():
+                    return True
+                delay = _extract_retry_after(e)
+                if delay is not None and attempt == 0 and delay <= 10.0:
+                    await asyncio.sleep(delay)
+                    continue
+                logger.debug("StatusBubble finalize edit failed (cosmetic): %s", e)
+                return False
+        return False
+
+    async def _send_with_retry(self, text: str, chunk_idx: int = 0, total_chunks: int = 1) -> bool:
+        """Send a follow-up split chunk with one bounded RetryAfter retry."""
+        for attempt in range(2):
+            try:
+                await self._bot.send_message(chat_id=self.chat_id, text=text)
+                return True
+            except Exception as e:
+                delay = _extract_retry_after(e)
+                if delay is not None and attempt == 0 and delay <= 10.0:
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning(
+                    "StatusBubble finalize follow-up chunk %d/%d failed for chat %s: %s",
+                    chunk_idx,
+                    total_chunks,
+                    self.chat_id,
+                    e,
+                )
+                return False
+        return False
 
     async def finalize(self, final_text: Optional[str] = None) -> bool:
-        """Edit the bubble into the final answer, or delete it when the final
-        answer is delivered by a separate send. Returns True when the final
-        text was delivered via this bubble (caller should skip its own send)."""
+        """Edit the bubble into the final answer (splitting >4096-char replies
+        across follow-up sends), or delete it when final_text is empty.
+        Returns True when the final text was delivered via this bubble."""
         if not self.active:
             return False
         self._finalized = True
         try:
-            if final_text:
-                await self._bot.edit_message_text(
-                    chat_id=self.chat_id,
-                    message_id=self.message_id,
-                    text=final_text,
-                )
+            if final_text and final_text.strip():
+                chunks = split_for_telegram(final_text, TELEGRAM_MESSAGE_LIMIT)
+                if not chunks:
+                    with suppress(Exception):
+                        await self._bot.delete_message(
+                            chat_id=self.chat_id, message_id=self.message_id
+                        )
+                    return False
+                first_ok = await self._edit_with_retry(chunks[0])
+                if not first_ok:
+                    with suppress(Exception):
+                        await self._bot.delete_message(
+                            chat_id=self.chat_id, message_id=self.message_id
+                        )
+                    return False
+                for idx, extra_chunk in enumerate(chunks[1:], start=2):
+                    await self._send_with_retry(
+                        extra_chunk, chunk_idx=idx, total_chunks=len(chunks)
+                    )
                 return True
             await self._bot.delete_message(
                 chat_id=self.chat_id, message_id=self.message_id
@@ -720,7 +808,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Dynamic History Update: Inject significant events into conversational session history
                 if hasattr(self, "gateway") and self.gateway:
                     try:
-                        if ev['kind'] in ["PLAN_CREATED", "MISSION_RESULT", "MISSION_DONE", "MISSION_FAILED", "NODE_FAILED", "NODE_REJECTED", "NODE_APPROVED"]:
+                        if ev['kind'] in ["PLAN_CREATED", "MISSION_RESULT", "MISSION_DONE", "MISSION_COMPLETED", "MISSION_FAILED", "NODE_FAILED", "NODE_REJECTED", "NODE_APPROVED"]:
                             system_note = f"[System Note: {ev['message']}]"
                             entry = {
                                 "role": "system",
@@ -759,7 +847,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     importance = "low"
                     if ev['status'] == "ERROR":
                         importance = "high"
-                    elif ev['kind'] in ["MISSION_CREATED", "MISSION_DONE", "PLAN_CREATED", "MISSION_RESULT"]:
+                    elif ev['kind'] in ["MISSION_CREATED", "MISSION_DONE", "MISSION_COMPLETED", "PLAN_CREATED", "MISSION_RESULT"]:
                         importance = "normal"
                         
                     msg = f"[{ev['status']}] {ev['message']}"

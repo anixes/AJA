@@ -16,7 +16,6 @@ from aja.runtime.memory import MemoryTree
 from aja.runtime.handover import BatonManager
 from aja.memory.vector import VectorMemory
 from aja.api.universal import UniversalRequest, UniversalItem, ContentBlock, Role
-from aja.api.acp import ACPBridge, ACPClient
 from aja.llm import completion
 from aja.gateway.tg_client import TelegramAdapter
 from aja.memory.secretary import AJAMemory
@@ -85,15 +84,15 @@ class UnifiedGateway:
         # ARROW-BACKED HANDOVER (Baton Protocol)
         self.handover = BatonManager()
 
-        self.acp_bridge = ACPBridge()
-        self.active_sub_agents: Dict[str, ACPClient] = {}
+        self.active_sub_agents: Dict[str, Any] = {}
 
         # Trajectory compression threshold (tokens)
         self.context_threshold = 4000
 
         # AJA Gateway Components
         self.gateway_state = GatewayState()
-        self.vision_bridge = VisionBridge()
+        from aja.llm import get_gateway
+        self.vision_bridge = VisionBridge(gateway=get_gateway())
         self.telegram_adapter: Optional[TelegramAdapter] = None
         self.active_telemetry_bridges: Set[str] = set()
 
@@ -550,6 +549,20 @@ class UnifiedGateway:
             logger.exception("Failed to start Telegram adapter: %s", e)
             return
 
+        # Pre-register telemetry tailing for configured operator chat ID(s) so
+        # scheduled events (reminders, briefings, workflows, research) emitted
+        # before the first inbound message after restart are not dropped.
+        if (
+            TELEGRAM_ALLOWED_USER_ID
+            and getattr(self.telegram_adapter, "is_running", True)
+            and hasattr(self.telegram_adapter, "start_tail")
+        ):
+            for raw_id in str(TELEGRAM_ALLOWED_USER_ID).split(","):
+                uid = raw_id.strip()
+                if uid:
+                    self.telegram_adapter.start_tail(uid)
+                    self.active_telemetry_bridges.add(uid)
+
         # Supervisor: a crashed poll loop used to die permanently while
         # health snapshots stayed green (silent gateway death). Restart with
         # exponential backoff; reset after a healthy stretch.
@@ -693,6 +706,8 @@ class UnifiedGateway:
         status_bubble: Optional[Any],
     ) -> None:
         session = await asyncio.to_thread(self.gateway_state.get_session, chat_id)
+        prev_last_image_url = session.get("last_image_url")
+        core_owned_turn = False
 
         # 1. Media Enrichment (AJA Vision)
         content = event.text or "What can you see in this image?"
@@ -745,12 +760,8 @@ class UnifiedGateway:
             if newest > 0 and (time.time() - newest) > 24 * 3600:
                 session.pop("last_image_url", None)
 
-        session["history"].append(
-            {"role": "user", "text": content, "time": time.time()}
-        )
-        if len(session["history"]) > 50:
-            session["history"] = session["history"][-50:]
-        await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
+        user_entry = {"role": "user", "text": content, "time": time.time()}
+        session.setdefault("history", [])
 
 
         from aja.gateway.remote_control import (
@@ -912,10 +923,22 @@ class UnifiedGateway:
                 )
             await self._responder().send_message(chat_id, response)
             entry = {"role": "assistant", "text": response, "time": time.time()}
+            session["history"].append(user_entry)
             session["history"].append(entry)
+            if len(session["history"]) > 50:
+                session["history"] = session["history"][-50:]
             if hasattr(self.gateway_state, "append_history"):
+                await asyncio.to_thread(self.gateway_state.append_history, chat_id, user_entry, 50)
                 await asyncio.to_thread(self.gateway_state.append_history, chat_id, entry, 50)
+                if prev_last_image_url is not None and "last_image_url" not in session:
+                    await asyncio.to_thread(
+                        self.gateway_state.update_session,
+                        chat_id,
+                        {"last_image_url": None},
+                    )
             else:
+                if prev_last_image_url is not None and "last_image_url" not in session:
+                    session["last_image_url"] = None
                 await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
             logger.info(
                 "telegram_local_control_replied",
@@ -1168,7 +1191,11 @@ class UnifiedGateway:
             with workspace_scope(ws_ctx):
                 if image_url:
                     try:
-                        response = await self.chat(content_stripped, chat_history=session["history"], image_url=image_url)
+                        response = await self.chat(
+                            content_stripped,
+                            chat_history=list(session["history"]) + [user_entry],
+                            image_url=image_url,
+                        )
                     except Exception as exc:
                         # Never leave the user with silence on a provider vision
                         # rejection (e.g. 400 from a non-vision model).
@@ -1181,7 +1208,24 @@ class UnifiedGateway:
                             "vision-capable model."
                         )
                 else:
-                    response = await self._chat_via_core(event, content_stripped)
+                    core_owned_turn = True
+                    import inspect
+
+                    accepts_bubble = False
+                    try:
+                        params = inspect.signature(self._chat_via_core).parameters
+                        accepts_bubble = "status_bubble" in params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in params.values()
+                        )
+                    except (TypeError, ValueError):
+                        accepts_bubble = False
+                    if accepts_bubble:
+                        response = await self._chat_via_core(
+                            event, content_stripped, status_bubble=status_bubble
+                        )
+                    else:
+                        response = await self._chat_via_core(event, content_stripped)
 
         # 4. AJA Response — finalize the bubble into the reply when possible;
         # fall back to a plain send otherwise. reply_to_message_id lets the
@@ -1224,43 +1268,149 @@ class UnifiedGateway:
         )
 
         # 5. Finalize Session Update
-        if response and "AJA Warning" not in response:
-            session["history"].append(
-                {"role": "assistant", "text": response, "time": time.time()}
+        # When ConversationCore owns the turn, it persists both user and
+        # assistant messages to FileSessionStore — avoid duplicating them in
+        # legacy GatewayState history.
+        if not core_owned_turn:
+            session["history"].append(user_entry)
+            if response and "AJA Warning" not in response:
+                session["history"].append(
+                    {"role": "assistant", "text": response, "time": time.time()}
+                )
+            if len(session.get("history", [])) > 50:
+                session["history"] = session["history"][-50:]
+            if prev_last_image_url is not None and "last_image_url" not in session:
+                session["last_image_url"] = None
+            await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
+        elif session.get("last_image_url") != prev_last_image_url:
+            await asyncio.to_thread(
+                self.gateway_state.update_session,
+                chat_id,
+                {"last_image_url": session.get("last_image_url")},
             )
-        if len(session.get("history", [])) > 50:
-            session["history"] = session["history"][-50:]
-        await asyncio.to_thread(self.gateway_state.update_session, chat_id, session)
 
 
     def _get_conversation_core(self):
         """Lazy-init the shared ConversationCore brain for gateway chat turns."""
         curr_model = self.model_id
         if getattr(self, "_conversation_core", None) is None:
+            from aja.config import CONFIG
             from aja.core.conversation import ConversationCore
+            from aja.interface.tui_widgets.sessions import FileSessionStore, _now_iso, _path_lock
             from aja.llm import get_gateway
             from aja.orchestration.tools.executor import ToolExecutor
             from aja.orchestration.tools.native import NativeToolRegistry
+
+            class _LegacySeededFileSessionStore(FileSessionStore):
+                """FileSessionStore that seeds legacy GatewayState history once."""
+
+                def __init__(self, gateway_state, base_dir=None):
+                    super().__init__(base_dir=base_dir)
+                    self._gateway_state = gateway_state
+
+                async def load(self, chat_id: str) -> dict:
+                    path = self._path_for(chat_id)
+
+                    def _check_and_read():
+                        with _path_lock(path):
+                            return path.exists(), self._read_raw(chat_id)
+
+                    file_exists, raw = await asyncio.to_thread(_check_and_read)
+                    if raw is not None:
+                        return {
+                            "id": raw.get("id", chat_id),
+                            "title": raw.get("title", "New session"),
+                            "history": list(raw.get("history", [])),
+                            "tasks": list(raw.get("tasks", [])),
+                            "surface": raw.get("surface"),
+                            "user_id": raw.get("user_id"),
+                            "active_agent": raw.get("active_agent"),
+                            "model": raw.get("model"),
+                            "workspace": raw.get("workspace"),
+                            "created_at": raw.get("created_at") or _now_iso(),
+                            "updated_at": raw.get("updated_at") or _now_iso(),
+                        }
+                    state = {
+                        "id": chat_id,
+                        "title": "New session",
+                        "history": [],
+                        "tasks": [],
+                        "created_at": _now_iso(),
+                        "updated_at": _now_iso(),
+                    }
+                    if not file_exists and self._gateway_state is not None:
+                        try:
+                            legacy = await asyncio.to_thread(
+                                self._gateway_state.get_session, chat_id
+                            )
+                            legacy_hist = (legacy or {}).get("history") or []
+                            seeded = []
+                            for item in legacy_hist:
+                                if not isinstance(item, dict):
+                                    continue
+                                role = item.get("role")
+                                content = item.get("content")
+                                if content is None or content == "":
+                                    content = item.get("text")
+                                if role and content:
+                                    normalized_content = (
+                                        content
+                                        if isinstance(content, (str, list, dict))
+                                        else str(content)
+                                    )
+                                    entry = {
+                                        "role": str(role),
+                                        "content": normalized_content,
+                                    }
+                                    if "time" in item:
+                                        entry["time"] = item["time"]
+                                    seeded.append(entry)
+                            if seeded:
+                                state["history"] = seeded
+                        except Exception as exc:
+                            logger.debug(
+                                "Legacy GatewayState seed skipped for %s: %s",
+                                chat_id,
+                                exc,
+                            )
+                    return state
 
             def _recall(query):
                 from aja.gateway.recall import hybrid_recall
 
                 return hybrid_recall(query, vector_memory=self.vector_memory)
 
+            session_store = _LegacySeededFileSessionStore(
+                gateway_state=getattr(self, "gateway_state", None)
+            )
             self._conversation_core = ConversationCore(
-                gateway=get_gateway(),
+                gateway=get_gateway(curr_model),
                 tools_registry=NativeToolRegistry(),
                 executor=ToolExecutor(),
+                sessions=session_store,
                 recall_fn=_recall,
                 model=curr_model,
+                loop_overrides={"settings": CONFIG.swarm_settings},
             )
         else:
             self._conversation_core._model = curr_model
+            gw = getattr(self._conversation_core, "_gateway", None)
+            if gw is not None and hasattr(gw, "_default_model"):
+                gw._default_model = curr_model
+            elif gw is None:
+                from aja.llm import get_gateway
+
+                self._conversation_core._gateway = get_gateway(curr_model)
         return self._conversation_core
 
-    async def _chat_via_core(self, event: MessageEvent, text: str) -> str:
-        """Runs a CHAT turn through ConversationCore and returns the Final text."""
-        from aja.core.events import Final
+    async def _chat_via_core(
+        self,
+        event: MessageEvent,
+        text: str,
+        status_bubble: Optional[Any] = None,
+    ) -> str:
+        """Runs a CHAT turn through ConversationCore, streaming progress to status_bubble."""
+        from aja.core.events import Delta, Error, Final, ToolStarted
         from aja.messaging.envelope import InboundMessage
 
         msg = InboundMessage(
@@ -1269,17 +1419,35 @@ class UnifiedGateway:
             user_id=str(event.user_id),
             text=text,
         )
+        acc_text: List[str] = []
         final_text = ""
+        error_text = ""
         try:
             async for ev in self._get_conversation_core().handle(msg):
-                if isinstance(ev, Final):
+                if isinstance(ev, ToolStarted):
+                    if status_bubble is not None:
+                        tool_name = getattr(ev, "name", "tool")
+                        await status_bubble.update(f"🔧 Running {tool_name}…")
+                elif isinstance(ev, Delta):
+                    if ev.text and status_bubble is not None:
+                        acc_text.append(ev.text)
+                        await status_bubble.update("".join(acc_text))
+                elif isinstance(ev, Error):
+                    error_text = getattr(ev, "message", "") or getattr(ev, "code", "Error")
+                    if status_bubble is not None:
+                        await status_bubble.update(f"⚠️ {error_text}")
+                elif isinstance(ev, Final):
                     final_text = ev.text
         except Exception as exc:
             logger.exception("ConversationCore handle error: %s", exc)
             from aja.gateway.reply_extras import format_error_reply
 
             return format_error_reply(exc, context="Brain Chat")
-        return final_text or (
+        if final_text:
+            return final_text
+        if error_text:
+            return f"⚠️ **AJA Error**: {error_text}"
+        return (
             "⚠️ **AJA Warning**: Unable to generate response. "
             "Please verify that your LLM provider endpoint is online and accessible."
         )

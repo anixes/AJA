@@ -123,6 +123,7 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
                 gateway=gw,
                 tools_registry=NativeToolRegistry(),
                 executor=ToolExecutor(),
+                loop_overrides={"settings": CONFIG.swarm_settings},
             )
             rules = [
                 FileWatcherRule(
@@ -147,17 +148,34 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
 
         workflows_dir = DATA_DIR / "workflows"
         if workflows_dir.is_dir():
+            import json
             from aja.automation.workflow import load_workflows
-            from aja.automation.context import WorkflowContext
+
+            existing_workflows: Set[str] = set()
+            store = getattr(scheduler, "store", None)
+            if store is not None and hasattr(store, "list_tasks"):
+                for t in store.list_tasks(
+                    statuses=["scheduled", "scheduled_paused"],
+                    limit=10000,
+                ):
+                    if t.get("owner") != "scheduler":
+                        continue
+                    try:
+                        meta = json.loads(t.get("metadata_json") or "{}")
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(meta, dict) and meta.get("workflow_name"):
+                        existing_workflows.add(str(meta["workflow_name"]))
 
             workflows = load_workflows(workflows_dir)
             for wf in workflows:
-                if wf.schedule:
+                if wf.schedule and wf.name not in existing_workflows:
                     scheduler.add_job(
                         goal=f"[workflow] {wf.name}: {wf.description}",
                         schedule_expr=wf.schedule,
                         workflow_name=wf.name,
                     )
+                    existing_workflows.add(wf.name)
                     logger.info("Registered workflow schedule: %s (%s)", wf.name, wf.schedule)
     except Exception as exc:
         logger.warning("Workflow schedule registration skipped: %s", exc)
