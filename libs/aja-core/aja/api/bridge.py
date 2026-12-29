@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -20,9 +21,9 @@ from pydantic import BaseModel
 from fastapi import (
     Depends,
     FastAPI,
-    Header,
     HTTPException,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -35,6 +36,21 @@ from aja.api.app_context import (
     get_app_context as _get_app_context,  # noqa: F401
     set_app_context,  # noqa: F401
 )
+from aja.api.auth import (
+    SESSION_COOKIE_NAME,
+    CloudflareAccessVerifier,
+    build_session_cookie_kwargs,
+    constant_time_eq,
+    create_session_token,
+    extract_bearer_token,
+    extract_cf_access_jwt,
+    is_origin_allowed,
+    resolve_auth_mode,
+    verify_session_token,
+)
+from aja.api.push import WebPushDispatcher, register_pwa_push_routes
+from aja.api.pwa_ops_routes import register_pwa_ops_routes
+from aja.api.pwa_routes import register_pwa_routes, register_spa_routes
 from aja.api.routes import attach_route_groups
 from aja.api.services import approval_service as _approval_service
 from aja.api.services.approval_service import (  # noqa: E402,F401
@@ -117,8 +133,49 @@ from aja.utils.maintenance import run_maintenance
 from aja.utils.redact import redact_secrets
 
 
+_core_lock = threading.Lock()
+
+
+def get_or_create_conversation_core(target_app: FastAPI | None = None):
+    """Return the shared ConversationCore singleton on ``app.state.core``.
+
+    Reuses any instance injected by ``serve.py``; otherwise lazily builds one
+    backed by ``FileSessionStore`` under a lock.
+    """
+    resolved_app = target_app if target_app is not None else app
+    existing = getattr(resolved_app.state, "core", None)
+    if existing is not None:
+        return existing
+    with _core_lock:
+        existing = getattr(resolved_app.state, "core", None)
+        if existing is not None:
+            return existing
+        from aja.config import CONFIG
+        from aja.core.conversation import ConversationCore
+        from aja.interface.tui_widgets.sessions import FileSessionStore
+        from aja.llm import get_gateway_for_model, resolve_active_model_string
+        from aja.orchestration.tools.executor import ToolExecutor
+        from aja.orchestration.tools.native import NativeToolRegistry
+
+        gw, _ = get_gateway_for_model(resolve_active_model_string())
+        core = ConversationCore(
+            gateway=gw,
+            tools_registry=NativeToolRegistry(),
+            executor=ToolExecutor(),
+            sessions=FileSessionStore(),
+            loop_overrides={"settings": CONFIG.swarm_settings},
+        )
+        resolved_app.state.core = core
+        return core
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Ensure app.state.core attribute exists without eagerly booting an LLM
+    # gateway when background services are disabled (e.g., unit tests).
+    if not hasattr(app.state, "core"):
+        app.state.core = None
+
     # Startup: Launch Telegram Poller if token is available. Opt-out for
     # tests/headless embeds: a second poller steals Telegram getUpdates
     # from the live gateway (Conflict -> dropped messages).
@@ -132,6 +189,7 @@ async def lifespan(app: FastAPI):
     # AJA_BRIDGE_BACKGROUND_DISABLED=1 (tests, aja serve where the scheduler
     # already owns periodic pruning).
     maintenance_stop = threading.Event()
+    maintenance_thread: threading.Thread | None = None
     if not background_disabled:
         print("[*] AJA Core: Initializing Maintenance Service...")
         maintenance_thread = threading.Thread(
@@ -141,10 +199,21 @@ async def lifespan(app: FastAPI):
         )
         maintenance_thread.start()
 
+    # Start Web Push dispatcher (reuses one aiohttp.ClientSession for all pushes).
+    push_dispatcher = getattr(app.state, "push_dispatcher", None)
+    if push_dispatcher is not None:
+        await push_dispatcher.start(
+            subscribe_bus=None if background_disabled else bus
+        )
+
     yield
 
     # Shutdown
+    if push_dispatcher is not None:
+        await push_dispatcher.close()
     maintenance_stop.set()
+    if maintenance_thread is not None and maintenance_thread.is_alive():
+        maintenance_thread.join(timeout=2.0)
     if polling_task:
         print("[*] AJA Voice Gateway: Stopping Telegram Poller...")
         polling_task.cancel()
@@ -154,6 +223,34 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 attach_route_groups(app)
+
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "media-src 'self' blob:; "
+    "manifest-src 'self'; "
+    "worker-src 'self'; "
+    "connect-src 'self' wss: ws:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), geolocation=(), microphone=(self)"
+    )
+    response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    return response
 
 _DEFAULT_ALLOWED_ORIGINS = [
     "http://localhost:3000",
@@ -174,10 +271,22 @@ _DEFAULT_ALLOWED_ORIGINS = [
 
 
 def _resolve_allowed_origins() -> list[str]:
-    """Resolve CORS allow_origins from AJA_ALLOWED_ORIGINS or loopback defaults."""
+    """Resolve CORS allow_origins from AJA_ALLOWED_ORIGINS or loopback defaults.
+
+    Wildcard ``*`` is rejected because ``allow_credentials=True`` is enabled.
+    """
     raw = (os.getenv("AJA_ALLOWED_ORIGINS") or "").strip()
     if raw:
-        origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
+        origins = [
+            origin.strip().rstrip("/")
+            for origin in raw.split(",")
+            if origin.strip().rstrip("/")
+        ]
+        if "*" in origins:
+            logger.warning(
+                "Ignoring wildcard '*' in AJA_ALLOWED_ORIGINS because allow_credentials=True."
+            )
+            origins = [o for o in origins if o != "*"]
         if origins:
             return origins
     return list(_DEFAULT_ALLOWED_ORIGINS)
@@ -186,6 +295,7 @@ def _resolve_allowed_origins() -> list[str]:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_resolve_allowed_origins(),
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -193,14 +303,6 @@ app.add_middleware(
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 if STATIC_DIR.exists():
     app.mount("/app", StaticFiles(directory=str(STATIC_DIR), html=True), name="app")
-
-
-@app.get("/", include_in_schema=False)
-def root_entrypoint():
-    index_file = STATIC_DIR / "index.html"
-    if index_file.exists():
-        return FileResponse(index_file)
-    return {"status": "ok", "app": "/app"}
 
 
 # Bridge constants are aliases of the AppContext snapshot so services and
@@ -222,14 +324,112 @@ AJA_MEMORY_DIR = DATA_DIR / "lancedb"
 logger = logging.getLogger(__name__)
 
 
-def verify_token(authorization: str = Header(None)):
-    if not API_TOKEN or not authorization:
+_cf_verifier = CloudflareAccessVerifier(
+    team_domain=_ctx.cf_access_team_domain,
+    audience=_ctx.cf_access_aud,
+)
+
+
+def _get_auth_mode() -> str:
+    raw = os.getenv("AJA_AUTH_MODE")
+    effective_raw = raw if raw is not None else _ctx.auth_mode
+    return resolve_auth_mode(effective_raw, _cf_verifier.enabled)
+
+
+def _cookie_secure() -> bool:
+    raw = os.getenv("AJA_COOKIE_SECURE")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() not in {"0", "false", "no", "off"}
+    return bool(_ctx.cookie_secure)
+
+
+async def _read_json_dict(
+    request: Request, *, allow_empty: bool = False
+) -> Dict[str, Any]:
+    """Parse a JSON object request body, raising HTTP 400 on invalid payloads."""
+    raw = await request.body()
+    if not raw or not raw.strip():
+        if allow_empty:
+            return {}
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
+    try:
+        body = json.loads(raw)
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON body must be an object.")
+    return body
+
+
+def _verify_http_credentials(
+    request: Request,
+    *,
+    allow_session_cookie: bool = True,
+) -> str:
+    """Verify request credentials under the active auth mode; returns mode."""
+    mode = _get_auth_mode()
+    bearer = extract_bearer_token(request.headers)
+    bearer_ok = bool(API_TOKEN and bearer and constant_time_eq(bearer, API_TOKEN))
+    cookie_ok = False
+    if allow_session_cookie and API_TOKEN:
+        session_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        cookie_ok = verify_session_token(session_cookie, API_TOKEN)
+    token_ok = bearer_ok or cookie_ok
+
+    if mode == "token":
+        if not token_ok:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        return mode
+
+    cf_jwt = extract_cf_access_jwt(request.headers, request.cookies)
+    cf_ok = _cf_verifier.enabled and _cf_verifier.verify(cf_jwt)
+    if mode == "cf_only":
+        if not cf_ok:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        return mode
+
+    # "both" — defense-in-depth: require valid CF Access JWT AND app token/session.
+    if not (cf_ok and token_ok):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    if not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized")
-    token = authorization[7:].strip()
-    if not token or not hmac.compare_digest(token, API_TOKEN):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    return mode
+
+
+def verify_token(request: Request):
+    _verify_http_credentials(request, allow_session_cookie=True)
+
+
+@app.post("/api/v1/auth/session")
+def create_auth_session(request: Request, response: Response):
+    """Exchange a valid Bearer token (or CF JWT in cf_only mode) for an HttpOnly cookie."""
+    mode = _verify_http_credentials(request, allow_session_cookie=False)
+    if not API_TOKEN:
+        raise HTTPException(status_code=503, detail="API token is not configured.")
+    session_token = create_session_token(API_TOKEN)
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        session_token,
+        **build_session_cookie_kwargs(secure=_cookie_secure()),
+    )
+    return {"ok": True, "auth_mode": mode}
+
+
+@app.get("/api/v1/auth-ping", dependencies=[Depends(verify_token)])
+def auth_ping():
+    """Lightweight authenticated probe for PWA reconnect circuit breakers."""
+    return {"ok": True, "auth_mode": _get_auth_mode()}
+
+
+@app.post("/api/v1/auth/logout")
+def logout_auth_session(response: Response):
+    """Clear the HttpOnly PWA session cookie."""
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(),
+    )
+    return {"ok": True}
 
 
 def is_loopback_host(host: str) -> bool:
@@ -259,26 +459,37 @@ from aja.runtime.event_bus import bus, EVENTS
 
 
 class ConnectionManager:
-    def __init__(self):
+    def __init__(self, max_queue_size: int = 128):
         self.active_connections: list[WebSocket] = []
         self.queues: list[asyncio.Queue] = []
+        self._queue_loops: dict[int, asyncio.AbstractEventLoop] = {}
+        self._lock = threading.Lock()
+        self.max_queue_size = max_queue_size
 
     async def connect(self, websocket: WebSocket) -> asyncio.Queue:
         await websocket.accept()
-        self.active_connections.append(websocket)
-        q: asyncio.Queue = asyncio.Queue()
-        self.queues.append(q)
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=self.max_queue_size)
+        with self._lock:
+            self.active_connections.append(websocket)
+            self.queues.append(q)
+            self._queue_loops[id(q)] = loop
         return q
 
     def disconnect(self, websocket: WebSocket, q: asyncio.Queue | None = None):
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
-        if q is not None and q in self.queues:
-            self.queues.remove(q)
+        with self._lock:
+            if websocket in self.active_connections:
+                self.active_connections.remove(websocket)
+            if q is not None:
+                if q in self.queues:
+                    self.queues.remove(q)
+                self._queue_loops.pop(id(q), None)
 
     async def broadcast(self, message: str):
+        with self._lock:
+            connections = list(self.active_connections)
         dead_connections = []
-        for connection in list(self.active_connections):
+        for connection in connections:
             try:
                 await connection.send_text(message)
             except Exception:
@@ -286,13 +497,43 @@ class ConnectionManager:
         for dead in dead_connections:
             self.disconnect(dead)
 
+    @staticmethod
+    def _safe_put(q: asyncio.Queue, msg: Any, event_type: str) -> None:
+        if q.full():
+            with suppress(asyncio.QueueEmpty):
+                q.get_nowait()
+            logger.warning(
+                "WS broadcast evicted oldest queued message for slow consumer (event=%s)",
+                event_type,
+            )
+        with suppress(asyncio.QueueFull):
+            q.put_nowait(msg)
+
     def broadcast_event(self, event_type: str, data: Any):
         msg = {"type": "event_broadcast", "event_type": event_type, "data": data}
-        for q in list(self.queues):
+        with self._lock:
+            targets = [(q, self._queue_loops.get(id(q))) for q in self.queues]
+        stale: list[asyncio.Queue] = []
+        for q, loop in targets:
+            if loop is None or loop.is_closed():
+                stale.append(q)
+                continue
             try:
-                q.put_nowait(msg)
+                loop.call_soon_threadsafe(self._safe_put, q, msg, event_type)
+            except RuntimeError:
+                stale.append(q)
             except Exception as e:
-                logger.warning("WS broadcast dropped event %s to a full/closed queue: %s", event_type, e)
+                logger.warning(
+                    "WS broadcast dropped event %s to a full/closed queue: %s",
+                    event_type,
+                    e,
+                )
+        if stale:
+            with self._lock:
+                for q in stale:
+                    if q in self.queues:
+                        self.queues.remove(q)
+                    self._queue_loops.pop(id(q), None)
 
 
 ws_manager = ConnectionManager()
@@ -310,14 +551,91 @@ def _setup_event_bus_subscriptions():
 _setup_event_bus_subscriptions()
 
 
-def _ws_token_ok(websocket: WebSocket) -> bool:
-    """Authenticate a websocket via ?token= query param or Bearer header."""
-    if not API_TOKEN:
-        return False
+def _ws_auth_status(websocket: WebSocket) -> int:
+    """Validate WebSocket auth + CSWSH origin check.
+
+    Returns ``0`` when authorized, ``1008`` on cookie Origin mismatch, or
+    ``4401`` when missing/invalid credentials.
+    """
+    mode = _get_auth_mode()
     provided = websocket.query_params.get("token") or ""
-    auth_header = websocket.headers.get("authorization") or ""
-    bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-    return hmac.compare_digest(API_TOKEN, provided) or hmac.compare_digest(API_TOKEN, bearer)
+    bearer = extract_bearer_token(websocket.headers)
+    cookies = getattr(websocket, "cookies", None) or {}
+    session_cookie = cookies.get(SESSION_COOKIE_NAME) or ""
+
+    query_or_bearer_ok = bool(
+        API_TOKEN
+        and (
+            (provided and constant_time_eq(API_TOKEN, provided))
+            or (bearer and constant_time_eq(API_TOKEN, bearer))
+        )
+    )
+    session_cookie_ok = bool(
+        API_TOKEN and session_cookie and verify_session_token(session_cookie, API_TOKEN)
+    )
+
+    cf_header_jwt = (websocket.headers.get("cf-access-jwt-assertion") or "").strip()
+    cf_cookie_jwt = (cookies.get("CF_Authorization") or "").strip()
+    cf_used_cookie = bool(not cf_header_jwt and cf_cookie_jwt)
+
+    token_ok = query_or_bearer_ok or session_cookie_ok
+    used_cookie = (not query_or_bearer_ok and session_cookie_ok)
+
+    if mode == "token":
+        if not token_ok:
+            return 4401
+    else:
+        cf_jwt = cf_header_jwt or cf_cookie_jwt
+        cf_ok = _cf_verifier.enabled and _cf_verifier.verify(cf_jwt)
+        if mode == "cf_only":
+            if not cf_ok:
+                return 4401
+            used_cookie = cf_used_cookie
+        else:
+            if not (cf_ok and token_ok):
+                return 4401
+            used_cookie = used_cookie or cf_used_cookie
+
+    if used_cookie:
+        origin = websocket.headers.get("origin")
+        req_host = websocket.headers.get("host")
+        ws_url = getattr(websocket, "url", None)
+        req_scheme = websocket.headers.get("x-forwarded-proto") or getattr(
+            ws_url, "scheme", None
+        )
+        if not is_origin_allowed(
+            origin,
+            _resolve_allowed_origins(),
+            req_host,
+            request_scheme=req_scheme,
+        ):
+            return 1008
+
+    return 0
+
+
+def _ws_token_ok(websocket: WebSocket) -> bool:
+    """Authenticate a websocket via ?token=, Bearer header, session cookie, or CF JWT."""
+    return _ws_auth_status(websocket) == 0
+
+
+def _json_diff_hash(payload: Any, *, strip_keys: frozenset[str] = frozenset()) -> str:
+    """Stable SHA-256 hash of a JSON-serializable payload excluding volatile keys."""
+    def _strip(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {k: _strip(v) for k, v in obj.items() if k not in strip_keys}
+        if isinstance(obj, list):
+            return [_strip(item) for item in obj]
+        return obj
+
+    canonical = json.dumps(_strip(payload), sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+_VOLATILE_STREAM_KEYS = frozenset({"timestamp", "last_pulse"})
+_RUNTIME_STREAM_VOLATILE_KEYS = _VOLATILE_STREAM_KEYS | frozenset(
+    {"cpu_percent", "memory_mb", "load"}
+)
 
 
 @app.get("/health")
@@ -328,18 +646,27 @@ def health_probe():
 
 @app.websocket("/ws/mobile")
 async def websocket_endpoint(websocket: WebSocket):
-    if not _ws_token_ok(websocket):
-        await websocket.close(code=4401)
+    status_code = await asyncio.to_thread(_ws_auth_status, websocket)
+    if status_code != 0:
+        await websocket.close(code=status_code)
         return
     q = await ws_manager.connect(websocket)
     try:
+        initial_state = await asyncio.to_thread(get_system_state)
+        last_state_hash = _json_diff_hash(initial_state, strip_keys=_VOLATILE_STREAM_KEYS)
+        await websocket.send_json({"type": "state_update", "data": initial_state})
         while True:
             try:
-                msg = await asyncio.wait_for(q.get(), timeout=2.0)
+                msg = await asyncio.wait_for(q.get(), timeout=30.0)
                 await websocket.send_json(msg)
             except asyncio.TimeoutError:
                 state = await asyncio.to_thread(get_system_state)
-                await websocket.send_json({"type": "state_update", "data": state})
+                state_hash = _json_diff_hash(state, strip_keys=_VOLATILE_STREAM_KEYS)
+                if state_hash != last_state_hash:
+                    last_state_hash = state_hash
+                    await websocket.send_json({"type": "state_update", "data": state})
+                else:
+                    await websocket.send_json({"type": "ping"})
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket, q)
     except Exception:
@@ -546,7 +873,7 @@ async def execute_telegram_command(text: str, user_id: int, chat_id: int | str):
 
     if lower.startswith("reject ") or lower.startswith("deny "):
         request_id = normalized.split(maxsplit=1)[1].strip()
-        result = reject_runtime_approval(request_id, user_id)
+        result = await asyncio.to_thread(reject_runtime_approval, request_id, user_id)
         append_telegram_history(
             {
                 "user_id": user_id,
@@ -1018,7 +1345,7 @@ async def receive_baton_api(request: Request):
 
     allow_unsigned = False
     if not _baton_secret():
-        verify_token(request.headers.get("authorization"))
+        verify_token(request)
         allow_unsigned = True
 
     raw = await request.body()
@@ -1167,7 +1494,7 @@ async def get_worker_api(worker_id: str):
 @app.post("/workers", dependencies=[Depends(verify_token)])
 async def create_worker_api(request: Request):
     """Register a new worker in the capability registry."""
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         worker = await asyncio.to_thread(get_aja_memory().create_worker, body)
         return {"ok": True, "worker": worker}
@@ -1178,7 +1505,7 @@ async def create_worker_api(request: Request):
 @app.patch("/workers/{worker_id}", dependencies=[Depends(verify_token)])
 async def update_worker_api(worker_id: str, request: Request):
     """Update an existing worker's profile."""
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         worker = await asyncio.to_thread(
             get_aja_memory().update_worker, worker_id, body
@@ -1210,7 +1537,7 @@ async def recommend_workers_api(request: Request):
     Get worker recommendations for a given task objective.
     AJA recommends — operator confirms.
     """
-    body = await request.json()
+    body = await _read_json_dict(request)
     objective = body.get("objective", "").strip()
     if not objective:
         raise HTTPException(status_code=400, detail="Missing 'objective' field.")
@@ -1245,7 +1572,7 @@ async def get_worker_history_api(worker_id: str, limit: int = 20):
 @app.post("/workers/{worker_id}/log", dependencies=[Depends(verify_token)])
 async def log_worker_execution_api(worker_id: str, request: Request):
     """Log a worker execution outcome."""
-    body = await request.json()
+    body = await _read_json_dict(request)
     body["worker_id"] = worker_id
     result = await asyncio.to_thread(get_aja_memory().log_worker_execution, body)
     return {"ok": True, "log": result}
@@ -1280,7 +1607,7 @@ async def list_memory_tasks(
 
 @app.post("/memory/tasks", dependencies=[Depends(verify_token)])
 async def create_memory_task(request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     body["source"] = body.get("source") or "dashboard"
     try:
         task = await asyncio.to_thread(get_aja_memory().create_task, body)
@@ -1299,23 +1626,27 @@ async def get_memory_task(task_id: str):
 
 @app.patch("/memory/tasks/{task_id}", dependencies=[Depends(verify_token)])
 async def update_memory_task(task_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         task = await asyncio.to_thread(get_aja_memory().update_task, task_id, body)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found.")
     return {"ok": True, "task": task}
 
 
 @app.post("/memory/tasks/{task_id}/complete", dependencies=[Depends(verify_token)])
 async def complete_memory_task(task_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request, allow_empty=True)
     try:
         task = await asyncio.to_thread(
             get_aja_memory().complete_task, task_id, str(body.get("note") or "")
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found.")
     return {"ok": True, "task": task}
 
 
@@ -1325,12 +1656,14 @@ async def archive_memory_task(task_id: str):
         task = await asyncio.to_thread(get_aja_memory().archive_task, task_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found.")
     return {"ok": True, "task": task}
 
 
 @app.get("/memory/review", dependencies=[Depends(verify_token)])
 async def review_memory_tasks(escalate: bool = True):
-    review = await asyncio.to_thread(get_aja_memory().review, 7, 24, escalate)
+    review = await asyncio.to_thread(lambda: get_aja_memory().review(escalate=escalate))
     return {"review": review}
 
 
@@ -1359,7 +1692,7 @@ async def list_communications(
 
 @app.post("/communications", dependencies=[Depends(verify_token)])
 async def create_communication(request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         message = await asyncio.to_thread(get_aja_memory().create_communication, body)
     except ValueError as exc:
@@ -1377,19 +1710,21 @@ async def get_communication(message_id: str):
 
 @app.patch("/communications/{message_id}", dependencies=[Depends(verify_token)])
 async def update_communication(message_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         message = await asyncio.to_thread(
             get_aja_memory().update_communication, message_id, body
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found.")
     return {"ok": True, "message": message}
 
 
 @app.post("/communications/{message_id}/edit", dependencies=[Depends(verify_token)])
 async def edit_communication(message_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     try:
         message = await asyncio.to_thread(
             get_aja_memory().edit_communication,
@@ -1399,6 +1734,8 @@ async def edit_communication(message_id: str, request: Request):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found.")
     return {"ok": True, "message": message}
 
 
@@ -1410,12 +1747,14 @@ async def approve_communication(message_id: str):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found.")
     return {"ok": True, "message": message}
 
 
 @app.post("/communications/{message_id}/reject", dependencies=[Depends(verify_token)])
 async def reject_communication(message_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request, allow_empty=True)
     try:
         message = await asyncio.to_thread(
             get_aja_memory().reject_communication,
@@ -1424,6 +1763,8 @@ async def reject_communication(message_id: str, request: Request):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found.")
     return {"ok": True, "message": message}
 
 
@@ -1452,7 +1793,7 @@ async def get_scheduler_config():
 
 @app.patch("/scheduler/config", dependencies=[Depends(verify_token)])
 async def update_scheduler_config(request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     config = await asyncio.to_thread(get_aja_memory().update_scheduler_config, body)
     return {"ok": True, "config": config}
 
@@ -1475,7 +1816,7 @@ async def deliver_scheduler_review(kind: str, request: Request):
         raise HTTPException(
             status_code=400, detail="Review kind must be morning, night, or weekly."
         )
-    body = await request.json()
+    body = await _read_json_dict(request, allow_empty=True)
     result = await deliver_executive_review(
         kind, body.get("chat_id"), bool(body.get("force", False))
     )
@@ -1486,7 +1827,7 @@ async def deliver_scheduler_review(kind: str, request: Request):
 
 @app.post("/scheduler/run", dependencies=[Depends(verify_token)])
 async def run_scheduler_due_reviews(request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request, allow_empty=True)
     force = bool(body.get("force", False))
     chat_id = body.get("chat_id")
     kinds = (
@@ -1502,7 +1843,7 @@ async def run_scheduler_due_reviews(request: Request):
 
 @app.post("/scheduler/snooze/{task_id}", dependencies=[Depends(verify_token)])
 async def snooze_task(task_id: str, request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request, allow_empty=True)
     try:
         task = await asyncio.to_thread(
             get_aja_memory().snooze_task,
@@ -1512,13 +1853,15 @@ async def snooze_task(task_id: str, request: Request):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found.")
     return {"ok": True, "task": task}
 
 
 @app.post("/telegram/command", dependencies=[Depends(verify_token)])
 async def post_telegram_command(request: Request):
     """Local test endpoint for the Telegram command router."""
-    body = await request.json()
+    body = await _read_json_dict(request)
     raw_user_id = body.get("user_id")
     if raw_user_id in (None, ""):
         allowlist_raw = get_allowlist("telegram") or ""
@@ -1574,7 +1917,10 @@ async def telegram_webhook():
 def get_diff():
     try:
         diff = subprocess.check_output(
-            ["git", "diff", "HEAD"], stderr=subprocess.STDOUT
+            ["git", "diff", "HEAD"],
+            stderr=subprocess.STDOUT,
+            cwd=str(PROJECT_ROOT),
+            timeout=15,
         ).decode()
         if not diff.strip():
             return {
@@ -1591,6 +1937,8 @@ def get_git_history():
         output = subprocess.check_output(
             ["git", "log", "-n", "5", "--pretty=format:%h|%an|%ar|%s"],
             stderr=subprocess.STDOUT,
+            cwd=str(PROJECT_ROOT),
+            timeout=15,
         ).decode()
 
         commits = []
@@ -1720,22 +2068,26 @@ def get_runtime_batons():
 @app.get("/runtime/stream", dependencies=[Depends(verify_token)])
 async def runtime_stream(request: Request):
     async def event_generator():
-        last_payload = None
+        last_hash = None
+        last_keepalive = 0.0
 
         while True:
             if await request.is_disconnected():
                 break
 
             snapshot = await asyncio.to_thread(build_runtime_snapshot)
-            payload = json.dumps(snapshot)
+            diff_hash = _json_diff_hash(snapshot, strip_keys=_RUNTIME_STREAM_VOLATILE_KEYS)
+            now = time.monotonic()
 
-            if payload != last_payload:
-                yield f"data: {payload}\n\n"
-                last_payload = payload
-            else:
+            if diff_hash != last_hash:
+                yield f"data: {json.dumps(snapshot)}\n\n"
+                last_hash = diff_hash
+                last_keepalive = now
+            elif (now - last_keepalive) >= 25.0:
                 yield ": keepalive\n\n"
+                last_keepalive = now
 
-            await asyncio.sleep(1)
+            await asyncio.sleep(5)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -1807,7 +2159,7 @@ async def get_runtime_events_from_db(limit: int = 50):
 @app.post("/swarm/run", dependencies=[Depends(verify_token)])
 async def swarm_run(request: Request):
     """Trigger a SwarmEngine mission from the dashboard."""
-    body = await request.json()
+    body = await _read_json_dict(request)
     objective = body.get("objective", "").strip()
     if not objective:
         raise HTTPException(status_code=400, detail="Missing 'objective' field.")
@@ -1924,7 +2276,7 @@ def get_config():
 
 @app.post("/config", dependencies=[Depends(verify_token)])
 async def update_config(request: Request):
-    body = await request.json()
+    body = await _read_json_dict(request)
     cfg = load_config()
 
     if "provider" in body:
@@ -2174,6 +2526,37 @@ async def create_embeddings(req: EmbeddingsRequest):
     }
 
 
+push_dispatcher = WebPushDispatcher(data_dir_provider=lambda: DATA_DIR)
+
+register_pwa_routes(
+    app,
+    verify_token_dep=verify_token,
+    api_token_provider=lambda: API_TOKEN,
+    auth_mode_provider=_get_auth_mode,
+    cf_verifier_provider=lambda: _cf_verifier,
+    allowed_origins_provider=_resolve_allowed_origins,
+    core_provider=lambda: get_or_create_conversation_core(app),
+    data_dir_provider=lambda: DATA_DIR,
+    push_supported_provider=lambda: push_dispatcher.is_enabled() and push_dispatcher.is_push_available(),
+)
+
+register_pwa_ops_routes(
+    app,
+    verify_token_dep=verify_token,
+    memory_provider=lambda: get_aja_memory(),
+    guardian_runner=lambda cmd: run_file_guardian_check(cmd),
+    shell_runner=lambda cmd: run_shell_command(cmd),
+)
+
+register_pwa_push_routes(
+    app,
+    verify_token_dep=verify_token,
+    dispatcher=push_dispatcher,
+)
+
+register_spa_routes(app, STATIC_DIR)
+
+
 def start_dashboard():
     """Compatibility shim for the deprecated dashboard launcher."""
     payload = {
@@ -2190,4 +2573,10 @@ if __name__ == "__main__":
     import uvicorn
 
     host, port = resolve_bridge_bind()
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        proxy_headers=True,
+        forwarded_allow_ips=_ctx.proxy_forwarded_allow_ips,
+    )

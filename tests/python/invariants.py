@@ -58,7 +58,16 @@ VALID_MISSION_STATUSES = {
     "FAILED",
     "REJECTED",
 }
-VALID_APPROVAL_STATUSES = {"pending", "resolved", "approved", "rejected"}
+VALID_APPROVAL_STATUSES = {
+    "pending",
+    "resolved",
+    "approved",
+    "rejected",
+    "expired",
+    "blocked",
+    "executing",
+    "failed",
+}
 VALID_WORKER_STATUSES = {"ONLINE", "OFFLINE"}
 VALID_COMM_DELIVERY_STATUSES = {"pending", "sent"}
 VALID_COMM_APPROVAL_STATUSES = {"awaiting", "approved", "rejected"}

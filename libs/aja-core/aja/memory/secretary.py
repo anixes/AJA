@@ -1,14 +1,18 @@
 import contextlib
-import os
-import uuid
 import json
 import logging
+import os
+import tempfile
+import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import threading
-from typing import List, Dict, Any, Optional, Union
+from typing import Any, Dict, List, Optional, Union
+from zoneinfo import ZoneInfo
+
 import lancedb
 import pyarrow as pa
+
 from aja.config import PROJECT_ROOT, DATA_DIR
 from aja.memory.manager import get_lancedb_connection, list_tables_defensive
 
@@ -16,6 +20,103 @@ logger = logging.getLogger("aja.memory.secretary")
 
 CHAT_TTL_DAYS = int(os.getenv("AJA_CHAT_TTL_DAYS", "30"))
 CHAT_PRUNE_EVERY_N_WRITES = 25
+
+_APPROVAL_CORE_COLUMNS = frozenset(
+    {
+        "approval_id",
+        "kind",
+        "description",
+        "status",
+        "resolution_note",
+        "created_at",
+        "updated_at",
+        "metadata_json",
+        "vector",
+    }
+)
+_APPROVAL_PROMOTED_FIELDS = (
+    "command",
+    "command_preview",
+    "tool",
+    "action_type",
+    "root_binary",
+    "risk_level",
+    "level",
+    "reasons",
+    "operator_reason",
+    "rollback_path",
+    "dry_run_summary",
+    "requester_source",
+    "telegram_meta",
+    "user_id",
+    "expires_at",
+    "approval_expires_at",
+)
+_DEFAULT_SCHEDULER_CONFIG: Dict[str, Any] = {
+    "enabled": True,
+    "timezone": "UTC",
+    "morning_hour": 8,
+    "morning_minute": 0,
+    "night_hour": 21,
+    "night_minute": 0,
+    "weekly_day": 6,  # Sunday (Monday=0 .. Sunday=6)
+    "weekly_hour": 18,
+    "weekly_minute": 0,
+    "last_delivered": {},
+}
+
+
+def _unpack_approval_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Promote known fields from ``metadata_json`` without overwriting core columns."""
+    out = dict(row)
+    raw_meta = out.get("metadata_json")
+    meta: Dict[str, Any] = {}
+    if isinstance(raw_meta, str) and raw_meta.strip():
+        try:
+            parsed = json.loads(raw_meta)
+            if isinstance(parsed, dict):
+                meta = parsed
+        except (TypeError, ValueError):
+            meta = {}
+    elif isinstance(raw_meta, dict):
+        meta = raw_meta
+
+    for field in _APPROVAL_PROMOTED_FIELDS:
+        if field in _APPROVAL_CORE_COLUMNS:
+            continue
+        if field in meta and meta[field] is not None:
+            out[field] = meta[field]
+
+    # Mirror expiry keys symmetrically for callers reading either convention.
+    if out.get("expires_at") and not out.get("approval_expires_at"):
+        out["approval_expires_at"] = out["expires_at"]
+    elif out.get("approval_expires_at") and not out.get("expires_at"):
+        out["expires_at"] = out["approval_expires_at"]
+    return out
+
+
+def _atomic_write_json(target_path: Path, payload: Any) -> None:
+    """Atomically write JSON via temp file + os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 def utc_now() -> str:
@@ -979,6 +1080,7 @@ class AJAMemory:
             "channel": data.get("channel", "telegram"),
             "delivery_status": "pending",
             "approval_status": "awaiting",
+            "rejection_reason": "",
             "created_at": utc_now(),
             "updated_at": utc_now(),
         }
@@ -1034,14 +1136,74 @@ class AJAMemory:
     def approve_communication(self, message_id: str) -> Dict[str, Any]:
         return self.update_communication(message_id, {"approval_status": "approved"})
 
-    def reject_communication(self, message_id: str, reason: str = "") -> Dict[str, Any]:
+    def reject_communication(self, message_id: str, reason: str = "") -> Optional[Dict[str, Any]]:
         return self.update_communication(
             message_id, {"approval_status": "rejected", "rejection_reason": reason}
         )
 
+    def edit_communication(
+        self,
+        message_id: str,
+        draft_content: str,
+        note: str = "",
+        **kwargs: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update draft content and reset approval_status to ``awaiting``."""
+        if not self.get_communication(message_id):
+            return None
+        allowed_cols = set(COMMUNICATIONS_SCHEMA.names) - {"message_id", "created_at"}
+        updates: Dict[str, Any] = {
+            "draft_content": draft_content,
+            "approval_status": "awaiting",
+        }
+        for key, value in kwargs.items():
+            if key in allowed_cols:
+                updates[key] = value
+        return self.update_communication(message_id, updates)
+
+    def communication_summary(self) -> Dict[str, Any]:
+        """Aggregate communication counts and recent pending previews."""
+        table = self.db.open_table("aja_communications")
+        rows = table.search().to_list()
+        pending_rows = []
+        approved = 0
+        sent = 0
+        rejected = 0
+        for row in rows:
+            a_status = str(row.get("approval_status") or "").lower()
+            d_status = str(row.get("delivery_status") or "").lower()
+            if a_status in {"awaiting", "pending"}:
+                pending_rows.append(row)
+            elif a_status == "approved":
+                approved += 1
+            elif a_status == "rejected":
+                rejected += 1
+            if d_status == "sent":
+                sent += 1
+        pending_rows.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
+        previews = [
+            {
+                "message_id": r.get("message_id"),
+                "recipient": r.get("recipient"),
+                "channel": r.get("channel"),
+                "approval_status": r.get("approval_status"),
+                "delivery_status": r.get("delivery_status"),
+                "preview": str(r.get("draft_content") or r.get("content") or "")[:120],
+            }
+            for r in pending_rows[:5]
+        ]
+        return {
+            "total": len(rows),
+            "pending_approval": len(pending_rows),
+            "approved": approved,
+            "sent": sent,
+            "rejected": rejected,
+            "pending_previews": previews,
+        }
+
     def update_communication(
         self, message_id: str, updates: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("aja_communications")
         updates["updated_at"] = utc_now()
         table.update(where=f"message_id = {sanitize_value(message_id)}", values=updates)
@@ -1064,7 +1226,18 @@ class AJAMemory:
     def create_approval(self, data: Dict[str, Any]) -> str:
         aid = data.get("approval_id") or uuid.uuid4().hex[:8]
         table = self.db.open_table("aja_approvals")
-        metadata = data.get("metadata") or {}
+        metadata: Dict[str, Any] = {
+            k: v
+            for k, v in data.items()
+            if k not in _APPROVAL_CORE_COLUMNS and k != "metadata"
+        }
+        explicit_meta = data.get("metadata")
+        if isinstance(explicit_meta, dict):
+            metadata.update(explicit_meta)
+        if metadata.get("expires_at") and not metadata.get("approval_expires_at"):
+            metadata["approval_expires_at"] = metadata["expires_at"]
+        elif metadata.get("approval_expires_at") and not metadata.get("expires_at"):
+            metadata["expires_at"] = metadata["approval_expires_at"]
         text = " ".join(
             part
             for part in (data.get("kind", ""), data.get("description", ""))
@@ -1076,6 +1249,7 @@ class AJAMemory:
             "kind": data.get("kind", "manual"),
             "description": data.get("description", ""),
             "status": "pending",
+            "resolution_note": "",
             "created_at": utc_now(),
             "updated_at": utc_now(),
             "metadata_json": json.dumps(metadata),
@@ -1092,16 +1266,16 @@ class AJAMemory:
             .limit(1)
             .to_list()
         )
-        return results[0] if results else None
+        return _unpack_approval_row(results[0]) if results else None
 
     def get_active_approval(self) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("aja_approvals")
         results = table.search().where("status = 'pending'").limit(1).to_list()
-        return results[0] if results else None
+        return _unpack_approval_row(results[0]) if results else None
 
     def update_approval(
         self, approval_id: str, status: str, note: str = ""
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         table = self.db.open_table("aja_approvals")
         table.update(
             where=f"approval_id = {sanitize_value(approval_id)}",
@@ -1116,12 +1290,44 @@ class AJAMemory:
         query = table.search()
         if statuses:
             query = query.where(f"status IN {sanitize_value(statuses)}")
-        return query.limit(limit).to_list()
+        return [_unpack_approval_row(r) for r in query.limit(limit).to_list()]
 
     def log_approval_audit(self, entry: Dict[str, Any]):
         self.record_scheduler_event(
             "approval_audit", entry.get("approval_id", "none"), entry
         )
+
+    def list_approval_audit(
+        self, approval_id: str, limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        """Return audit trail entries for an approval, newest-first."""
+        table = self.db.open_table("aja_runtime_events")
+        eff_limit = max(1, int(limit))
+        window = max(eff_limit * 10, 200)
+        where_clause = (
+            f"kind = 'approval_audit' AND target = {sanitize_value(approval_id)}"
+        )
+        query = table.search().where(where_clause)
+        try:
+            total = table.count_rows(filter=where_clause)
+            if total > window:
+                query = query.offset(total - window)
+        except Exception:
+            pass
+        rows = query.limit(window).to_list()
+        rows.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        rows = rows[:eff_limit]
+        for r in rows:
+            raw = r.get("metadata_json")
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    r["metadata"] = parsed if isinstance(parsed, dict) else {}
+                except (TypeError, ValueError):
+                    r["metadata"] = {}
+            else:
+                r["metadata"] = {}
+        return rows
 
     # --- Conversational working-set mirroring ---
 
@@ -1242,20 +1448,124 @@ class AJAMemory:
         return eid
 
     def get_runtime_events(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Returns the newest runtime events, newest-first (bounded read)."""
+        """Returns the newest runtime events, newest-first (bounded tail read)."""
         table = self.db.open_table("aja_runtime_events")
-        rows = table.search().limit(max(1, int(limit))).to_list()
+        eff_limit = max(1, int(limit))
+        window = max(eff_limit * 10, 200)
+        query = table.search()
+        try:
+            total = table.count_rows()
+            if total > window:
+                query = query.offset(total - window)
+        except Exception:
+            pass
+        rows = query.limit(window).to_list()
         rows.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        rows = rows[:eff_limit]
         for r in rows:
             raw = r.get("metadata_json")
             if raw:
                 try:
-                    r["metadata"] = json.loads(raw)
+                    parsed = json.loads(raw)
+                    r["metadata"] = parsed if isinstance(parsed, dict) else {}
                 except (TypeError, ValueError):
                     r["metadata"] = {}
             else:
                 r["metadata"] = {}
         return rows
+
+    # --- Scheduler Config & Executive Reviews ---
+
+    def _scheduler_config_path(self) -> Path:
+        return self.db_path.parent / "scheduler_config.json"
+
+    def get_scheduler_config(self) -> Dict[str, Any]:
+        """Load persisted scheduler config merged over sensible defaults."""
+        cfg = dict(_DEFAULT_SCHEDULER_CONFIG)
+        cfg["last_delivered"] = {}
+        path = self._scheduler_config_path()
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for key, val in loaded.items():
+                        if key == "last_delivered" and isinstance(val, dict):
+                            cfg["last_delivered"] = dict(val)
+                        else:
+                            cfg[key] = val
+            except Exception as exc:
+                logger.warning("Failed to read scheduler_config.json: %s", exc)
+        return cfg
+
+    def update_scheduler_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge updates into scheduler_config.json atomically and return it."""
+        cfg = self.get_scheduler_config()
+        if isinstance(updates, dict):
+            for key, val in updates.items():
+                if key == "last_delivered" and isinstance(val, dict):
+                    merged = dict(cfg.get("last_delivered") or {})
+                    merged.update(val)
+                    cfg["last_delivered"] = merged
+                else:
+                    cfg[key] = val
+        _atomic_write_json(self._scheduler_config_path(), cfg)
+        return cfg
+
+    @staticmethod
+    def _resolve_review_clock(
+        cfg: Dict[str, Any], now: Optional[datetime] = None
+    ) -> tuple[datetime, str, str]:
+        tz_name = str(cfg.get("timezone") or "UTC").strip()
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = timezone.utc
+        raw_now = now or datetime.now(timezone.utc)
+        if raw_now.tzinfo is None:
+            raw_now = raw_now.replace(tzinfo=tz)
+        current = raw_now.astimezone(tz)
+        today_key = current.strftime("%Y-%m-%d")
+        iso_year, iso_week, _ = current.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        return current, today_key, week_key
+
+    def mark_review_delivered(
+        self, kind: str, now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Record a delivered review stamp so due_review_kinds() deduplicates it."""
+        cfg = self.get_scheduler_config()
+        _current, today_key, week_key = self._resolve_review_clock(cfg, now=now)
+        stamp = week_key if kind == "weekly" else today_key
+        return self.update_scheduler_config({"last_delivered": {kind: stamp}})
+
+    def due_review_kinds(self, now: Optional[datetime] = None) -> List[str]:
+        """Compute due review kinds (``morning``, ``night``, ``weekly``)."""
+        cfg = self.get_scheduler_config()
+        if not cfg.get("enabled", True):
+            return []
+        current, today_key, week_key = self._resolve_review_clock(cfg, now=now)
+        last_delivered = cfg.get("last_delivered") if isinstance(cfg.get("last_delivered"), dict) else {}
+        cur_minutes = current.hour * 60 + current.minute
+
+        due: List[str] = []
+        morning_minutes = int(cfg.get("morning_hour", 8)) * 60 + int(cfg.get("morning_minute", 0))
+        if cur_minutes >= morning_minutes and last_delivered.get("morning") != today_key:
+            due.append("morning")
+
+        night_minutes = int(cfg.get("night_hour", 21)) * 60 + int(cfg.get("night_minute", 0))
+        if cur_minutes >= night_minutes and last_delivered.get("night") != today_key:
+            due.append("night")
+
+        weekly_day = int(cfg.get("weekly_day", 6))
+        weekly_minutes = int(cfg.get("weekly_hour", 18)) * 60 + int(cfg.get("weekly_minute", 0))
+        if (
+            current.weekday() == weekly_day
+            and cur_minutes >= weekly_minutes
+            and last_delivered.get("weekly") != week_key
+        ):
+            due.append("weekly")
+
+        return due
 
     # --- Maintenance ---
 

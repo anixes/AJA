@@ -121,6 +121,19 @@ class MemoryNote:
         )
 
 
+def _redact_value(value: Any) -> Any:
+    """Recursively redact secrets in strings inside metadata/tags structures."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: _redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item) for item in value)
+    return value
+
+
 class ObsidianVaultStore:
     """
     A production-grade Obsidian-compatible vault store for long-term memory.
@@ -185,8 +198,8 @@ class ObsidianVaultStore:
             return True
         from aja.memory.vault_indexer import DEFAULT_EXCLUDED_DIRS
         try:
-            rel_parts = md_file.relative_to(self._vault_path).parts
-        except ValueError:
+            rel_parts = md_file.resolve().relative_to(self._vault_path.resolve()).parts
+        except (OSError, ValueError):
             rel_parts = md_file.parts
         return any(part.startswith(".") or part in DEFAULT_EXCLUDED_DIRS for part in rel_parts)
 
@@ -248,33 +261,44 @@ class ObsidianVaultStore:
         """
         safe_id = re.sub(r'[^\w\-]', '_', note_id)
 
-        # 1. Check cache first
-        if note_id in self._id_to_path_cache:
-            p = self._id_to_path_cache[note_id]
-            if p.exists():
-                return p
-        if safe_id in self._id_to_path_cache:
-            p = self._id_to_path_cache[safe_id]
-            if p.exists():
-                return p
+        # 1. Check cache first (re-validate containment and exclusion)
+        vault_root = self._vault_path.resolve()
+        for key in (note_id, safe_id):
+            if key in self._id_to_path_cache:
+                p = self._id_to_path_cache[key]
+                try:
+                    resolved = p.resolve()
+                except OSError:
+                    self._id_to_path_cache.pop(key, None)
+                    continue
+                if p.exists() and resolved.is_relative_to(vault_root) and not self._is_excluded_path(resolved):
+                    return p
+                self._id_to_path_cache.pop(key, None)
 
         # 2. Check if already exists in any subfolder by direct filename
         for existing in self._vault_path.rglob(f"{safe_id}.md"):
-            if not existing.name.endswith(".lock"):
-                self._id_to_path_cache[note_id] = existing
-                self._id_to_path_cache[safe_id] = existing
-                return existing
+            if self._is_excluded_path(existing):
+                continue
+            try:
+                if not existing.resolve().is_relative_to(vault_root):
+                    continue
+            except OSError:
+                continue
+            self._id_to_path_cache[note_id] = existing
+            self._id_to_path_cache[safe_id] = existing
+            return existing
 
         # 3. Cache miss: scan/rebuild index to resolve YAML frontmatter ID
         self._rebuild_index_cache()
-        if note_id in self._id_to_path_cache:
-            p = self._id_to_path_cache[note_id]
-            if p.exists():
-                return p
-        if safe_id in self._id_to_path_cache:
-            p = self._id_to_path_cache[safe_id]
-            if p.exists():
-                return p
+        for key in (note_id, safe_id):
+            if key in self._id_to_path_cache:
+                p = self._id_to_path_cache[key]
+                try:
+                    resolved = p.resolve()
+                except OSError:
+                    continue
+                if p.exists() and resolved.is_relative_to(vault_root) and not self._is_excluded_path(resolved):
+                    return p
 
         # 4. Target creation path for new notes (containment-checked)
         vault_root = self._vault_path.resolve()
@@ -398,18 +422,20 @@ class ObsidianVaultStore:
             note_hash = hashlib.sha256(hash_input).hexdigest()[:12]
             note_id = f"mem_{timestamp}_{note_hash}"
         
-        # Redact secrets from content
+        # Redact secrets from content, tags, and metadata
         redacted_content = redact_secrets(content)
+        redacted_tags = [str(_redact_value(t)) for t in tags]
+        redacted_metadata = _redact_value(metadata)
         
         # Create the note object
         now = datetime.now()
         note = MemoryNote(
             id=note_id,
             content=redacted_content,
-            tags=tags,
+            tags=redacted_tags,
             created_at=now,
             updated_at=now,
-            metadata=metadata
+            metadata=redacted_metadata
         )
         
         # Write atomically with file lock
@@ -536,13 +562,13 @@ class ObsidianVaultStore:
         if existing_note is None:
             return False
         
-        # Apply updates
+        # Apply updates (redact secrets across content, tags, and metadata)
         if content is not None:
             existing_note.content = redact_secrets(content)
         if tags is not None:
-            existing_note.tags = tags
+            existing_note.tags = [str(_redact_value(t)) for t in tags]
         if metadata is not None:
-            existing_note.metadata.update(metadata)
+            existing_note.metadata.update(_redact_value(metadata))
         
         existing_note.updated_at = datetime.now()
         
@@ -708,7 +734,8 @@ class ObsidianVaultStore:
         self,
         query: str,
         tags: Optional[List[str]] = None,
-        limit: int = 50
+        limit: int = 50,
+        semantic: bool = True,
     ) -> List[MemoryNote]:
         """
         Search through all memory notes in the vault using multi-tier relevance scoring.
@@ -739,7 +766,7 @@ class ObsidianVaultStore:
         
         # Hybrid Semantic Enhancement via BGE-M3 (Triad 0.7/0.2/0.1 weighting)
         vector_hits: Dict[str, float] = {}
-        if query_clean:
+        if query_clean and semantic:
             try:
                 from aja.embeddings.service import get_embedding_service
                 from aja.memory.vector import MultimodalVectorMemory
@@ -779,8 +806,8 @@ class ObsidianVaultStore:
                 continue
             try:
                 try:
-                    rel_parts = md_file.relative_to(self._vault_path).parts
-                except ValueError:
+                    rel_parts = md_file.resolve().relative_to(self._vault_path.resolve()).parts
+                except (OSError, ValueError):
                     rel_parts = md_file.parts
                 is_cat = any(sub in rel_parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
                 note = MemoryNote.from_file(md_file, strict=is_cat)
@@ -869,10 +896,15 @@ class ObsidianVaultStore:
         results: List[MemoryNote] = []
         
         for md_file in self._vault_path.rglob("*.md"):
-            if md_file.name.endswith(".lock"):
+            if self._is_excluded_path(md_file):
                 continue
             try:
-                note = MemoryNote.from_file(md_file)
+                try:
+                    rel_parts = md_file.resolve().relative_to(self._vault_path.resolve()).parts
+                except (OSError, ValueError):
+                    rel_parts = md_file.parts
+                is_cat = any(sub in rel_parts for sub in ("episodes", "facts", "skills", "missions", "reflections"))
+                note = MemoryNote.from_file(md_file, strict=is_cat)
                 results.append(note)
             except (ValueError, FileNotFoundError):
                 continue
@@ -916,8 +948,8 @@ class ObsidianVaultStore:
             health_report["issues"].append("Vault path is not a directory")
             return health_report
         
-        # Count notes and check validity
-        md_files = [f for f in self._vault_path.rglob("*.md") if not f.name.endswith(".lock")]
+        # Count notes and check validity (ignore excluded/dot directories)
+        md_files = [f for f in self._vault_path.rglob("*.md") if not self._is_excluded_path(f)]
         health_report["total_notes"] = len(md_files)
         category_counts: Dict[str, int] = {}
         base_dir = (self._vault_path / self._namespace) if self._namespace else self._vault_path

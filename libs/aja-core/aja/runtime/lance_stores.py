@@ -24,8 +24,18 @@ class LanceRuntimeStore:
     def create_approval(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.memory.create_approval(data)
 
-    def update_approval(self, approval_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
-        return self.memory.update_approval(approval_id, updates)
+    def update_approval(
+        self, approval_id: str, status_or_updates: str | Dict[str, Any], note: str = ""
+    ) -> Optional[Dict[str, Any]]:
+        if isinstance(status_or_updates, dict):
+            status = str(status_or_updates.get("status") or "")
+            resolved_note = str(
+                status_or_updates.get("resolution_note")
+                if "resolution_note" in status_or_updates
+                else status_or_updates.get("note", note)
+            )
+            return self.memory.update_approval(approval_id, status, resolved_note)
+        return self.memory.update_approval(approval_id, str(status_or_updates), note)
 
     def publish_heartbeat(self, worker_id: str, status: str = "ONLINE", name: str = "AJA Worker") -> Dict[str, Any]:
         return self.memory.publish_heartbeat(worker_id, status=status, name=name)

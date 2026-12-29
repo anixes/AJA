@@ -206,8 +206,8 @@ async def run_file_guardian_check(command: str):
         result = _classify(command)
         raw_decision = result.get("decision", "deny")
         # Map classify_command decisions → file-guardian style uppercase decision.
-        # "allow" → ALLOW; "ask" or "deny" → DENY (conservative default).
-        decision = "ALLOW" if raw_decision == "allow" else "DENY"
+        # "allow" → ALLOW; "ask" → ASK; anything else → DENY (fail-closed).
+        decision = {"allow": "ALLOW", "ask": "ASK"}.get(raw_decision, "DENY")
         return {
             "decision": decision,
             "level": result.get("level", "UNKNOWN"),

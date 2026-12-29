@@ -348,6 +348,8 @@ async def deliver_executive_review(
         {"summary": review["summary"]},
         True,
     )
+    if hasattr(memory, "mark_review_delivered"):
+        await asyncio.to_thread(memory.mark_review_delivered, kind)
     return {"ok": True, "review": review, "event": event}
 
 
@@ -490,6 +492,8 @@ def execute_aja_command_sync(
                     if action == "complete"
                     else memory.archive_task(task_id)
                 )
+                if not task:
+                    return f"No AJA task found for {task_id}."
                 return f"{action.title()}d: {task['title']}\nid: {task['task_id']}\nstatus: {task['status']}"
             except KeyError:
                 return f"No AJA task found for {task_id}."
@@ -507,6 +511,8 @@ def execute_aja_command_sync(
         message_id = normalized.split(maxsplit=2)[2].strip()
         try:
             message = memory.approve_communication(message_id)
+            if not message:
+                return f"No message found for {message_id}."
             return f"Approved message {message['message_id']}. It is ready to send, but not sent yet."
         except KeyError:
             return f"No message found for {message_id}."
@@ -515,6 +521,8 @@ def execute_aja_command_sync(
         message_id = normalized.split(maxsplit=2)[2].strip()
         try:
             message = memory.reject_communication(message_id)
+            if not message:
+                return f"No message found for {message_id}."
             return f"Rejected message {message['message_id']}."
         except KeyError:
             return f"No message found for {message_id}."
@@ -527,6 +535,8 @@ def execute_aja_command_sync(
             message = memory.edit_communication(
                 parts[2], parts[3], "Edited from command."
             )
+            if not message:
+                return f"No message found for {parts[2]}."
             return format_communication_for_mobile(message)
         except KeyError:
             return f"No message found for {parts[2]}."

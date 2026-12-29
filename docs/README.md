@@ -11,7 +11,8 @@ AJA is a local-first personal AI operator and durable execution runtime built fo
 3. **[Configuration Guide](operator/CONFIGURATION.md)** — `aja.json`, `AJA_DATA_DIR`, env vars, verified models
 4. **[Obsidian & Vault Memory](operator/VAULT_MEMORY.md)** — Second-brain setup, indexing, and 5 Vault tools
 5. **[VPS Runbook (Docker Compose)](operator/VPS.md)** — Lightweight `docker-compose.vps.yml` deployment for Hetzner/Oracle ARM64
-6. **[Telegram Client](clients/TELEGRAM.md)** — Remote control, voice notes, document ingestion, GPU controls
+6. **[PWA Setup (`aja.anixes.in`)](operator/PWA_SETUP.md)** — Android-first Web Push, Cloudflare Tunnel & Access setup
+7. **[Telegram Client](clients/TELEGRAM.md)** — Remote control, voice notes, document ingestion, GPU controls
 
 ---
 
@@ -27,6 +28,7 @@ AJA is a local-first personal AI operator and durable execution runtime built fo
 - [FLEET.md](operator/FLEET.md) — Multi-host HMAC-signed baton handover
 - [PERFORMANCE.md](operator/PERFORMANCE.md) — Benchmarks & profiling
 - [VPS.md](operator/VPS.md) — Docker Compose VPS runbook (`docker/docker-compose.vps.yml`)
+- [PWA_SETUP.md](operator/PWA_SETUP.md) — Android-first PWA, Web Push & Cloudflare Access setup (`aja.anixes.in`)
 
 ### Clients & Gateways (`clients/`)
 - [CLIENTS_AND_GATEWAYS.md](clients/CLIENTS_AND_GATEWAYS.md) — Runtime/client separation model

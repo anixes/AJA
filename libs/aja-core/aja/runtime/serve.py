@@ -113,22 +113,25 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
 
     # File watcher service (optional — requires watchdog + config rules)
     file_watcher = None
+    shared_core = None
     try:
         from aja.config import CONFIG
 
         fw_rules = getattr(getattr(CONFIG, "file_watchers", None), "rules", [])
         if fw_rules:
             from aja.core.conversation import ConversationCore
+            from aja.interface.tui_widgets.sessions import FileSessionStore
             from aja.llm import get_gateway_for_model, resolve_active_model_string
             from aja.orchestration.tools.executor import ToolExecutor
             from aja.orchestration.tools.native import NativeToolRegistry
             from aja.automation.file_watcher import FileWatcherService, FileWatcherRule
 
             gw, _ = get_gateway_for_model(resolve_active_model_string())
-            core = ConversationCore(
+            shared_core = ConversationCore(
                 gateway=gw,
                 tools_registry=NativeToolRegistry(),
                 executor=ToolExecutor(),
+                sessions=FileSessionStore(),
                 loop_overrides={"settings": CONFIG.swarm_settings},
             )
             rules = [
@@ -142,7 +145,7 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
                 )
                 for r in fw_rules
             ]
-            file_watcher = FileWatcherService(rules=rules, core=core)
+            file_watcher = FileWatcherService(rules=rules, core=shared_core)
             file_watcher.start()
             logger.info("File watcher service started with %d rules.", len(rules))
     except Exception as exc:
@@ -193,17 +196,23 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
     bridge_server = None
     try:
         import uvicorn
+        from aja.api.app_context import get_app_context
         from aja.api.bridge import app as bridge_app, resolve_bridge_bind
         import os
 
+        if shared_core is not None:
+            bridge_app.state.core = shared_core
         os.environ["AJA_BRIDGE_BACKGROUND_DISABLED"] = "1"
         b_host, b_port = resolve_bridge_bind()
+        ctx = get_app_context()
         uv_config = uvicorn.Config(
             bridge_app,
             host=b_host,
             port=b_port,
             log_level="warning",
             access_log=False,
+            proxy_headers=True,
+            forwarded_allow_ips=ctx.proxy_forwarded_allow_ips,
         )
         bridge_server = uvicorn.Server(uv_config)
         bridge_task = asyncio.create_task(bridge_server.serve(), name="aja-serve-bridge")

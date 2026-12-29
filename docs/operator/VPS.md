@@ -15,8 +15,8 @@ inbound ports besides SSH.
 
 | Host | Price | Specs | Notes |
 |------|-------|-------|-------|
-| **Hetzner CAX11** ✅ recommended | ~€4/mo | 2 vCPU (AMD), 4 GB RAM, 40 GB, ARM64 | Best value; no idle-reclaim games; simple flat pricing. |
-| Oracle Free Tier A1.Flex | $0 | ARM64, up to 4 OCPU/24 GB total free-tier pool — **halved to 2 OCPU / 12 GB from June-2026** | Always-Free, but: (a) capacity for new A1 shapes is often unavailable in popular regions; (b) **idle VMs may be reclaimed** — Oracle stops/reclaims instances deemed idle (low CPU/network over time). Mitigation: upgrade to **Pay As You Go** (PAYG) — still free within the always-free allowance but exempt from idle reclamation and gets better capacity access. |
+| **Hetzner CAX11** ✅ recommended | €5.99/mo excl. VAT | 2 ARM64 Ampere vCPUs, 4 GB ECC RAM, 40 GB NVMe, 20 TB traffic | Best value; no idle-reclaim games; simple flat pricing. |
+| Oracle Free Tier A1.Flex | $0 | ARM64, 2 OCPU / 12 GB RAM (halved June 2026) | Always-Free, but: (a) capacity for new A1 shapes is often unavailable in popular regions; (b) **idle VMs may be reclaimed** — Oracle stops/reclaims instances deemed idle (low CPU/network over time). Mitigation: upgrade to **Pay As You Go** (PAYG) — still free within the always-free allowance but exempt from idle reclamation and gets better capacity access. |
 
 Both options are ARM64-capable; the Dockerfile builds fine on `linux/arm64`
 (Rust/maturin stage included). The CAX11's 4 GB is comfortable; the halved

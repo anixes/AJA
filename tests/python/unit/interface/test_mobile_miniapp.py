@@ -19,22 +19,36 @@ def client():
 
 
 def test_miniapp_static_mount(client):
-    """Verify that Telegram Mini App static files are mounted at /app."""
-    response = client.get("/app/")
-    assert response.status_code == 200
-    assert "<title>AJA Mission Control</title>" in response.text
-    assert "telegram-web-app.js" in response.text
+    """Verify the built PWA shell is served at / and /app/ without Telegram CDN."""
+    for path in ("/", "/app/"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "<title>AJA</title>" in response.text
+        assert "telegram-web-app.js" not in response.text
+        assert 'href="/manifest.webmanifest"' in response.text
 
 
 def test_miniapp_static_assets(client):
-    """Verify CSS and JS assets are served properly."""
-    css_res = client.get("/app/styles.css")
-    assert css_res.status_code == 200
-    assert "--terminal-bg" in css_res.text
+    """Verify PWA manifest, service worker, theme script, and icons are served properly."""
+    manifest_res = client.get("/manifest.webmanifest")
+    assert manifest_res.status_code == 200
+    assert manifest_res.headers["content-type"].startswith("application/manifest+json")
+    manifest = manifest_res.json()
+    assert manifest["name"] == "AJA Console"
+    assert manifest["theme_color"] == "#18181b"
 
-    js_res = client.get("/app/app.js")
-    assert js_res.status_code == 200
-    assert "AJA Mission Control" in js_res.text
+    sw_res = client.get("/sw.js")
+    assert sw_res.status_code == 200
+    assert "no-cache" in sw_res.headers.get("cache-control", "")
+    assert sw_res.headers.get("service-worker-allowed") == "/"
+
+    theme_res = client.get("/theme-init.js")
+    assert theme_res.status_code == 200
+
+    icon_res = client.get("/icons/icon-192.png")
+    assert icon_res.status_code == 200
+    badge_res = client.get("/icons/badge-96.png")
+    assert badge_res.status_code == 200
 
 
 def test_mobile_tools_execution():

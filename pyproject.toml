@@ -58,9 +58,10 @@ browser  = ["playwright>=1.40"]
 desktop  = ["pyautogui>=0.9"]
 calendar = ["google-api-python-client>=2.0", "google-auth-oauthlib>=1.0"]
 watcher  = ["watchdog>=4.0"]
-vps      = ["fastembed>=0.3"]
+pwa      = ["PyJWT[cryptography]>=2.9", "pywebpush>=2.5.0"]
+vps      = ["fastembed>=0.3", "PyJWT[cryptography]>=2.9", "pywebpush>=2.5.0"]
 copilot  = ["aja-copilot"]
-all      = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,calendar,watcher,vps,copilot]"]
+all      = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,calendar,watcher,pwa,vps,copilot]"]
 dev     = [
     # Build
     "maturin>=1.4,<2.0",

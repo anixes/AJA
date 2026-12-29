@@ -36,10 +36,11 @@ async def transcribe_telegram_audio(
         "true",
         "yes",
     )
+    suffix = _audio_suffix(mime_type, filename)
     if prefer_local:
         try:
             transcript = await asyncio.to_thread(
-                _transcribe_with_faster_whisper, audio_bytes
+                _transcribe_with_faster_whisper, audio_bytes, suffix=suffix
             )
             if transcript:
                 return transcript
@@ -74,7 +75,9 @@ async def transcribe_telegram_audio(
 
     # 3. Try Local Whisper if installed
     try:
-        transcript = await asyncio.to_thread(_transcribe_with_local_whisper, audio_bytes)
+        transcript = await asyncio.to_thread(
+            _transcribe_with_local_whisper, audio_bytes, suffix=suffix
+        )
         if transcript:
             return transcript
     except Exception:
@@ -83,13 +86,39 @@ async def transcribe_telegram_audio(
     return None
 
 
+# Platform-neutral alias used by the PWA API layer (and future surfaces).
+transcribe_audio = transcribe_telegram_audio
+
+
+def _audio_suffix(mime_type: str, filename: Optional[str] = None) -> str:
+    """Return a container-accurate temp file extension for local STT engines."""
+    norm_mime = (mime_type or "").lower()
+    if "webm" in norm_mime:
+        return ".webm"
+    if "mp4" in norm_mime or "m4a" in norm_mime:
+        return ".m4a"
+    if "wav" in norm_mime:
+        return ".wav"
+    if "mp3" in norm_mime or "mpeg" in norm_mime:
+        return ".mp3"
+    if "ogg" in norm_mime or "oga" in norm_mime:
+        return ".ogg"
+    if filename:
+        ext = os.path.splitext(filename)[1].lower()
+        if ext in (".webm", ".m4a", ".mp4", ".wav", ".mp3", ".ogg", ".oga"):
+            return ext
+    return ".ogg"
+
+
 async def _transcribe_with_gemini(
     audio_bytes: bytes, mime_type: str, api_key: str
 ) -> Optional[str]:
     """Transcribes audio using Gemini 2.5 Flash multimodal input."""
-    # Ensure mime_type is valid for Gemini (audio/ogg, audio/mp3, audio/wav, etc.)
+    # Ensure mime_type is valid for Gemini (audio/ogg, audio/webm, audio/mp3, audio/wav, audio/mp4)
     norm_mime = mime_type.lower()
-    if "ogg" in norm_mime or "oga" in norm_mime:
+    if "webm" in norm_mime:
+        norm_mime = "audio/webm"
+    elif "ogg" in norm_mime or "oga" in norm_mime:
         norm_mime = "audio/ogg"
     elif "mp3" in norm_mime or "mpeg" in norm_mime:
         norm_mime = "audio/mp3"
@@ -195,12 +224,14 @@ def _get_local_faster_whisper_model(model_name: Optional[str] = None):
 
 
 def _transcribe_with_faster_whisper(
-    audio_bytes: bytes, model_name: Optional[str] = None
+    audio_bytes: bytes,
+    model_name: Optional[str] = None,
+    suffix: str = ".ogg",
 ) -> Optional[str]:
     """Transcribe audio bytes using locally installed faster-whisper."""
     import tempfile
 
-    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(audio_bytes)
         tmp_path = tmp.name
 
@@ -232,11 +263,14 @@ def _get_local_whisper_model():
     return _LOCAL_WHISPER_MODEL
 
 
-def _transcribe_with_local_whisper(audio_bytes: bytes) -> Optional[str]:
+def _transcribe_with_local_whisper(
+    audio_bytes: bytes,
+    suffix: str = ".ogg",
+) -> Optional[str]:
     """Fallback to locally installed whisper package if present."""
     import tempfile
 
-    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(audio_bytes)
         tmp_path = tmp.name
 

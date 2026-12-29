@@ -26,24 +26,29 @@ class AppContext:
     # Auth
     api_token: str
     default_api_token: str
+    cf_access_team_domain: str = ""
+    cf_access_aud: str = ""
+    auth_mode: str = ""
+    cookie_secure: bool = True
+    proxy_forwarded_allow_ips: str = "127.0.0.1"
 
     # Telegram
-    telegram_bot_token: str
-    telegram_allowed_user_id: str
-    telegram_webhook_secret: str
-    telegram_command_timeout: int
+    telegram_bot_token: str = ""
+    telegram_allowed_user_id: str = ""
+    telegram_webhook_secret: str = ""
+    telegram_command_timeout: int = 60
 
     # Paths
-    data_dir: Path
-    history_path: Path
-    pending_path: Path
-    audit_path: Path
-    runtime_state_path: Path
-    baton_dir: Path
-    config_path: Path
+    data_dir: Path = DATA_DIR
+    history_path: Path = DATA_DIR / "telegram-history.jsonl"
+    pending_path: Path = DATA_DIR / "telegram-pending.json"
+    audit_path: Path = DATA_DIR / "approval-audit.jsonl"
+    runtime_state_path: Path = DATA_DIR / "runtime-state.json"
+    baton_dir: Path = DATA_DIR / "batons"
+    config_path: Path = DATA_DIR / "config.json"
 
     # Shared state / collaborators
-    memory_provider: Callable[[], Any]
+    memory_provider: Callable[[], Any] = lambda: None
     ws_manager: Any = None
     approval_claim_locks: dict = field(default_factory=dict)
     trigger_counters: dict = field(default_factory=dict)
@@ -57,9 +62,19 @@ class AppContext:
             logger.warning(
                 "AJA_API_TOKEN is not set; generated an ephemeral API token for this process."
             )
+        raw_cookie_secure = (os.getenv("AJA_COOKIE_SECURE") or "1").strip().lower()
+        cookie_secure = raw_cookie_secure not in {"0", "false", "no", "off"}
         return cls(
             api_token=env_api_token or default_api_token,
             default_api_token=default_api_token,
+            cf_access_team_domain=(os.getenv("AJA_CF_ACCESS_TEAM_DOMAIN") or "").strip(),
+            cf_access_aud=(os.getenv("AJA_CF_ACCESS_AUD") or "").strip(),
+            auth_mode=(os.getenv("AJA_AUTH_MODE") or "").strip().lower(),
+            cookie_secure=cookie_secure,
+            proxy_forwarded_allow_ips=(
+                os.getenv("AJA_FORWARDED_ALLOW_IPS") or "127.0.0.1"
+            ).strip()
+            or "127.0.0.1",
             telegram_bot_token=os.getenv("TELEGRAM_TOKEN")
             or os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_allowed_user_id=(
