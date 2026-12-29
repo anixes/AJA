@@ -435,20 +435,18 @@ def test_count_lancedb_fragments_handles_dict_and_object_stats(tmp_path, monkeyp
 
 
 def test_app_js_uses_null_checks_and_na_fallbacks():
-    app_js = (
-        Path(__file__).resolve().parents[3]
-        / "libs"
-        / "aja-core"
-        / "aja"
-        / "api"
-        / "static"
-        / "app.js"
-    ).read_text(encoding="utf-8")
-    assert "data.memory_mb != null" in app_js
-    assert "data.lancedb_fragments != null" in app_js
-    assert '"Optimal"' not in app_js
-    assert '"Compact"' not in app_js
-    assert '"3.11"' not in app_js
+    repo_root = Path(__file__).resolve().parents[3]
+    static_dir = repo_root / "libs" / "aja-core" / "aja" / "api" / "static"
+    assert not (static_dir / "app.js").exists()
+    assert not (static_dir / "styles.css").exists()
+
+    pwa_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((repo_root / "web" / "src").rglob("*.ts*"))
+    )
+    assert '"Optimal"' not in pwa_src
+    assert '"Compact"' not in pwa_src
+    assert '"3.11"' not in pwa_src
 
 
 def test_priority_engine_days_until_preserves_timezone_offsets():
