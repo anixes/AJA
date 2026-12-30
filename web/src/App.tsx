@@ -716,6 +716,8 @@ export function App() {
         onNavigate={navigate}
         sessionTitle={activeSessionTitle}
         socketStatus={socket.status}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         pendingApprovalsCount={pendingApprovalsCount}
         unreadNotificationsCount={unreadNotificationsCount}
         onOpenSessions={() => setDrawerOpen(true)}
@@ -729,18 +731,17 @@ export function App() {
           setContextOpen(true);
           void refreshWebPush();
         }}
+        onReconnect={() => socket.reconnectNow()}
       >
         {activeTab === 'chat' ? (
           <ChatView
             messages={messages}
             isStreaming={isStreaming}
-            socketStatus={socket.status}
             meta={meta}
             onSend={handleSend}
             onCancel={() => socket.sendCancel()}
             onOpenContext={() => setContextOpen(true)}
             onOpenApprovals={() => navigate('approvals')}
-            onReconnect={() => socket.reconnectNow()}
           />
         ) : activeTab === 'approvals' ? (
           <ApprovalsRunsView

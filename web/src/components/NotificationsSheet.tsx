@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -10,7 +10,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import type { NotificationItem } from '../types';
+import { relativeTime } from '../utils/format';
 
 interface NotificationsSheetProps {
   open: boolean;
@@ -21,18 +23,6 @@ interface NotificationsSheetProps {
   onRefresh: () => void;
   onMarkRead: (item: NotificationItem) => void;
   onMarkAllRead: () => void;
-}
-
-function formatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return '';
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.round(diffHr / 24)}d ago`;
 }
 
 function kindMeta(kind: string): { icon: typeof Bell; color: string; label: string } {
@@ -62,6 +52,8 @@ export function NotificationsSheet({
   onMarkAllRead,
 }: NotificationsSheetProps) {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useDialogA11y(open, onClose, sheetRef);
 
   if (!open) return null;
 
@@ -82,7 +74,9 @@ export function NotificationsSheet({
       />
 
       <div
-        className="safe-bottom relative z-10 flex max-h-[82dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-t-2xl border md:max-h-[calc(100dvh-5rem)] md:rounded-xl"
+        ref={sheetRef}
+        tabIndex={-1}
+        className="safe-bottom relative z-10 flex max-h-[82dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-t-2xl border outline-none md:max-h-[calc(100dvh-5rem)] md:rounded-xl"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border)',
@@ -102,7 +96,7 @@ export function NotificationsSheet({
                 className="font-mono-tabular rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
                 style={{
                   backgroundColor: 'var(--accent-text)',
-                  color: 'var(--accent-fg)',
+                  color: 'var(--accent-text-fg)',
                 }}
               >
                 {unreadCount}
@@ -115,7 +109,7 @@ export function NotificationsSheet({
               type="button"
               onClick={onRefresh}
               disabled={loading}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg disabled:opacity-50 md:h-9 md:w-9"
+              className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg disabled:opacity-50 md:h-9 md:w-9"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Refresh notifications"
               title="Refresh"
@@ -126,7 +120,7 @@ export function NotificationsSheet({
               type="button"
               onClick={onMarkAllRead}
               disabled={unreadCount === 0}
-              className="flex h-11 min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium disabled:opacity-40 md:h-9 md:min-w-0 md:px-2.5"
+              className="aja-hover-btn flex h-11 min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium disabled:opacity-40 md:h-9 md:min-w-0 md:px-2.5"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Mark all read"
               title="Mark all read"
@@ -137,7 +131,7 @@ export function NotificationsSheet({
             <button
               type="button"
               onClick={onClose}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
+              className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Close"
             >
@@ -157,7 +151,7 @@ export function NotificationsSheet({
                 key={tab}
                 type="button"
                 onClick={() => setFilter(tab)}
-                className="min-h-[44px] cursor-pointer rounded-md px-3.5 text-xs font-medium capitalize transition-colors md:min-h-[32px] md:px-2.5"
+                className="aja-hover-btn min-h-[44px] cursor-pointer rounded-md px-3.5 text-xs font-medium capitalize md:min-h-[32px] md:px-2.5"
                 style={{
                   backgroundColor: active ? 'var(--bg-raised)' : 'transparent',
                   color: active ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -186,14 +180,15 @@ export function NotificationsSheet({
               {visible.map((item) => {
                 const info = kindMeta(item.kind);
                 const Icon = info.icon;
+                const hasCustomRoute = Boolean(item.url && item.url !== '/');
                 return (
                   <li key={item.id} style={{ borderColor: 'var(--border)' }}>
                     <button
                       type="button"
                       onClick={() => onMarkRead(item)}
-                      className="flex w-full cursor-pointer items-start gap-3 px-3.5 py-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      className="aja-hover-row flex min-h-[48px] w-full cursor-pointer items-start gap-3 px-3.5 py-3 text-left"
                       style={{
-                        backgroundColor: item.read ? 'transparent' : 'var(--bg-canvas)',
+                        backgroundColor: item.read ? undefined : 'var(--bg-canvas)',
                       }}
                     >
                       <div
@@ -219,7 +214,7 @@ export function NotificationsSheet({
                               className="font-mono-tabular text-[10px]"
                               style={{ color: 'var(--text-muted)' }}
                             >
-                              {formatRelativeTime(item.created_at)}
+                              {relativeTime(item.created_at)}
                             </span>
                             {!item.read && (
                               <span
@@ -240,8 +235,12 @@ export function NotificationsSheet({
                         )}
                         <div className="font-mono-tabular mt-1 flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
                           <span>{info.label}</span>
-                          <span>→</span>
-                          <span>{item.url || '/'}</span>
+                          {hasCustomRoute && (
+                            <>
+                              <span>→</span>
+                              <span>{item.url}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </button>

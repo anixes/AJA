@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Eraser,
@@ -9,7 +9,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isFinePointer, useDialogA11y } from '../hooks/useDialogA11y';
 import type { SessionSummary } from '../types';
+import { relativeTime } from '../utils/format';
 
 interface SessionDrawerProps {
   open: boolean;
@@ -21,19 +23,6 @@ interface SessionDrawerProps {
   onRename: (sessionId: string, title: string) => Promise<void>;
   onClear: (sessionId: string) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
-}
-
-function relativeTime(iso: string): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
-  return `${Math.floor(diffHr / 24)}d`;
 }
 
 export function SessionDrawer({
@@ -50,6 +39,27 @@ export function SessionDrawer({
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
+  const [confirmAction, setConfirmAction] = useState<{
+    id: string;
+    kind: 'clear' | 'delete';
+  } | null>(null);
+
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  useDialogA11y(open, onClose, drawerRef);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmAction(null);
+      setEditingId(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (editingId && isFinePointer()) {
+      window.requestAnimationFrame(() => renameInputRef.current?.focus());
+    }
+  }, [editingId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -80,7 +90,9 @@ export function SessionDrawer({
         aria-label="Close sessions drawer"
       />
       <aside
-        className="safe-top safe-bottom relative z-10 flex h-full w-[min(320px,86vw)] flex-col border-r"
+        ref={drawerRef}
+        tabIndex={-1}
+        className="safe-top safe-bottom relative z-10 flex h-full w-[min(340px,88vw)] flex-col border-r outline-none"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border)',
@@ -100,7 +112,7 @@ export function SessionDrawer({
                 onCreate();
                 onClose();
               }}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition-colors"
+              className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg"
               style={{ color: 'var(--text-primary)' }}
               aria-label="New session"
               title="New session"
@@ -110,7 +122,7 @@ export function SessionDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition-colors"
+              className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg"
               style={{ color: 'var(--text-secondary)' }}
               aria-label="Close drawer"
             >
@@ -121,11 +133,8 @@ export function SessionDrawer({
 
         <div className="border-b p-2.5" style={{ borderColor: 'var(--border)' }}>
           <div
-            className="flex h-10 items-center gap-2 rounded-lg border px-2.5"
-            style={{
-              backgroundColor: 'var(--bg-canvas)',
-              borderColor: 'var(--border)',
-            }}
+            className="aja-focus-within flex min-h-[44px] items-center gap-2 rounded-lg border px-2.5 md:min-h-[38px]"
+            style={{ backgroundColor: 'var(--bg-canvas)' }}
           >
             <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
             <input
@@ -133,7 +142,7 @@ export function SessionDrawer({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter sessions..."
-              className="w-full bg-transparent text-xs outline-none"
+              className="aja-raw-input min-h-[44px] w-full bg-transparent text-base sm:text-sm md:min-h-[36px] md:text-xs"
               style={{ color: 'var(--text-primary)' }}
             />
           </div>
@@ -149,6 +158,7 @@ export function SessionDrawer({
               {filtered.map((session) => {
                 const isActive = session.id === activeSessionId;
                 const isEditing = editingId === session.id;
+                const isConfirming = confirmAction?.id === session.id;
 
                 return (
                   <div
@@ -162,30 +172,73 @@ export function SessionDrawer({
                     {isEditing ? (
                       <div className="flex items-center gap-1 p-1.5">
                         <input
+                          ref={renameInputRef}
                           type="text"
-                          autoFocus
                           value={draftTitle}
                           onChange={(e) => setDraftTitle(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') void commitRename(session.id);
-                            if (e.key === 'Escape') setEditingId(null);
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingId(null);
+                            }
                           }}
-                          className="h-9 min-w-0 flex-1 rounded border px-2 text-xs outline-none"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="aja-field h-11 min-w-0 flex-1 rounded border px-2.5 text-base sm:text-sm md:h-9 md:text-xs"
                         />
                         <button
                           type="button"
                           onClick={() => void commitRename(session.id)}
-                          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded"
+                          className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-9 md:w-9"
                           style={{ color: 'var(--ok)' }}
                           aria-label="Save name"
                         >
                           <Check className="h-4 w-4" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-9 md:w-9"
+                          style={{ color: 'var(--text-muted)' }}
+                          aria-label="Cancel rename"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : isConfirming ? (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                        <span
+                          className="min-w-0 truncate text-xs font-medium"
+                          style={{ color: confirmAction.kind === 'delete' ? 'var(--err)' : 'var(--warn)' }}
+                        >
+                          {confirmAction.kind === 'delete' ? 'Delete session?' : 'Clear history?'}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const kind = confirmAction.kind;
+                              setConfirmAction(null);
+                              if (kind === 'delete') void onDelete(session.id);
+                              else void onClear(session.id);
+                            }}
+                            className="aja-hover-btn min-h-[44px] cursor-pointer rounded-md border px-3 text-xs font-medium md:min-h-[32px] md:px-2.5"
+                            style={{
+                              backgroundColor: confirmAction.kind === 'delete' ? 'var(--err-bg)' : 'var(--warn-bg)',
+                              borderColor: confirmAction.kind === 'delete' ? 'var(--err-border)' : 'var(--warn-border)',
+                              color: confirmAction.kind === 'delete' ? 'var(--err)' : 'var(--warn)',
+                            }}
+                          >
+                            {confirmAction.kind === 'delete' ? 'Delete' : 'Clear'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmAction(null)}
+                            className="aja-surface-btn min-h-[44px] cursor-pointer rounded-md border px-3 text-xs md:min-h-[32px] md:px-2.5"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <div className="flex items-center">
@@ -195,7 +248,7 @@ export function SessionDrawer({
                             onSelect(session.id);
                             onClose();
                           }}
-                          className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2.5 py-2 text-left"
+                          className="aja-hover-row flex min-h-[48px] min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-l-lg px-2.5 py-2 text-left"
                         >
                           <MessageSquare
                             className="h-3.5 w-3.5 shrink-0"
@@ -225,14 +278,15 @@ export function SessionDrawer({
                           </div>
                         </button>
 
-                        <div className="flex shrink-0 items-center pr-1">
+                        <div className="flex shrink-0 items-center pr-0.5">
                           <button
                             type="button"
                             onClick={() => {
+                              setConfirmAction(null);
                               setEditingId(session.id);
                               setDraftTitle(session.title);
                             }}
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded"
+                            className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded md:h-9 md:w-9"
                             style={{ color: 'var(--text-muted)' }}
                             aria-label="Rename session"
                             title="Rename"
@@ -241,8 +295,11 @@ export function SessionDrawer({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void onClear(session.id)}
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded"
+                            onClick={() => {
+                              setEditingId(null);
+                              setConfirmAction({ id: session.id, kind: 'clear' });
+                            }}
+                            className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded md:h-9 md:w-9"
                             style={{ color: 'var(--text-muted)' }}
                             aria-label="Clear session"
                             title="Clear history"
@@ -251,9 +308,12 @@ export function SessionDrawer({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void onDelete(session.id)}
-                            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded"
-                            style={{ color: 'var(--text-muted)' }}
+                            onClick={() => {
+                              setEditingId(null);
+                              setConfirmAction({ id: session.id, kind: 'delete' });
+                            }}
+                            className="aja-icon-danger flex h-11 w-11 cursor-pointer items-center justify-center rounded md:h-9 md:w-9"
+                            style={{ backgroundColor: 'transparent', borderColor: 'transparent' }}
                             aria-label="Delete session"
                             title="Delete"
                           >

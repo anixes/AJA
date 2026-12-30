@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -26,7 +26,9 @@ import {
   resolveApproval,
   retryRun,
 } from '../api';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import type { ApprovalItem, RunDetail, RunItem, RuntimeEventItem } from '../types';
+import { CopyButton } from './CopyButton';
 import { DiffBlock } from './DiffBlock';
 
 interface ApprovalsRunsViewProps {
@@ -45,9 +47,9 @@ function formatRelativeCountdown(expiresAt: string | null, nowMs: number): { lab
   if (diffSec < 60) return { label: `${diffSec}s left`, expired: false, urgent: true };
   const mins = Math.floor(diffSec / 60);
   const secs = diffSec % 60;
-  if (mins < 60) return { label: `${mins}m ${String(secs).padStart(2, '0')}s`, expired: false, urgent: mins < 2 };
+  if (mins < 60) return { label: `${mins}m ${String(secs).padStart(2, '0')}s left`, expired: false, urgent: mins < 2 };
   const hrs = Math.floor(mins / 60);
-  return { label: `${hrs}h ${mins % 60}m`, expired: false, urgent: false };
+  return { label: `${hrs}h ${mins % 60}m left`, expired: false, urgent: false };
 }
 
 function formatShortTime(ts: string): string {
@@ -69,12 +71,12 @@ function formatShortDateTime(ts: string): string {
 function riskColors(risk: string): { text: string; bg: string; border: string } {
   const r = risk.toLowerCase();
   if (r === 'critical' || r === 'high') {
-    return { text: 'var(--err)', bg: 'var(--err-bg)', border: 'rgba(248, 113, 113, 0.3)' };
+    return { text: 'var(--err)', bg: 'var(--err-bg)', border: 'var(--err-border)' };
   }
   if (r === 'medium') {
-    return { text: 'var(--warn)', bg: 'var(--warn-bg)', border: 'rgba(251, 191, 36, 0.3)' };
+    return { text: 'var(--warn)', bg: 'var(--warn-bg)', border: 'var(--warn-border)' };
   }
-  return { text: 'var(--ok)', bg: 'var(--ok-bg)', border: 'rgba(74, 222, 128, 0.28)' };
+  return { text: 'var(--ok)', bg: 'var(--ok-bg)', border: 'var(--ok-border)' };
 }
 
 function statusColors(status: string): { text: string; bg: string } {
@@ -92,6 +94,68 @@ function statusColors(status: string): { text: string; bg: string } {
     return { text: 'var(--accent-text)', bg: 'var(--accent-soft)' };
   }
   return { text: 'var(--text-secondary)', bg: 'var(--bg-raised)' };
+}
+
+function ShellCommandBox({ command }: { command: string }) {
+  const scrollerRef = useRef<HTMLPreElement | null>(null);
+  const [showRightFade, setShowRightFade] = useState(false);
+
+  const updateFade = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setShowRightFade(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    updateFade();
+    window.addEventListener('resize', updateFade);
+    const el = scrollerRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && el
+        ? new ResizeObserver(() => updateFade())
+        : null;
+    if (ro && el) ro.observe(el);
+    return () => {
+      window.removeEventListener('resize', updateFade);
+      ro?.disconnect();
+    };
+  }, [updateFade, command]);
+
+  return (
+    <div
+      className="flex items-center overflow-hidden rounded-lg border"
+      style={{
+        backgroundColor: 'var(--code-bg)',
+        borderColor: 'var(--border)',
+      }}
+    >
+      <div className="relative min-w-0 flex-1">
+        <pre
+          ref={scrollerRef}
+          onScroll={updateFade}
+          className="font-mono-tabular aja-scroll m-0 overflow-x-auto whitespace-pre px-3 py-2.5 text-xs leading-relaxed"
+          style={{ color: 'var(--text-primary)' }}
+        >
+          {command}
+        </pre>
+        {showRightFade && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-8"
+            style={{
+              background: 'linear-gradient(to left, var(--code-bg), transparent)',
+            }}
+          />
+        )}
+      </div>
+      <div
+        className="flex shrink-0 items-center border-l px-0.5 py-0.5"
+        style={{ borderColor: 'var(--border)' }}
+      >
+        <CopyButton text={command} label="Copy command" />
+      </div>
+    </div>
+  );
 }
 
 export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: ApprovalsRunsViewProps) {
@@ -117,6 +181,14 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
   const [selectedRun, setSelectedRun] = useState<RunDetail | null>(null);
   const [runDetailLoading, setRunDetailLoading] = useState(false);
   const [runDetailError, setRunDetailError] = useState<string | null>(null);
+  const runDialogRef = useRef<HTMLDivElement | null>(null);
+
+  const runDialogOpen = Boolean(selectedRun || runDetailLoading || runDetailError);
+  const closeRunDialog = useCallback(() => {
+    setSelectedRun(null);
+    setRunDetailError(null);
+  }, []);
+  useDialogA11y(runDialogOpen, closeRunDialog, runDialogRef);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -264,7 +336,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
             role="tab"
             aria-selected={segment === 'approvals'}
             onClick={() => setSegment('approvals')}
-            className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-md px-3 text-xs font-medium transition-colors"
+            className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-2 rounded-md px-3 text-xs font-medium md:min-h-[36px]"
             style={{
               backgroundColor: segment === 'approvals' ? 'var(--bg-raised)' : 'transparent',
               color: segment === 'approvals' ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -287,7 +359,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
             role="tab"
             aria-selected={segment === 'runs'}
             onClick={() => setSegment('runs')}
-            className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-md px-3 text-xs font-medium transition-colors"
+            className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-2 rounded-md px-3 text-xs font-medium md:min-h-[36px]"
             style={{
               backgroundColor: segment === 'runs' ? 'var(--bg-raised)' : 'transparent',
               color: segment === 'runs' ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -308,12 +380,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
           type="button"
           onClick={() => void loadData({ silent: true })}
           disabled={refreshing}
-          className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border transition-colors md:min-h-[36px] md:w-auto md:gap-1.5 md:px-2.5 md:text-xs"
-          style={{
-            backgroundColor: 'var(--bg-raised)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
+          className="aja-surface-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:w-auto md:gap-1.5 md:px-2.5 md:text-xs"
           aria-label="Refresh approvals and runs"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -335,7 +402,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded"
+            className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-8 md:w-8"
             aria-label="Dismiss feedback"
           >
             <X className="h-3.5 w-3.5" />
@@ -351,7 +418,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
               className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs"
               style={{
                 backgroundColor: 'var(--err-bg)',
-                borderColor: 'rgba(248, 113, 113, 0.35)',
+                borderColor: 'var(--err-border)',
                 color: 'var(--err)',
               }}
             >
@@ -359,8 +426,8 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
               <button
                 type="button"
                 onClick={() => void loadData()}
-                className="min-h-[36px] cursor-pointer rounded border px-2.5 font-medium"
-                style={{ borderColor: 'rgba(248, 113, 113, 0.4)' }}
+                className="aja-hover-btn min-h-[44px] cursor-pointer rounded border px-3 font-medium md:min-h-[36px] md:px-2.5"
+                style={{ borderColor: 'var(--err-border)' }}
               >
                 Retry
               </button>
@@ -401,10 +468,9 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                 return (
                   <article
                     key={`${item.source}-${item.id}`}
-                    className="overflow-hidden rounded-xl border"
+                    className="aja-card overflow-hidden rounded-xl border"
                     style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: isExpired ? 'rgba(251, 191, 36, 0.35)' : 'var(--border)',
+                      borderColor: isExpired ? 'var(--warn-border)' : 'var(--border)',
                     }}
                   >
                     {/* Header row */}
@@ -450,16 +516,26 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
 
                     {/* Body */}
                     <div className="space-y-2.5 px-3 py-3">
-                      <pre
-                        className="font-mono-tabular aja-scroll m-0 overflow-x-auto rounded-lg border px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-all"
-                        style={{
-                          backgroundColor: 'var(--code-bg)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        {item.command || item.target || item.title}
-                      </pre>
+                      {item.source === 'shell' || item.command ? (
+                        <ShellCommandBox command={item.command || item.target || item.title} />
+                      ) : (
+                        <div className="space-y-1">
+                          <h3
+                            className="text-sm font-medium leading-snug"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {item.title || item.target}
+                          </h3>
+                          {item.target && item.target !== item.title && (
+                            <p
+                              className="font-mono-tabular truncate text-[11px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {item.target}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                         <span className="inline-flex min-w-0 items-center gap-1">
@@ -480,7 +556,8 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                         <button
                           type="button"
                           onClick={() => toggleExpand(uiKey)}
-                          className="flex min-h-[36px] cursor-pointer items-center gap-1 text-[11px] font-medium"
+                          aria-expanded={isExpanded}
+                          className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] font-medium md:min-h-[34px]"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
@@ -529,22 +606,18 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                             value={denyNote}
                             onChange={(e) => setDenyNote(e.target.value)}
                             placeholder="Optional denial reason..."
-                            className="min-h-[40px] w-full rounded-md border px-2.5 text-xs outline-none"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border)',
-                              color: 'var(--text-primary)',
-                            }}
+                            className="aja-field min-h-[44px] w-full rounded-md border px-3 text-base sm:text-sm"
+                            style={{ backgroundColor: 'var(--bg-surface)' }}
                           />
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleResolve(item, 'deny', denyNote)}
-                              className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium"
+                              className="aja-hover-btn flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium"
                               style={{
                                 backgroundColor: 'var(--err-bg)',
-                                borderColor: 'rgba(248, 113, 113, 0.4)',
+                                borderColor: 'var(--err-border)',
                                 color: 'var(--err)',
                               }}
                             >
@@ -557,12 +630,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                                 setDenyTargetId(null);
                                 setDenyNote('');
                               }}
-                              className="min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text-secondary)',
-                              }}
+                              className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs"
                             >
                               Cancel
                             </button>
@@ -579,13 +647,22 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                                 type="button"
                                 disabled={isBusy || isExpired}
                                 onClick={() => void handleResolve(item, 'approve')}
-                                className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold"
-                                style={{
-                                  backgroundColor: 'var(--warn-bg)',
-                                  borderColor: 'rgba(251, 191, 36, 0.45)',
-                                  color: 'var(--warn)',
-                                  opacity: isExpired ? 0.5 : 1,
-                                }}
+                                className={`aja-hover-btn flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
+                                  isExpired ? 'cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                                style={
+                                  isExpired
+                                    ? {
+                                        backgroundColor: 'var(--bg-raised)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-muted)',
+                                      }
+                                    : {
+                                        backgroundColor: item.risk_level === 'critical' ? 'var(--err-bg)' : 'var(--warn-bg)',
+                                        borderColor: item.risk_level === 'critical' ? 'var(--err-border)' : 'var(--warn-border)',
+                                        color: item.risk_level === 'critical' ? 'var(--err)' : 'var(--warn)',
+                                      }
+                                }
                               >
                                 {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <AlertTriangle className="h-3.5 w-3.5" />}
                                 <span>Confirm Execute ({item.risk_level})</span>
@@ -593,12 +670,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                               <button
                                 type="button"
                                 onClick={() => setConfirmApproveId(null)}
-                                className="min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs"
-                                style={{
-                                  backgroundColor: 'var(--bg-raised)',
-                                  borderColor: 'var(--border)',
-                                  color: 'var(--text-secondary)',
-                                }}
+                                className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs"
                               >
                                 Cancel
                               </button>
@@ -612,25 +684,52 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                                   if (needsConfirm) setConfirmApproveId(uiKey);
                                   else void handleResolve(item, 'approve');
                                 }}
-                                className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
-                                style={{
-                                  backgroundColor: 'var(--ok-bg)',
-                                  borderColor: 'rgba(74, 222, 128, 0.35)',
-                                  color: 'var(--ok)',
-                                  opacity: isExpired || isBusy ? 0.45 : 1,
-                                }}
+                                className={`aja-hover-btn flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                                  isExpired ? 'cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                                style={
+                                  isExpired
+                                    ? {
+                                        backgroundColor: 'var(--bg-raised)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-muted)',
+                                      }
+                                    : {
+                                        backgroundColor: needsConfirm
+                                          ? item.risk_level === 'critical'
+                                            ? 'var(--err-bg)'
+                                            : 'var(--warn-bg)'
+                                          : 'var(--ok-bg)',
+                                        borderColor: needsConfirm
+                                          ? item.risk_level === 'critical'
+                                            ? 'var(--err-border)'
+                                            : 'var(--warn-border)'
+                                          : 'var(--ok-border)',
+                                        color: needsConfirm
+                                          ? item.risk_level === 'critical'
+                                            ? 'var(--err)'
+                                            : 'var(--warn)'
+                                          : 'var(--ok)',
+                                      }
+                                }
                               >
-                                {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                                <span>Approve</span>
+                                {isBusy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : needsConfirm ? (
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                                <span>{needsConfirm ? 'Review & Approve' : 'Approve'}</span>
                               </button>
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => setDenyTargetId(uiKey)}
-                                className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
+                                className="aja-hover-btn flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium"
                                 style={{
                                   backgroundColor: 'var(--err-bg)',
-                                  borderColor: 'rgba(248, 113, 113, 0.3)',
+                                  borderColor: 'var(--err-border)',
                                   color: 'var(--err)',
                                   opacity: isBusy ? 0.5 : 1,
                                 }}
@@ -662,7 +761,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                         setRunFilter(st);
                         void loadData({ silent: true, statusFilter: st });
                       }}
-                      className="font-mono-tabular min-h-[36px] shrink-0 cursor-pointer rounded-md border px-2.5 text-[11px] font-medium transition-colors"
+                      className="aja-hover-btn font-mono-tabular min-h-[44px] min-w-[44px] shrink-0 cursor-pointer rounded-md border px-2.5 text-[11px] font-medium md:min-h-[36px] md:min-w-0"
                       style={{
                         backgroundColor: active ? 'var(--bg-raised)' : 'var(--bg-surface)',
                         borderColor: active ? 'var(--border-strong)' : 'var(--border)',
@@ -697,8 +796,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                     return (
                       <div
                         key={run.id}
-                        className="rounded-xl border p-3 transition-colors"
-                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                        className="aja-card-interactive rounded-xl border p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <button
@@ -741,10 +839,10 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleCancelRun(run.id)}
-                                className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
+                                className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
                                 style={{
                                   backgroundColor: 'var(--err-bg)',
-                                  borderColor: 'rgba(248, 113, 113, 0.3)',
+                                  borderColor: 'var(--err-border)',
                                   color: 'var(--err)',
                                 }}
                               >
@@ -757,12 +855,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleRetryRun(run.id)}
-                                className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
-                                style={{
-                                  backgroundColor: 'var(--bg-raised)',
-                                  borderColor: 'var(--border-strong)',
-                                  color: 'var(--text-primary)',
-                                }}
+                                className="aja-surface-btn flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
                               >
                                 <RotateCcw className="h-3 w-3" />
                                 <span>Retry</span>
@@ -771,12 +864,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                             <button
                               type="button"
                               onClick={() => void openRunDetail(run.id)}
-                              className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
-                              style={{
-                                backgroundColor: 'var(--bg-raised)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text-secondary)',
-                              }}
+                              className="aja-surface-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
                               aria-label={`Open run ${run.id}`}
                             >
                               <ChevronRight className="h-4 w-4" />
@@ -790,11 +878,12 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
               )}
 
               {/* Recent runtime events */}
-              <div className="rounded-xl border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+              <div className="aja-card overflow-hidden rounded-xl border">
                 <button
                   type="button"
                   onClick={() => setShowEvents((prev) => !prev)}
-                  className="flex min-h-[44px] w-full cursor-pointer items-center justify-between px-3 text-xs font-medium"
+                  aria-expanded={showEvents}
+                  className="aja-hover-row flex min-h-[44px] w-full cursor-pointer items-center justify-between px-3 text-xs font-medium"
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   <span>Runtime Event Tail ({events.length})</span>
@@ -849,7 +938,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
       </div>
 
       {/* Run Detail Sheet */}
-      {(selectedRun || runDetailLoading || runDetailError) && (
+      {runDialogOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-6"
           role="dialog"
@@ -859,14 +948,13 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
           <button
             type="button"
             className="fixed inset-0 cursor-default bg-black/65"
-            onClick={() => {
-              setSelectedRun(null);
-              setRunDetailError(null);
-            }}
+            onClick={closeRunDialog}
             aria-label="Close run details"
           />
           <div
-            className="safe-bottom relative z-10 flex max-h-[88dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-t-2xl border md:rounded-xl"
+            ref={runDialogRef}
+            tabIndex={-1}
+            className="safe-bottom relative z-10 flex max-h-[88dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-t-2xl border outline-none md:rounded-xl"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
           >
             <div
@@ -883,11 +971,8 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedRun(null);
-                  setRunDetailError(null);
-                }}
-                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg"
+                onClick={closeRunDialog}
+                className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Close"
               >
@@ -954,7 +1039,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                         className="font-mono-tabular aja-scroll m-0 max-h-40 overflow-auto rounded-lg border p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap"
                         style={{
                           backgroundColor: 'var(--err-bg)',
-                          borderColor: 'rgba(248, 113, 113, 0.3)',
+                          borderColor: 'var(--err-border)',
                           color: 'var(--err)',
                         }}
                       >
@@ -997,10 +1082,10 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                           type="button"
                           disabled={busyId === selectedRun.id}
                           onClick={() => void handleCancelRun(selectedRun.id)}
-                          className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-xs font-medium"
+                          className="aja-hover-btn flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-xs font-medium"
                           style={{
                             backgroundColor: 'var(--err-bg)',
-                            borderColor: 'rgba(248, 113, 113, 0.3)',
+                            borderColor: 'var(--err-border)',
                             color: 'var(--err)',
                           }}
                         >
@@ -1013,12 +1098,7 @@ export function ApprovalsRunsView({ refreshKey = 0, onPendingCountChange }: Appr
                           type="button"
                           disabled={busyId === selectedRun.id}
                           onClick={() => void handleRetryRun(selectedRun.id)}
-                          className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-xs font-medium"
-                          style={{
-                            backgroundColor: 'var(--bg-raised)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="aja-surface-btn flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-xs font-medium"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           Retry Run

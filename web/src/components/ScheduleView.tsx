@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   CalendarClock,
@@ -21,6 +21,7 @@ import {
   runScheduleItemNow,
   snoozeScheduleItem,
 } from '../api';
+import { isFinePointer, useDialogA11y } from '../hooks/useDialogA11y';
 import type { ScheduleItem, ScheduleResponse } from '../types';
 
 interface ScheduleViewProps {
@@ -37,14 +38,14 @@ const QUICK_REMINDER_TIMES = [
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function formatTimestamp(ts: string | number | null): string {
-  if (!ts) return '—';
+  if (!ts) return 'Not scheduled';
   const date = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
   if (Number.isNaN(date.getTime())) return String(ts).slice(0, 19);
   return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 function formatClock(hour?: number, minute?: number): string {
-  if (hour === undefined) return '—';
+  if (hour === undefined) return 'Not scheduled';
   return `${String(hour).padStart(2, '0')}:${String(minute ?? 0).padStart(2, '0')}`;
 }
 
@@ -66,6 +67,17 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
   const [expr, setExpr] = useState('0 9 * * *');
   const [research, setResearch] = useState(false);
   const [creating, setCreating] = useState(false);
+  const createDialogRef = useRef<HTMLFormElement | null>(null);
+  const goalInputRef = useRef<HTMLInputElement | null>(null);
+
+  const closeCreateModal = useCallback(() => setCreateOpen(false), []);
+  useDialogA11y(createOpen, closeCreateModal, createDialogRef);
+
+  useEffect(() => {
+    if (createOpen && isFinePointer()) {
+      window.requestAnimationFrame(() => goalInputRef.current?.focus());
+    }
+  }, [createOpen]);
 
   useEffect(() => {
     if (openCreateSignal > 0) {
@@ -193,10 +205,9 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
     return (
       <article
         key={item.id}
-        className="rounded-xl border p-3"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        className="aja-card rounded-xl border p-2.5 md:p-3"
       >
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
@@ -239,14 +250,14 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
               </span>
             </div>
 
-            <p className="mt-1.5 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+            <p className="mt-1 text-sm font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
               {item.goal}
             </p>
 
-            <div className="font-mono-tabular mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <div className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               <span className="inline-flex items-center gap-1">
                 <Clock className="h-3 w-3" style={{ color: 'var(--text-muted)' }} />
-                {item.run_at ? formatTimestamp(item.run_at) : item.schedule_expr || '—'}
+                {item.run_at ? formatTimestamp(item.run_at) : item.schedule_expr || 'Not scheduled'}
               </span>
               {item.last_run && (
                 <span style={{ color: 'var(--text-muted)' }}>
@@ -256,19 +267,15 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
             </div>
           </div>
 
-          {/* Actions */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Actions — compact single-row alignment on mobile */}
+          <div className="flex flex-wrap items-center gap-1.5 md:shrink-0 md:justify-end">
             {item.one_shot && item.runnable && (
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => setSnoozeTargetId(isSnoozing ? null : item.id)}
-                className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
-                style={{
-                  backgroundColor: isSnoozing ? 'var(--bg-hover)' : 'var(--bg-raised)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
+                className="aja-surface-btn flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
+                style={isSnoozing ? { backgroundColor: 'var(--bg-hover)', color: 'var(--text-primary)' } : undefined}
               >
                 <Clock className="h-3.5 w-3.5" />
                 <span>Snooze</span>
@@ -279,12 +286,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
               type="button"
               disabled={isBusy}
               onClick={() => void handlePauseResume(item)}
-              className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
-              style={{
-                backgroundColor: 'var(--bg-raised)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-secondary)',
-              }}
+              className="aja-surface-btn flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
               aria-label={item.paused ? 'Resume' : 'Pause'}
             >
               {item.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
@@ -295,13 +297,18 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
               type="button"
               disabled={isBusy || !item.runnable}
               onClick={() => void handleRunNow(item)}
-              className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px]"
-              style={{
-                backgroundColor: 'var(--bg-raised)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-                opacity: item.runnable ? 1 : 0.45,
-              }}
+              className={`aja-surface-btn flex min-h-[44px] items-center gap-1 rounded-lg border px-2.5 text-xs md:min-h-[36px] ${
+                !item.runnable ? 'cursor-not-allowed' : 'cursor-pointer'
+              }`}
+              style={
+                !item.runnable
+                  ? {
+                      backgroundColor: 'var(--bg-raised)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-muted)',
+                    }
+                  : { borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }
+              }
             >
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
               <span>Run</span>
@@ -313,10 +320,10 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleDelete(item.id)}
-                  className="min-h-[44px] cursor-pointer rounded-lg border px-2.5 text-xs font-medium md:min-h-[36px]"
+                  className="aja-hover-btn min-h-[44px] cursor-pointer rounded-lg border px-2.5 text-xs font-medium md:min-h-[36px]"
                   style={{
                     backgroundColor: 'var(--err-bg)',
-                    borderColor: 'rgba(248, 113, 113, 0.4)',
+                    borderColor: 'var(--err-border)',
                     color: 'var(--err)',
                   }}
                 >
@@ -325,8 +332,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteId(null)}
-                  className="min-h-[44px] cursor-pointer rounded-lg border px-2 text-xs md:min-h-[36px]"
-                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                  className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-2.5 text-xs md:min-h-[36px]"
                 >
                   No
                 </button>
@@ -336,13 +342,9 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                 type="button"
                 disabled={isBusy}
                 onClick={() => setConfirmDeleteId(item.id)}
-                className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
-                style={{
-                  backgroundColor: 'var(--bg-raised)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--err)',
-                }}
+                className="aja-icon-danger flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
                 aria-label={`Delete ${item.id}`}
+                title="Delete"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -353,31 +355,28 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
         {/* Snooze quick options */}
         {isSnoozing && (
           <div
-            className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t pt-2.5"
+            className="mt-2 flex flex-wrap items-center gap-1.5 border-t pt-2"
             style={{ borderColor: 'var(--border)' }}
           >
             <span className="mr-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>Snooze for:</span>
             <button
               type="button"
               onClick={() => void handleSnooze(item.id, { minutes: 15, label: '15m' })}
-              className="font-mono-tabular min-h-[38px] cursor-pointer rounded-md border px-2.5 text-xs"
-              style={{ backgroundColor: 'var(--bg-raised)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="aja-surface-btn font-mono-tabular min-h-[44px] cursor-pointer rounded-md border px-3 text-xs md:min-h-[34px] md:px-2.5"
             >
               15m
             </button>
             <button
               type="button"
               onClick={() => void handleSnooze(item.id, { minutes: 60, label: '1h' })}
-              className="font-mono-tabular min-h-[38px] cursor-pointer rounded-md border px-2.5 text-xs"
-              style={{ backgroundColor: 'var(--bg-raised)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="aja-surface-btn font-mono-tabular min-h-[44px] cursor-pointer rounded-md border px-3 text-xs md:min-h-[34px] md:px-2.5"
             >
               1h
             </button>
             <button
               type="button"
               onClick={() => void handleSnooze(item.id, { until: 'tomorrow 9am', label: 'tomorrow 9am' })}
-              className="font-mono-tabular min-h-[38px] cursor-pointer rounded-md border px-2.5 text-xs"
-              style={{ backgroundColor: 'var(--bg-raised)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="aja-surface-btn font-mono-tabular min-h-[44px] cursor-pointer rounded-md border px-3 text-xs md:min-h-[34px] md:px-2.5"
             >
               tomorrow 9am
             </button>
@@ -410,12 +409,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
             type="button"
             onClick={() => void loadSchedule(true)}
             disabled={refreshing}
-            className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
-            style={{
-              backgroundColor: 'var(--bg-raised)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
+            className="aja-surface-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
             aria-label="Refresh schedule"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -423,10 +417,10 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
+            className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
             style={{
               backgroundColor: 'var(--accent-soft)',
-              borderColor: 'rgba(99, 102, 241, 0.35)',
+              borderColor: 'var(--accent-border)',
               color: 'var(--accent-text)',
             }}
           >
@@ -451,7 +445,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded"
+            className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-7 md:w-7"
             aria-label="Dismiss"
           >
             <X className="h-3.5 w-3.5" />
@@ -461,18 +455,18 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
 
       {/* Body */}
       <div className="aja-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-4">
-        <div className="mx-auto w-full max-w-[960px] space-y-5 pb-6">
+        <div className="mx-auto w-full max-w-[960px] space-y-4 pb-6 md:space-y-5">
           {error && (
             <div
               className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs"
-              style={{ backgroundColor: 'var(--err-bg)', borderColor: 'rgba(248, 113, 113, 0.35)', color: 'var(--err)' }}
+              style={{ backgroundColor: 'var(--err-bg)', borderColor: 'var(--err-border)', color: 'var(--err)' }}
             >
               <span>{error}</span>
               <button
                 type="button"
                 onClick={() => void loadSchedule()}
-                className="min-h-[36px] cursor-pointer rounded border px-2.5 font-medium"
-                style={{ borderColor: 'rgba(248, 113, 113, 0.4)' }}
+                className="aja-hover-btn min-h-[44px] cursor-pointer rounded border px-3 font-medium md:min-h-[36px] md:px-2.5"
+                style={{ borderColor: 'var(--err-border)' }}
               >
                 Retry
               </button>
@@ -494,10 +488,10 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                 </h2>
                 {data.reminders.length === 0 ? (
                   <div
-                    className="rounded-xl border px-4 py-6 text-center text-xs"
-                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                    className="aja-card rounded-xl border px-4 py-5 text-center text-xs"
+                    style={{ color: 'var(--text-muted)' }}
                   >
-                    No active reminders. Tap “New Reminder / Job” to create one with natural language time.
+                    No active reminders. Tap “+ New” to create one with natural language time.
                   </div>
                 ) : (
                   <div className="space-y-2">{data.reminders.map(renderItemCard)}</div>
@@ -527,8 +521,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                   Executive Briefings
                 </h2>
                 <div
-                  className="grid grid-cols-1 gap-2 rounded-xl border p-3 sm:grid-cols-3"
-                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                  className="aja-card grid grid-cols-1 gap-2 rounded-xl border p-3 sm:grid-cols-3"
                 >
                   <div>
                     <p className="text-[10.5px] uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Morning</p>
@@ -644,8 +637,9 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
             aria-label="Close modal"
           />
           <form
+            ref={createDialogRef}
             onSubmit={(e) => void handleCreate(e)}
-            className="safe-bottom relative z-10 flex w-full max-w-[480px] flex-col gap-3 rounded-t-2xl border p-4 md:rounded-xl"
+            className="safe-bottom aja-scroll relative z-10 flex max-h-[90dvh] w-full max-w-[480px] flex-col gap-3 overflow-y-auto rounded-t-2xl border p-4 md:rounded-xl"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
           >
             <div className="flex items-center justify-between">
@@ -654,8 +648,8 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
               </h2>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
-                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg"
+                onClick={closeCreateModal}
+                className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Close"
               >
@@ -673,7 +667,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                     if (k === 'interval' && !expr.startsWith('every ')) setExpr('every 2h');
                     if (k === 'cron' && expr.startsWith('every ')) setExpr('0 9 * * *');
                   }}
-                  className="min-h-[38px] cursor-pointer rounded-md text-xs font-medium capitalize transition-colors"
+                  className="aja-hover-btn min-h-[44px] cursor-pointer rounded-md text-xs font-medium capitalize md:min-h-[38px]"
                   style={{
                     backgroundColor: kind === k ? 'var(--bg-raised)' : 'transparent',
                     color: kind === k ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -689,14 +683,13 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                 {kind === 'reminder' ? 'Reminder text' : 'Job goal'}
               </label>
               <input
+                ref={goalInputRef}
                 type="text"
                 required
-                autoFocus
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
                 placeholder={kind === 'reminder' ? 'Check deployment logs' : 'Summarize overnight alerts'}
-                className="min-h-[44px] w-full rounded-lg border px-3 text-sm outline-none"
-                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="aja-field min-h-[44px] w-full rounded-lg border px-3 text-base sm:text-sm"
               />
             </div>
 
@@ -711,8 +704,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                   value={when}
                   onChange={(e) => setWhen(e.target.value)}
                   placeholder="in 30m, tomorrow 9am, 2026-12-30T09:00:00"
-                  className="font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-xs outline-none"
-                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="aja-field font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-base sm:text-sm"
                 />
                 <div className="flex flex-wrap gap-1.5">
                   {QUICK_REMINDER_TIMES.map((q) => (
@@ -720,7 +712,7 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                       key={q.value}
                       type="button"
                       onClick={() => setWhen(q.value)}
-                      className="font-mono-tabular min-h-[34px] cursor-pointer rounded-md border px-2.5 text-[11px]"
+                      className="aja-hover-btn font-mono-tabular min-h-[44px] cursor-pointer rounded-md border px-3 text-[11px] md:min-h-[34px] md:px-2.5"
                       style={{
                         backgroundColor: when === q.value ? 'var(--bg-raised)' : 'transparent',
                         borderColor: when === q.value ? 'var(--border-strong)' : 'var(--border)',
@@ -743,15 +735,15 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
                   value={expr}
                   onChange={(e) => setExpr(e.target.value)}
                   placeholder={kind === 'interval' ? 'every 2h' : '0 9 * * *'}
-                  className="font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-xs outline-none"
-                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="aja-field font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-base sm:text-sm"
                 />
-                <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                   <input
                     type="checkbox"
                     checked={research}
                     onChange={(e) => setResearch(e.target.checked)}
-                    className="h-4 w-4 accent-indigo-500"
+                    className="h-4 w-4 shrink-0"
+                    style={{ accentColor: 'var(--accent)' }}
                   />
                   <span>Run as structured research mission</span>
                 </label>
@@ -761,22 +753,15 @@ export function ScheduleView({ openCreateSignal = 0 }: ScheduleViewProps) {
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
-                className="min-h-[44px] cursor-pointer rounded-lg border px-4 text-xs"
-                style={{ backgroundColor: 'var(--bg-raised)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                onClick={closeCreateModal}
+                className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-4 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={creating || !goal.trim()}
-                className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-4 text-xs font-medium"
-                style={{
-                  backgroundColor: 'var(--accent-soft)',
-                  borderColor: 'rgba(99, 102, 241, 0.4)',
-                  color: 'var(--accent-text)',
-                  opacity: creating || !goal.trim() ? 0.5 : 1,
-                }}
+                className="aja-btn-primary flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg px-4 text-xs font-medium"
               >
                 {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                 <span>Create</span>

@@ -11,58 +11,74 @@
   --border-strong: #3a3a42;
   --text-primary: #e4e4e7;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.14);
+  --text-muted: #94949e;
+  --accent: #5558e6;
+  --accent-hover: #494cd8;
+  --accent-soft: rgba(85, 88, 230, 0.16);
+  --accent-border: rgba(99, 102, 241, 0.38);
   --accent-text: #a5b4fc;
-  --accent-fg: #121212;
+  --accent-fg: #ffffff;
+  --accent-text-fg: #121212;
   --ok: #4ade80;
   --ok-bg: rgba(74, 222, 128, 0.1);
+  --ok-border: rgba(74, 222, 128, 0.32);
   --warn: #fbbf24;
   --warn-fg: #121212;
   --warn-bg: rgba(251, 191, 36, 0.1);
+  --warn-border: rgba(251, 191, 36, 0.35);
   --err: #f87171;
   --err-bg: rgba(248, 113, 113, 0.1);
+  --err-border: rgba(248, 113, 113, 0.32);
   --diff-add-bg: rgba(74, 222, 128, 0.1);
   --diff-add-text: #86efac;
   --diff-del-bg: rgba(248, 113, 113, 0.11);
   --diff-del-text: #fca5a5;
   --diff-hunk-text: #93c5fd;
   --code-bg: #141417;
+  --inline-code-bg: rgba(255, 255, 255, 0.06);
+  --surface-shadow: none;
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo,
-    Monaco, Consolas, monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo,
+    Monaco, Consolas, ui-monospace, monospace;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-canvas: #fafafa;
-  --bg-surface: #f4f4f5;
-  --bg-raised: #ffffff;
+  --bg-canvas: #f4f4f6;
+  --bg-surface: #ffffff;
+  --bg-raised: #f1f1f4;
   --bg-hover: #e4e4e7;
-  --border: #e4e4e7;
-  --border-strong: #d4d4d8;
+  --border: #e0e0e6;
+  --border-strong: #c8c8d1;
   --text-primary: #18181b;
   --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --text-muted: #63636c;
   --accent: #4f46e5;
+  --accent-hover: #4338ca;
   --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-border: rgba(79, 70, 229, 0.35);
   --accent-text: #4338ca;
   --accent-fg: #ffffff;
-  --ok: #15803d;
-  --ok-bg: rgba(21, 128, 61, 0.1);
-  --warn: #b45309;
+  --accent-text-fg: #ffffff;
+  --ok: #166534;
+  --ok-bg: rgba(22, 101, 52, 0.09);
+  --ok-border: rgba(22, 101, 52, 0.28);
+  --warn: #92400e;
   --warn-fg: #ffffff;
-  --warn-bg: rgba(180, 83, 9, 0.1);
+  --warn-bg: rgba(146, 64, 14, 0.1);
+  --warn-border: rgba(146, 64, 14, 0.3);
   --err: #b91c1c;
-  --err-bg: rgba(185, 28, 28, 0.1);
+  --err-bg: rgba(185, 28, 28, 0.09);
+  --err-border: rgba(185, 28, 28, 0.28);
   --diff-add-bg: rgba(22, 163, 74, 0.12);
   --diff-add-text: #166534;
   --diff-del-bg: rgba(220, 38, 38, 0.1);
   --diff-del-text: #991b1b;
   --diff-hunk-text: #1d4ed8;
-  --code-bg: #f1f1f4;
+  --code-bg: #ebebf0;
+  --inline-code-bg: rgba(24, 24, 27, 0.06);
+  --surface-shadow: 0 1px 2px rgba(24, 24, 27, 0.05);
 }
 
 @layer base {
@@ -120,6 +136,152 @@
   padding-right: env(safe-area-inset-right, 0px);
 }
 
+/* Interactive surfaces, focus rings, and hover states */
+.aja-card {
+  background-color: var(--bg-surface);
+  border-color: var(--border);
+  box-shadow: var(--surface-shadow);
+}
+
+.aja-card-interactive {
+  background-color: var(--bg-surface);
+  border-color: var(--border);
+  box-shadow: var(--surface-shadow);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.aja-card-interactive:hover {
+  border-color: var(--border-strong);
+}
+
+.aja-field {
+  background-color: var(--bg-canvas);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.aja-field:focus,
+.aja-field:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.aja-field-error {
+  border-color: var(--err);
+}
+
+.aja-field-error:focus,
+.aja-field-error:focus-visible {
+  border-color: var(--err);
+  box-shadow: 0 0 0 3px var(--err-bg);
+}
+
+.aja-focus-within {
+  border-color: var(--border-strong);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.aja-focus-within:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.aja-focus-within-underline {
+  border-color: var(--border);
+  transition: border-color 140ms ease;
+}
+
+.aja-focus-within-underline:focus-within {
+  border-color: var(--accent);
+}
+
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+.aja-raw-input {
+  outline: none;
+}
+
+.aja-raw-input:focus-visible {
+  outline: none;
+}
+
+.aja-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aja-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.aja-btn-primary:disabled {
+  background-color: var(--bg-raised);
+  color: var(--text-muted);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+
+.aja-hover-btn {
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aja-hover-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.aja-hover-row {
+  transition: background-color 120ms ease;
+}
+
+.aja-hover-row:hover {
+  background-color: var(--bg-hover);
+}
+
+.aja-surface-btn {
+  background-color: var(--bg-raised);
+  border-color: var(--border);
+  color: var(--text-secondary);
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aja-surface-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.aja-icon-danger {
+  background-color: var(--bg-raised);
+  border-color: var(--border);
+  color: var(--text-muted);
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aja-icon-danger:hover:not(:disabled) {
+  background-color: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.aja-nav-item {
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aja-nav-item:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 /* Subtle operator scrollbars */
 .aja-scroll {
   scrollbar-width: thin;
@@ -166,7 +328,7 @@
 .aja-prose h4 {
   font-weight: 600;
   line-height: 1.3;
-  margin: 0.9em 0 0.4em;
+  margin: 0.95em 0 0.4em;
   color: var(--text-primary);
 }
 
@@ -176,7 +338,7 @@
 
 .aja-prose ul,
 .aja-prose ol {
-  margin: 0.5em 0;
+  margin: 0.55em 0;
   padding-left: 1.35rem;
 }
 
@@ -184,7 +346,7 @@
 .aja-prose ol { list-style-type: decimal; }
 
 .aja-prose li {
-  margin: 0.2em 0;
+  margin: 0.32em 0;
 }
 
 .aja-prose a {
@@ -194,19 +356,20 @@
 }
 
 .aja-prose blockquote {
-  margin: 0.6em 0;
-  padding: 0.2em 0 0.2em 0.85rem;
+  margin: 0.65em 0;
+  padding: 0.25em 0 0.25em 0.85rem;
   border-left: 2px solid var(--border-strong);
   color: var(--text-secondary);
 }
 
-.aja-prose code {
+.aja-prose :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.84em;
-  background-color: var(--bg-raised);
-  border: 1px solid var(--border);
+  background-color: var(--inline-code-bg);
   border-radius: 4px;
-  padding: 0.08em 0.35em;
+  padding: 0.1em 0.36em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .aja-prose pre {
@@ -220,11 +383,18 @@
   line-height: 1.5;
 }
 
+.aja-code-card > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
 .aja-prose pre code {
   background: transparent;
   border: 0;
   padding: 0;
   font-size: inherit;
+  font-family: var(--font-mono);
 }
 
 .aja-prose table {
@@ -252,4 +422,15 @@
   border: 0;
   border-top: 1px solid var(--border);
   margin: 0.85em 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

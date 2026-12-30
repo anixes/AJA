@@ -5,19 +5,23 @@ import {
   FolderKanban,
   Menu,
   MessageSquare,
+  Moon,
   Plus,
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   Terminal,
 } from 'lucide-react';
-import type { RouteTab, SocketStatus } from '../types';
+import type { RouteTab, SocketStatus, ThemeMode } from '../types';
 
 interface AppShellProps {
   activeTab: RouteTab;
   onNavigate: (tab: RouteTab) => void;
   sessionTitle: string;
   socketStatus: SocketStatus;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   pendingApprovalsCount?: number;
   unreadNotificationsCount?: number;
   onOpenSessions: () => void;
@@ -25,6 +29,7 @@ interface AppShellProps {
   onOpenNotifications: () => void;
   onOpenPalette: () => void;
   onOpenContext: () => void;
+  onReconnect: () => void;
   children: ReactNode;
 }
 
@@ -41,11 +46,20 @@ function statusDotColor(status: SocketStatus): string {
   return 'var(--err)';
 }
 
+function navAriaLabel(itemId: RouteTab, label: string, pendingApprovalsCount: number): string {
+  if (itemId === 'approvals' && pendingApprovalsCount > 0) {
+    return `${label} (${pendingApprovalsCount} pending)`;
+  }
+  return label;
+}
+
 export function AppShell({
   activeTab,
   onNavigate,
   sessionTitle,
   socketStatus,
+  theme,
+  onToggleTheme,
   pendingApprovalsCount = 0,
   unreadNotificationsCount = 0,
   onOpenSessions,
@@ -53,8 +67,12 @@ export function AppShell({
   onOpenNotifications,
   onOpenPalette,
   onOpenContext,
+  onReconnect,
   children,
 }: AppShellProps) {
+  const showDisconnectBanner =
+    socketStatus === 'reconnecting' || socketStatus === 'disconnected';
+
   return (
     <div
       className="app-height flex w-full overflow-hidden"
@@ -63,76 +81,79 @@ export function AppShell({
       {/* Desktop slim left rail */}
       <nav
         aria-label="Primary navigation"
-        className="hidden w-14 shrink-0 flex-col items-center justify-between border-r py-3 md:flex"
+        className="hidden w-14 shrink-0 flex-col items-center justify-between border-r pb-3 md:flex"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border)',
         }}
       >
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex w-full flex-col items-center">
+          {/* Aligned exactly with the h-13 top header bar */}
           <div
-            className="mb-2 flex h-9 w-9 items-center justify-center rounded-lg border"
-            style={{
-              backgroundColor: 'var(--bg-raised)',
-              borderColor: 'var(--border-strong)',
-              color: 'var(--text-primary)',
-            }}
+            className="mb-2 flex h-13 w-full items-center justify-center border-b"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             title="AJA Console"
           >
-            <Terminal className="h-4 w-4" />
+            <Terminal className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </div>
 
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
+          <div className="flex flex-col items-center gap-1.5">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
                 <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                className="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border transition-colors"
-                style={{
-                  backgroundColor: active ? 'var(--bg-raised)' : 'transparent',
-                  borderColor: active ? 'var(--border-strong)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                }}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                title={item.label}
-              >
-                <Icon className="h-[18px] w-[18px]" strokeWidth={1.85} />
-                {item.id === 'approvals' && pendingApprovalsCount > 0 && (
-                  <span
-                    className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--warn)',
-                      color: 'var(--warn-fg)',
-                    }}
-                    aria-label={`${pendingApprovalsCount} pending approvals`}
-                  >
-                    {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  className="aja-nav-item relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-raised)' : 'transparent',
+                    borderColor: active ? 'var(--border-strong)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                  aria-label={navAriaLabel(item.id, item.label, pendingApprovalsCount)}
+                  aria-current={active ? 'page' : undefined}
+                  title={navAriaLabel(item.id, item.label, pendingApprovalsCount)}
+                >
+                  <Icon className="h-[18px] w-[18px]" strokeWidth={1.85} />
+                  {item.id === 'approvals' && pendingApprovalsCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--warn)',
+                        color: 'var(--warn-fg)',
+                      }}
+                    >
+                      {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex flex-col items-center gap-1.5">
           <button
             type="button"
-            onClick={onOpenPalette}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors"
+            onClick={onToggleTheme}
+            className="aja-nav-item flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg"
             style={{ color: 'var(--text-muted)' }}
-            aria-label="Command palette"
-            title="Command palette (Ctrl+K)"
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
           >
-            <Search className="h-[18px] w-[18px]" />
+            {theme === 'dark' ? (
+              <Sun className="h-[18px] w-[18px]" />
+            ) : (
+              <Moon className="h-[18px] w-[18px]" />
+            )}
           </button>
           <button
             type="button"
             onClick={onOpenContext}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors"
+            className="aja-nav-item flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg"
             style={{ color: 'var(--text-muted)' }}
             aria-label="Context and settings"
             title="Context & settings"
@@ -157,7 +178,7 @@ export function AppShell({
               <button
                 type="button"
                 onClick={onOpenSessions}
-                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors"
+                className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Open sessions"
                 title="Sessions"
@@ -188,12 +209,7 @@ export function AppShell({
             <button
               type="button"
               onClick={onOpenPalette}
-              className="hidden h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs md:flex"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-muted)',
-              }}
+              className="aja-surface-btn hidden h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs md:flex"
               aria-label="Open command palette"
             >
               <Search className="h-3.5 w-3.5" />
@@ -205,7 +221,7 @@ export function AppShell({
               <button
                 type="button"
                 onClick={onNewSession}
-                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition-colors"
+                className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="New session"
                 title="New session"
@@ -217,7 +233,7 @@ export function AppShell({
             <button
               type="button"
               onClick={onOpenNotifications}
-              className="relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition-colors"
+              className="aja-hover-btn relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg"
               style={{ color: 'var(--text-secondary)' }}
               aria-label={
                 unreadNotificationsCount > 0
@@ -229,10 +245,11 @@ export function AppShell({
               <Bell className="h-4 w-4" />
               {unreadNotificationsCount > 0 && (
                 <span
+                  aria-hidden="true"
                   className="font-mono-tabular absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-semibold"
                   style={{
                     backgroundColor: 'var(--accent-text)',
-                    color: 'var(--accent-fg)',
+                    color: 'var(--accent-text-fg)',
                   }}
                 >
                   {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
@@ -240,17 +257,48 @@ export function AppShell({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenContext}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg transition-colors md:hidden"
-              style={{ color: 'var(--text-secondary)' }}
-              aria-label="Context and settings"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </button>
+            {/* Chat already exposes context settings in the composer pill */}
+            {activeTab !== 'chat' && (
+              <button
+                type="button"
+                onClick={onOpenContext}
+                className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:hidden"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="Context and settings"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </header>
+
+        {/* Global reconnect / offline banner across all tabs */}
+        {showDisconnectBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs md:px-4"
+            style={{
+              backgroundColor: 'var(--warn-bg)',
+              borderColor: 'var(--warn-border)',
+              color: 'var(--warn)',
+            }}
+          >
+            <span>
+              {socketStatus === 'reconnecting'
+                ? 'Reconnecting live stream...'
+                : 'Offline — live stream disconnected.'}
+            </span>
+            <button
+              type="button"
+              onClick={onReconnect}
+              className="aja-hover-btn min-h-[44px] cursor-pointer rounded-md border px-3 text-xs font-medium md:min-h-[30px] md:px-2.5 md:text-[11px]"
+              style={{ borderColor: 'var(--warn-border)', color: 'var(--warn)' }}
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Active screen */}
         <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
@@ -268,14 +316,15 @@ export function AppShell({
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
-                <button
+              <button
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.id)}
-                className="relative flex min-h-[54px] cursor-pointer flex-col items-center justify-center gap-1 text-[10.5px] font-medium transition-colors"
+                className="aja-hover-btn relative flex min-h-[54px] cursor-pointer flex-col items-center justify-center gap-1 text-[10.5px] font-medium"
                 style={{
                   color: active ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
+                aria-label={navAriaLabel(item.id, item.label, pendingApprovalsCount)}
                 aria-current={active ? 'page' : undefined}
               >
                 <span className="relative flex items-center justify-center">
@@ -286,6 +335,7 @@ export function AppShell({
                   />
                   {item.id === 'approvals' && pendingApprovalsCount > 0 && (
                     <span
+                      aria-hidden="true"
                       className="font-mono-tabular absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-semibold"
                       style={{
                         backgroundColor: 'var(--warn)',

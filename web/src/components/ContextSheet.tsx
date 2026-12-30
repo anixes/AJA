@@ -1,6 +1,8 @@
+import { useRef } from 'react';
 import { Bell, BellOff, Loader2, LogOut, Moon, Send, Sun, X } from 'lucide-react';
-import type { AgentMode, MetaPayload, ThemeMode, VapidKeyStatus } from '../types';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import type { WebPushState } from '../hooks/useWebPush';
+import type { AgentMode, MetaPayload, ThemeMode, VapidKeyStatus } from '../types';
 
 interface ContextSheetProps {
   open: boolean;
@@ -59,6 +61,9 @@ export function ContextSheet({
   onDisablePush,
   onSendTestPush,
 }: ContextSheetProps) {
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useDialogA11y(open, onClose, sheetRef);
+
   if (!open) return null;
 
   const activeMode = meta?.active_mode ?? 'BUILD';
@@ -82,7 +87,9 @@ export function ContextSheet({
       />
 
       <div
-        className="safe-bottom relative z-10 w-full max-w-[460px] overflow-hidden rounded-t-2xl border md:rounded-xl"
+        ref={sheetRef}
+        tabIndex={-1}
+        className="safe-bottom relative z-10 w-full max-w-[460px] overflow-hidden rounded-t-2xl border outline-none md:rounded-xl"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border)',
@@ -98,7 +105,7 @@ export function ContextSheet({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
+            className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
             style={{ color: 'var(--text-secondary)' }}
             aria-label="Close"
           >
@@ -126,7 +133,7 @@ export function ContextSheet({
                     key={mode}
                     type="button"
                     onClick={() => void onUpdateContext({ mode })}
-                    className="font-mono-tabular min-h-[44px] cursor-pointer rounded-md text-xs font-medium transition-colors md:min-h-[40px]"
+                    className="aja-hover-btn font-mono-tabular min-h-[44px] cursor-pointer rounded-md text-xs font-medium md:min-h-[40px]"
                     style={{
                       backgroundColor: selected ? 'var(--bg-raised)' : 'transparent',
                       color: selected ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -148,12 +155,7 @@ export function ContextSheet({
             <select
               value={activeModel}
               onChange={(e) => void onUpdateContext({ model: e.target.value })}
-              className="font-mono-tabular h-11 w-full rounded-lg border px-3 text-xs outline-none"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
+              className="aja-field font-mono-tabular h-11 w-full rounded-lg border px-3 text-base sm:text-sm md:text-xs"
             >
               {!meta && <option value="">Loading...</option>}
               {meta?.models.map((m) => (
@@ -172,12 +174,7 @@ export function ContextSheet({
             <select
               value={activeAgent}
               onChange={(e) => void onUpdateContext({ agent: e.target.value })}
-              className="h-11 w-full rounded-lg border px-3 text-xs outline-none"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
+              className="aja-field h-11 w-full rounded-lg border px-3 text-base sm:text-sm md:text-xs"
             >
               {!meta && <option value="generalist">generalist</option>}
               {meta?.agents.map((a) => (
@@ -196,12 +193,7 @@ export function ContextSheet({
             <select
               value={activeWorkspace}
               onChange={(e) => void onUpdateContext({ workspace: e.target.value })}
-              className="font-mono-tabular h-11 w-full rounded-lg border px-3 text-xs outline-none"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
+              className="aja-field font-mono-tabular h-11 w-full rounded-lg border px-3 text-base sm:text-sm md:text-xs"
             >
               {!meta && <option value="">Loading...</option>}
               {meta?.workspaces.map((ws) => (
@@ -242,12 +234,8 @@ export function ContextSheet({
                   type="button"
                   disabled={pushBusy}
                   onClick={onDisablePush}
-                  className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium disabled:opacity-50"
-                  style={{
-                    backgroundColor: 'var(--bg-raised)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className="aja-surface-btn flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium disabled:opacity-50"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
                 >
                   {pushBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BellOff className="h-3.5 w-3.5" />}
                   <span>Disable push</span>
@@ -257,12 +245,8 @@ export function ContextSheet({
                   type="button"
                   disabled={pushBusy || pushState !== 'ready'}
                   onClick={onEnablePush}
-                  className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-                  style={{
-                    backgroundColor: 'var(--bg-raised)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className="aja-surface-btn flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
                 >
                   {pushBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
                   <span>Enable push</span>
@@ -273,7 +257,7 @@ export function ContextSheet({
                 type="button"
                 disabled={pushBusy}
                 onClick={onSendTestPush}
-                className="flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-50"
+                className="aja-hover-btn flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-50"
                 style={{
                   backgroundColor: 'transparent',
                   borderColor: 'var(--border-strong)',
@@ -296,7 +280,7 @@ export function ContextSheet({
               </div>
             )}
             {!pushFeedback && !pushError && pushState === 'unavailable' && (
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {pushServerStatus?.error
                   ? pushServerStatus.error
                   : 'Push transport is not active on the server yet (install pywebpush>=2.5.0).'}
@@ -333,12 +317,8 @@ export function ContextSheet({
             <button
               type="button"
               onClick={onToggleTheme}
-              className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium"
-              style={{
-                backgroundColor: 'var(--bg-raised)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
+              className="aja-surface-btn flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-medium"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
             >
               {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
@@ -346,7 +326,7 @@ export function ContextSheet({
             <button
               type="button"
               onClick={onSignOut}
-              className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 text-xs font-medium"
+              className="aja-icon-danger flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 text-xs font-medium"
               style={{
                 backgroundColor: 'transparent',
                 borderColor: 'var(--border-strong)',

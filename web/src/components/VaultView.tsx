@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -28,6 +28,7 @@ import {
   searchVaultNotes,
   updateVaultNote,
 } from '../api';
+import { isFinePointer, useDialogA11y } from '../hooks/useDialogA11y';
 import type { VaultHealth, VaultNoteDetail, VaultNoteSummary } from '../types';
 
 interface VaultViewProps {
@@ -70,6 +71,17 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
   const [newTags, setNewTags] = useState('');
   const [newContent, setNewContent] = useState('');
   const [creating, setCreating] = useState(false);
+  const createDialogRef = useRef<HTMLFormElement | null>(null);
+  const newContentRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const closeCreateModal = useCallback(() => setCreateOpen(false), []);
+  useDialogA11y(createOpen, closeCreateModal, createDialogRef);
+
+  useEffect(() => {
+    if (createOpen && isFinePointer()) {
+      window.requestAnimationFrame(() => newContentRef.current?.focus());
+    }
+  }, [createOpen]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -281,8 +293,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
         <div
-          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 md:min-h-[36px]"
-          style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
+          className="aja-focus-within flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 md:min-h-[36px]"
+          style={{ backgroundColor: 'var(--bg-canvas)' }}
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
           <input
@@ -290,7 +302,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search vault notes..."
-            className="w-full min-w-0 bg-transparent text-xs outline-none"
+            className="aja-raw-input min-h-[44px] w-full min-w-0 bg-transparent text-base sm:text-sm md:min-h-[34px] md:text-xs"
             style={{ color: 'var(--text-primary)' }}
           />
           {searchMode && (
@@ -305,7 +317,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded"
+              className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-7 md:w-7"
               style={{ color: 'var(--text-muted)' }}
               aria-label="Clear search"
             >
@@ -320,12 +332,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
             void loadList(activeCategory, searchQuery);
             void loadHealth();
           }}
-          className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
-          style={{
-            backgroundColor: 'var(--bg-raised)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
+          className="aja-surface-btn flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
           aria-label="Refresh vault"
         >
           <RefreshCw className="h-3.5 w-3.5" />
@@ -334,10 +341,10 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
+          className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
           style={{
             backgroundColor: 'var(--accent-soft)',
-            borderColor: 'rgba(99, 102, 241, 0.35)',
+            borderColor: 'var(--accent-border)',
             color: 'var(--accent-text)',
           }}
         >
@@ -362,7 +369,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                 key={cat}
                 type="button"
                 onClick={() => setActiveCategory(cat)}
-                className="font-mono-tabular flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] transition-colors"
+                className="aja-hover-btn font-mono-tabular flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] md:min-h-[34px]"
                 style={{
                   backgroundColor: active ? 'var(--bg-raised)' : 'transparent',
                   borderColor: active ? 'var(--border-strong)' : 'var(--border)',
@@ -405,7 +412,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded"
+            className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded md:h-7 md:w-7"
             aria-label="Dismiss"
           >
             <X className="h-3.5 w-3.5" />
@@ -423,7 +430,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
           style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-canvas)' }}
         >
           {error && (
-            <div className="m-3 rounded-lg border px-3 py-2 text-xs" style={{ backgroundColor: 'var(--err-bg)', borderColor: 'rgba(248, 113, 113, 0.3)', color: 'var(--err)' }}>
+            <div className="m-3 rounded-lg border px-3 py-2 text-xs" style={{ backgroundColor: 'var(--err-bg)', borderColor: 'var(--err-border)', color: 'var(--err)' }}>
               {error}
             </div>
           )}
@@ -454,7 +461,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                     key={`${n.relative_path}-${n.id}`}
                     type="button"
                     onClick={() => void openNote(n.id)}
-                    className="flex min-h-[44px] w-full cursor-pointer flex-col gap-1 px-3 py-3 text-left transition-colors"
+                    className="aja-hover-row flex min-h-[44px] w-full cursor-pointer flex-col gap-1 px-3 py-3 text-left"
                     style={{
                       backgroundColor: selected ? 'var(--bg-surface)' : 'transparent',
                       borderLeft: selected ? '2px solid var(--accent)' : '2px solid transparent',
@@ -530,8 +537,9 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                     onClick={() => {
                       setSelectedId(null);
                       setEditing(false);
+                      setConfirmDelete(false);
                     }}
-                    className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg md:hidden"
+                    className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg md:hidden"
                     style={{ color: 'var(--text-secondary)' }}
                     aria-label="Back to notes list"
                   >
@@ -542,8 +550,21 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                       {activeNote.title}
                     </h2>
                     <p className="font-mono-tabular truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      {activeNote.relative_path} · etag:{activeNote.etag.slice(0, 8)}
+                      {activeNote.relative_path}
                     </p>
+                    {activeNote.tags.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {activeNote.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px]"
+                            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                          >
+                            #{tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -554,10 +575,10 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                         type="button"
                         disabled={saving}
                         onClick={() => void handleSave()}
-                        className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
+                        className="aja-hover-btn flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
                         style={{
                           backgroundColor: 'var(--ok-bg)',
-                          borderColor: 'rgba(74, 222, 128, 0.35)',
+                          borderColor: 'var(--ok-border)',
                           color: 'var(--ok)',
                         }}
                       >
@@ -573,71 +594,21 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                           setDraftTags(activeNote.tags.join(', '));
                           setDraftContent(activeNote.content);
                         }}
-                        className="min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs md:min-h-[36px]"
-                        style={{
-                          backgroundColor: 'var(--bg-raised)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text-secondary)',
-                        }}
+                        className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs md:min-h-[36px]"
                       >
                         Cancel
                       </button>
                     </>
                   ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setEditing(true)}
-                        className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
-                        style={{
-                          backgroundColor: 'var(--bg-raised)',
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        <span>Edit</span>
-                      </button>
-                      {confirmDelete ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleDelete()}
-                            className="min-h-[44px] cursor-pointer rounded-lg border px-2.5 text-xs font-medium md:min-h-[36px]"
-                            style={{
-                              backgroundColor: 'var(--err-bg)',
-                              borderColor: 'rgba(248, 113, 113, 0.4)',
-                              color: 'var(--err)',
-                            }}
-                          >
-                            Confirm Delete
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete(false)}
-                            className="min-h-[44px] cursor-pointer rounded-lg border px-2 text-xs md:min-h-[36px]"
-                            style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelete(true)}
-                          className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border md:min-h-[36px] md:min-w-[36px]"
-                          style={{
-                            backgroundColor: 'var(--bg-raised)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--err)',
-                          }}
-                          aria-label="Delete note"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(true)}
+                      className="aja-surface-btn flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[36px]"
+                      style={{ color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>Edit</span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -647,7 +618,7 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                   className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
                   style={{
                     backgroundColor: 'var(--warn-bg)',
-                    borderColor: 'rgba(251, 191, 36, 0.35)',
+                    borderColor: 'var(--warn-border)',
                     color: 'var(--warn)',
                   }}
                 >
@@ -658,8 +629,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                   <button
                     type="button"
                     onClick={() => void openNote(activeNote.id)}
-                    className="min-h-[34px] cursor-pointer rounded border px-2.5 font-medium"
-                    style={{ borderColor: 'rgba(251, 191, 36, 0.45)' }}
+                    className="aja-hover-btn min-h-[44px] cursor-pointer rounded border px-3 font-medium md:min-h-[34px] md:px-2.5"
+                    style={{ borderColor: 'var(--warn-border)' }}
                   >
                     Reload latest
                   </button>
@@ -669,12 +640,13 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
               {/* Content pane */}
               <div className="aja-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6">
                 <div className="mx-auto max-w-[780px] space-y-4">
-                  {/* Frontmatter inspector */}
-                  <div className="rounded-lg border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                  {/* Frontmatter inspector (also houses Delete safely away from Edit) */}
+                  <div className="aja-card overflow-hidden rounded-lg border">
                     <button
                       type="button"
                       onClick={() => setShowFrontmatter((prev) => !prev)}
-                      className="flex min-h-[40px] w-full cursor-pointer items-center justify-between px-3 text-[11px] font-medium"
+                      aria-expanded={showFrontmatter}
+                      className="aja-hover-row flex min-h-[44px] w-full cursor-pointer items-center justify-between px-3 text-[11px] font-medium md:min-h-[40px]"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <span className="inline-flex items-center gap-1.5">
@@ -685,19 +657,57 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                     </button>
                     {showFrontmatter && (
                       <div
-                        className="font-mono-tabular space-y-1 border-t px-3 py-2.5 text-[11px]"
+                        className="space-y-3 border-t px-3 py-2.5 text-[11px]"
                         style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                       >
-                        <div><span style={{ color: 'var(--text-muted)' }}>id:</span> {activeNote.id}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>category:</span> {activeNote.category}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>etag:</span> {activeNote.etag}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>updated:</span> {activeNote.updated_at}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>tags:</span> {activeNote.tags.join(', ') || '—'}</div>
-                        {Object.entries(activeNote.metadata || {}).map(([k, v]) => (
-                          <div key={k}>
-                            <span style={{ color: 'var(--text-muted)' }}>{k}:</span> {typeof v === 'string' ? v : JSON.stringify(v)}
-                          </div>
-                        ))}
+                        <div className="font-mono-tabular space-y-1">
+                          <div><span style={{ color: 'var(--text-muted)' }}>id:</span> {activeNote.id}</div>
+                          <div><span style={{ color: 'var(--text-muted)' }}>category:</span> {activeNote.category}</div>
+                          <div><span style={{ color: 'var(--text-muted)' }}>etag:</span> {activeNote.etag}</div>
+                          <div><span style={{ color: 'var(--text-muted)' }}>updated:</span> {activeNote.updated_at}</div>
+                          <div><span style={{ color: 'var(--text-muted)' }}>tags:</span> {activeNote.tags.join(', ') || 'None'}</div>
+                          {Object.entries(activeNote.metadata || {}).map(([k, v]) => (
+                            <div key={k}>
+                              <span style={{ color: 'var(--text-muted)' }}>{k}:</span> {typeof v === 'string' ? v : JSON.stringify(v)}
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5" style={{ borderColor: 'var(--border)' }}>
+                          {confirmDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleDelete()}
+                                className="aja-hover-btn min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs font-medium md:min-h-[34px]"
+                                style={{
+                                  backgroundColor: 'var(--err-bg)',
+                                  borderColor: 'var(--err-border)',
+                                  color: 'var(--err)',
+                                }}
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete(false)}
+                                className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-3 text-xs md:min-h-[34px]"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(true)}
+                              className="aja-icon-danger flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium md:min-h-[34px]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete note</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -712,12 +722,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                           type="text"
                           value={draftTitle}
                           onChange={(e) => setDraftTitle(e.target.value)}
-                          className="min-h-[44px] w-full rounded-lg border px-3 text-sm outline-none"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="aja-field min-h-[44px] w-full rounded-lg border px-3 text-base sm:text-sm"
+                          style={{ backgroundColor: 'var(--bg-surface)' }}
                         />
                       </div>
                       <div>
@@ -729,12 +735,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                           value={draftTags}
                           onChange={(e) => setDraftTags(e.target.value)}
                           placeholder="architecture, ops, decision"
-                          className="font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-xs outline-none"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="aja-field font-mono-tabular min-h-[44px] w-full rounded-lg border px-3 text-base sm:text-sm"
+                          style={{ backgroundColor: 'var(--bg-surface)' }}
                         />
                       </div>
                       <div>
@@ -745,12 +747,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                           value={draftContent}
                           onChange={(e) => setDraftContent(e.target.value)}
                           rows={16}
-                          className="font-mono-tabular w-full resize-y rounded-lg border p-3 text-xs leading-relaxed outline-none"
-                          style={{
-                            backgroundColor: 'var(--code-bg)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
+                          className="aja-field font-mono-tabular w-full resize-y rounded-lg border p-3 text-base leading-relaxed sm:text-sm"
+                          style={{ backgroundColor: 'var(--code-bg)' }}
                         />
                       </div>
                     </div>
@@ -783,8 +781,9 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
             aria-label="Close new note modal"
           />
           <form
+            ref={createDialogRef}
             onSubmit={(e) => void handleCreate(e)}
-            className="safe-bottom relative z-10 flex w-full max-w-[560px] flex-col gap-3 rounded-t-2xl border p-4 md:rounded-xl"
+            className="safe-bottom aja-scroll relative z-10 flex max-h-[90dvh] w-full max-w-[560px] flex-col gap-3 overflow-y-auto rounded-t-2xl border p-4 md:rounded-xl"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
           >
             <div className="flex items-center justify-between">
@@ -793,8 +792,8 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
               </h2>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
-                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg"
+                onClick={closeCreateModal}
+                className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg md:h-9 md:w-9"
                 style={{ color: 'var(--text-secondary)' }}
                 aria-label="Close"
               >
@@ -808,14 +807,12 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="Note title (optional)"
-                className="min-h-[44px] rounded-lg border px-3 text-xs outline-none"
-                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="aja-field min-h-[44px] rounded-lg border px-3 text-base sm:text-sm"
               />
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value)}
-                className="font-mono-tabular min-h-[44px] rounded-lg border px-3 text-xs outline-none"
-                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="aja-field font-mono-tabular min-h-[44px] rounded-lg border px-3 text-base sm:text-sm"
               >
                 {DEFAULT_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>
@@ -829,40 +826,32 @@ export function VaultView({ openCreateSignal = 0 }: VaultViewProps) {
               value={newTags}
               onChange={(e) => setNewTags(e.target.value)}
               placeholder="Tags (comma-separated, e.g. ops, idea)"
-              className="font-mono-tabular min-h-[44px] rounded-lg border px-3 text-xs outline-none"
-              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="aja-field font-mono-tabular min-h-[44px] rounded-lg border px-3 text-base sm:text-sm"
             />
 
             <textarea
+              ref={newContentRef}
               required
-              autoFocus
               rows={7}
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
               placeholder="Write markdown... (secrets are automatically redacted)"
-              className="font-mono-tabular w-full rounded-lg border p-3 text-xs leading-relaxed outline-none"
-              style={{ backgroundColor: 'var(--code-bg)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="aja-field font-mono-tabular w-full rounded-lg border p-3 text-base leading-relaxed sm:text-sm"
+              style={{ backgroundColor: 'var(--code-bg)' }}
             />
 
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
-                className="min-h-[44px] cursor-pointer rounded-lg border px-4 text-xs"
-                style={{ backgroundColor: 'var(--bg-raised)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                onClick={closeCreateModal}
+                className="aja-surface-btn min-h-[44px] cursor-pointer rounded-lg border px-4 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={creating || !newContent.trim()}
-                className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border px-4 text-xs font-medium"
-                style={{
-                  backgroundColor: 'var(--accent-soft)',
-                  borderColor: 'rgba(99, 102, 241, 0.4)',
-                  color: 'var(--accent-text)',
-                  opacity: creating || !newContent.trim() ? 0.5 : 1,
-                }}
+                className="aja-btn-primary flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg px-4 text-xs font-medium"
               >
                 {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                 <span>Save Note</span>

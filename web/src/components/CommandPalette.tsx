@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   FolderKanban,
@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import type { AgentMode, RouteTab, SessionSummary, ThemeMode } from '../types';
 
 interface PaletteAction {
@@ -60,11 +61,17 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useDialogA11y(open, onClose, dialogRef);
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setSelectedIndex(0);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
@@ -169,9 +176,14 @@ export function CommandPalette({
     );
   }, [actions, query]);
 
-  if (!open) return null;
-
   const safeIndex = Math.min(selectedIndex, Math.max(0, filtered.length - 1));
+
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[safeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIndex, filtered.length]);
+
+  if (!open) return null;
 
   const execute = (action?: PaletteAction) => {
     if (!action) return;
@@ -194,30 +206,29 @@ export function CommandPalette({
       />
 
       <div
-        className="relative z-10 w-full max-w-[520px] overflow-hidden rounded-xl border"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="relative z-10 w-full max-w-[520px] overflow-hidden rounded-xl border outline-none"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-strong)',
         }}
       >
         <div
-          className="flex h-12 items-center gap-2.5 border-b px-3.5"
-          style={{ borderColor: 'var(--border)' }}
+          className="aja-focus-within-underline flex h-12 items-center gap-2.5 border-b px-3.5"
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
           <input
+            ref={inputRef}
+            data-autofocus
             type="text"
-            autoFocus
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === 'ArrowDown') {
+              if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedIndex((prev) => Math.min(filtered.length - 1, prev + 1));
               } else if (e.key === 'ArrowUp') {
@@ -229,7 +240,7 @@ export function CommandPalette({
               }
             }}
             placeholder="Type a command or session..."
-            className="w-full bg-transparent text-sm outline-none"
+            className="aja-raw-input w-full bg-transparent text-base sm:text-sm"
             style={{ color: 'var(--text-primary)' }}
           />
           <kbd
@@ -255,10 +266,13 @@ export function CommandPalette({
               return (
                 <button
                   key={action.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => execute(action)}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs transition-colors"
+                  className="aja-hover-row flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs md:min-h-[40px]"
                   style={{
                     backgroundColor: active ? 'var(--bg-hover)' : 'transparent',
                     color: 'var(--text-primary)',

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   FileText,
   Image as ImageIcon,
@@ -17,7 +18,6 @@ import type {
   AgentMode,
   ChatMessage,
   MetaPayload,
-  SocketStatus,
   UploadedAttachment,
 } from '../types';
 import { MessageItem } from './MessageItem';
@@ -25,19 +25,17 @@ import { MessageItem } from './MessageItem';
 interface ChatViewProps {
   messages: ChatMessage[];
   isStreaming: boolean;
-  socketStatus: SocketStatus;
   meta: MetaPayload | null;
   onSend: (text: string, attachments: UploadedAttachment[]) => boolean;
   onCancel: () => void;
   onOpenContext: () => void;
   onOpenApprovals: () => void;
-  onReconnect: () => void;
 }
 
 function shortModelName(model: string): string {
   if (!model) return 'model';
   const parts = model.split(':');
-  return parts.length > 1 ? parts[1] : model;
+  return parts.length > 1 ? parts.slice(1).join(':') : model;
 }
 
 function shortWorkspace(ws: string): string {
@@ -49,18 +47,17 @@ function shortWorkspace(ws: string): string {
 export function ChatView({
   messages,
   isStreaming,
-  socketStatus,
   meta,
   onSend,
   onCancel,
   onOpenContext,
   onOpenApprovals,
-  onReconnect,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -91,7 +88,15 @@ export function ChatView({
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distance < 96;
+    const pinned = distance < 96;
+    stickToBottomRef.current = pinned;
+    setShowScrollBottom(distance > 160);
+  };
+
+  const scrollToBottom = () => {
+    stickToBottomRef.current = true;
+    setShowScrollBottom(false);
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const handleSubmit = () => {
@@ -106,6 +111,7 @@ export function ChatView({
     setInput('');
     setAttachments([]);
     stickToBottomRef.current = true;
+    setShowScrollBottom(false);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -146,65 +152,57 @@ export function ChatView({
   const activeError = composerError || voice.error;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {socketStatus === 'reconnecting' || socketStatus === 'disconnected' ? (
-        <div
-          className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1.5 text-xs"
-          style={{
-            backgroundColor: 'var(--warn-bg)',
-            borderColor: 'var(--border)',
-            color: 'var(--warn)',
-          }}
-        >
-          <span>
-            {socketStatus === 'reconnecting'
-              ? 'Reconnecting stream...'
-              : 'Stream disconnected.'}
-          </span>
-          <button
-            type="button"
-            onClick={onReconnect}
-            className="min-h-[30px] cursor-pointer rounded border px-2 text-[11px] font-medium"
-            style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }}
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-
+    <div className="relative flex h-full min-h-0 flex-col">
       {/* Message stream */}
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="aja-scroll min-h-0 flex-1 overflow-y-auto py-3"
-      >
-        {messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center px-6">
-            <div className="max-w-[360px] text-center">
-              <div
-                className="font-mono-tabular mb-1.5 text-xs uppercase tracking-wider"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {mode} · {modelLabel}
-                {wsLabel ? ` · ${wsLabel}` : ''}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="aja-scroll h-full overflow-y-auto py-3"
+        >
+          {messages.length === 0 ? (
+            <div className="flex h-full items-center justify-center px-6">
+              <div className="max-w-[360px] text-center">
+                <div
+                  className="font-mono-tabular mb-1.5 text-xs uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {mode} · {modelLabel}
+                  {wsLabel ? ` · ${wsLabel}` : ''}
+                </div>
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Ready for command.
+                </p>
               </div>
-              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                Ready for command.
-              </p>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {messages.map((msg) => (
-              <MessageItem
-                key={msg.id}
-                message={msg}
-                onOpenApprovals={onOpenApprovals}
-              />
-            ))}
+          ) : (
+            <div className="space-y-1">
+              {messages.map((msg) => (
+                <MessageItem
+                  key={msg.id}
+                  message={msg}
+                  onOpenApprovals={onOpenApprovals}
+                />
+              ))}
+            </div>
+          )}
+          <div ref={bottomRef} className="h-2" />
+        </div>
+
+        {showScrollBottom && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="aja-surface-btn pointer-events-auto inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium md:min-h-[34px] md:px-3"
+              style={{ boxShadow: '0 4px 12px rgba(0, 0, 0, 0.2)' }}
+              aria-label="Scroll to bottom"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+              <span>{isStreaming ? 'Jump to latest' : 'Scroll to bottom'}</span>
+            </button>
           </div>
         )}
-        <div ref={bottomRef} className="h-2" />
       </div>
 
       {/* Bottom composer */}
@@ -218,10 +216,10 @@ export function ChatView({
         <div className="mx-auto w-full max-w-[760px]">
           {activeError && (
             <div
-              className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+              className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-xs"
               style={{
                 backgroundColor: 'var(--warn-bg)',
-                borderColor: 'var(--border)',
+                borderColor: 'var(--warn-border)',
                 color: 'var(--warn)',
               }}
             >
@@ -232,7 +230,7 @@ export function ChatView({
                   setComposerError(null);
                   voice.clearError();
                 }}
-                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded"
+                className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md md:h-7 md:w-7"
                 aria-label="Dismiss notice"
               >
                 <X className="h-3.5 w-3.5" />
@@ -245,10 +243,10 @@ export function ChatView({
               {attachments.map((att) => (
                 <div
                   key={att.id}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border pl-2 pr-0.5 text-[11px]"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
-                    borderColor: att.supported_by_chat ? 'var(--border-strong)' : 'var(--warn)',
+                    borderColor: att.supported_by_chat ? 'var(--border-strong)' : 'var(--warn-border)',
                     color: 'var(--text-secondary)',
                   }}
                 >
@@ -268,7 +266,7 @@ export function ChatView({
                     onClick={() =>
                       setAttachments((prev) => prev.filter((item) => item.id !== att.id))
                     }
-                    className="ml-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded"
+                    className="aja-hover-btn flex h-11 w-11 cursor-pointer items-center justify-center rounded md:h-7 md:w-7"
                     aria-label={`Remove ${att.name}`}
                   >
                     <X className="h-3 w-3" />
@@ -278,13 +276,7 @@ export function ChatView({
             </div>
           )}
 
-          <div
-            className="rounded-xl border transition-colors"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)',
-            }}
-          >
+          <div className="aja-card aja-focus-within rounded-xl border">
             <textarea
               ref={textareaRef}
               rows={1}
@@ -292,7 +284,7 @@ export function ChatView({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={mode === 'PLAN' ? 'Ask for a read-only plan...' : 'Message AJA...'}
-              className="aja-scroll block max-h-[168px] min-h-[44px] w-full resize-none bg-transparent px-3.5 pb-1.5 pt-2.5 text-[15px] leading-snug outline-none"
+              className="aja-raw-input aja-scroll block max-h-[168px] min-h-[44px] w-full resize-none bg-transparent px-3.5 pb-1.5 pt-2.5 text-base leading-snug sm:text-[15px]"
               style={{ color: 'var(--text-primary)' }}
             />
 
@@ -308,7 +300,7 @@ export function ChatView({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={uploading}
-                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:opacity-50"
+                  className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg disabled:opacity-50"
                   style={{ color: 'var(--text-secondary)' }}
                   aria-label="Attach file"
                   title="Attach file or image"
@@ -327,10 +319,10 @@ export function ChatView({
                     else void voice.start();
                   }}
                   disabled={voice.transcribing}
-                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:opacity-50"
+                  className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg disabled:opacity-50"
                   style={{
                     color: voice.recording ? 'var(--err)' : 'var(--text-secondary)',
-                    backgroundColor: voice.recording ? 'var(--err-bg)' : 'transparent',
+                    backgroundColor: voice.recording ? 'var(--err-bg)' : undefined,
                   }}
                   aria-label={voice.recording ? 'Stop recording' : 'Voice input'}
                   title={voice.recording ? 'Stop recording' : 'Record voice'}
@@ -347,13 +339,9 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={onOpenContext}
-                  className="font-mono-tabular flex min-h-[44px] min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition-colors"
-                  style={{
-                    backgroundColor: 'var(--bg-raised)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-secondary)',
-                  }}
+                  className="aja-surface-btn font-mono-tabular flex min-h-[44px] min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px]"
                   title="Switch mode, model, agent, or workspace"
+                  aria-label={`Context settings: ${mode}, ${modelLabel}${wsLabel ? `, ${wsLabel}` : ''}`}
                 >
                   <span
                     className="shrink-0 font-semibold"
@@ -364,7 +352,7 @@ export function ChatView({
                     {mode}
                   </span>
                   <span className="opacity-40">·</span>
-                  <span className="max-w-[120px] truncate">{modelLabel}</span>
+                  <span className="max-w-[140px] truncate">{modelLabel}</span>
                   {wsLabel && (
                     <span className="hidden truncate opacity-75 sm:inline">
                       · {wsLabel}
@@ -374,34 +362,42 @@ export function ChatView({
                 </button>
               </div>
 
-              {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={onCancel}
-                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors"
-                  style={{
-                    backgroundColor: 'var(--err-bg)',
-                    borderColor: 'var(--err)',
-                    color: 'var(--err)',
-                  }}
-                  aria-label="Stop generation"
-                  title="Stop"
+              <div className="flex shrink-0 items-center gap-2">
+                <span
+                  className="font-mono-tabular hidden text-[10.5px] md:inline"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={!canSend}
-                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                  aria-label="Send message"
-                  title="Send"
-                >
-                  <ArrowUp className="h-4 w-4" strokeWidth={2.2} />
-                </button>
-              )}
+                  Enter to send · Shift+Enter newline
+                </span>
+
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    className="aja-hover-btn flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border"
+                    style={{
+                      backgroundColor: 'var(--err-bg)',
+                      borderColor: 'var(--err-border)',
+                      color: 'var(--err)',
+                    }}
+                    aria-label="Stop generation"
+                    title="Stop"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={!canSend}
+                    className="aja-btn-primary flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg"
+                    aria-label="Send message"
+                    title="Send"
+                  >
+                    <ArrowUp className="h-4 w-4" strokeWidth={2.2} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
