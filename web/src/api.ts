@@ -158,6 +158,7 @@ export async function updateContext(patch: {
   active_agent: string;
   active_mode: AgentMode;
   active_workspace: string;
+  vision_supported?: boolean;
 }> {
   return apiFetch('/api/v1/context', {
     method: 'POST',

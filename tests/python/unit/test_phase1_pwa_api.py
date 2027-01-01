@@ -464,7 +464,7 @@ def test_audio_transcriber_preserves_webm_mime_and_suffix():
 
 
 def test_media_upload_honest_image_and_safety_guards(client):
-    # Image uploads succeed safely and honestly report supported_by_chat=False
+    # Image uploads succeed safely and report supported_by_chat=True now that vision is wired
     img_res = client.post(
         "/api/v1/media/upload",
         headers=AUTH_HEADER,
@@ -474,7 +474,7 @@ def test_media_upload_honest_image_and_safety_guards(client):
     img_meta = img_res.json()
     assert img_meta["kind"] == "image"
     assert img_meta["name"] == "screen.png"
-    assert img_meta["supported_by_chat"] is False
+    assert img_meta["supported_by_chat"] is True
     assert "vision" in img_meta["note"].lower()
 
     dl = client.get(img_meta["url"], headers=AUTH_HEADER)
@@ -524,7 +524,7 @@ def test_meta_and_context_switching(client, fake_core):
     meta = meta_res.json()
     assert meta["active_model"] == "copilot:gpt-4.1"
     assert meta["active_mode"] == "BUILD"
-    assert meta["server_status"]["vision_supported"] is False
+    assert meta["server_status"]["vision_supported"] is True
     assert isinstance(meta["models"], list) and len(meta["models"]) > 0
 
     ctx_res = client.post(
@@ -582,3 +582,129 @@ def test_spa_routes_csp_and_api_404s(client):
     assert client.get("/registerSW.js").status_code == 200
     assert client.get("/api/v1/does-not-exist").status_code == 404
     assert client.get("/assets/missing-bundle.js").status_code == 404
+
+
+def test_active_model_falls_back_to_resolver_on_context_ws_and_sessions(client, fake_core):
+    """When core.active_model is None/empty, /context, WS ready, and /sessions must fall back."""
+    fake_core.active_model = None
+    with patch("aja.llm.resolve_active_model_string", return_value="copilot:gpt-4.1"):
+        ctx_res = client.post(
+            "/api/v1/context",
+            headers=AUTH_HEADER,
+            json={"mode": "PLAN"},
+        )
+        assert ctx_res.status_code == 200
+        assert ctx_res.json()["active_model"] == "copilot:gpt-4.1"
+        assert ctx_res.json()["active_mode"] == "PLAN"
+
+        sess_res = client.post(
+            "/api/v1/sessions",
+            headers=AUTH_HEADER,
+            json={"title": "Fallback test"},
+        )
+        assert sess_res.status_code == 201
+        assert sess_res.json()["model"] == "copilot:gpt-4.1"
+
+        with client.websocket_connect(
+            "/api/v1/chat/ws?session_id=sess-fallback",
+            headers={"Authorization": f"Bearer {TEST_TOKEN}"},
+        ) as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["active_model"] == "copilot:gpt-4.1"
+
+    # Also verify empty string triggers fallback
+    fake_core.active_model = ""
+    with patch("aja.llm.resolve_active_model_string", return_value="copilot:gpt-4o"):
+        ctx_res2 = client.post(
+            "/api/v1/context",
+            headers=AUTH_HEADER,
+            json={"mode": "BUILD"},
+        )
+        assert ctx_res2.status_code == 200
+        assert ctx_res2.json()["active_model"] == "copilot:gpt-4o"
+
+
+def test_chat_ws_loads_uploaded_image_bytes_for_core(client, fake_core):
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-image-payload"
+    up = client.post(
+        "/api/v1/media/upload",
+        headers=AUTH_HEADER,
+        files={"file": ("shot.png", png_bytes, "image/png")},
+    )
+    assert up.status_code == 201
+    meta = up.json()
+    assert meta["supported_by_chat"] is True
+
+    with client.websocket_connect(
+        "/api/v1/chat/ws?session_id=sess-img",
+        headers={"Authorization": f"Bearer {TEST_TOKEN}"},
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json(
+            {
+                "type": "message",
+                "text": "describe screenshot",
+                "attachments": [
+                    {
+                        "id": meta["id"],
+                        "kind": meta["kind"],
+                        "name": meta["name"],
+                        "mime": meta["mime"],
+                        "url": meta["url"],
+                    }
+                ],
+            }
+        )
+        while ws.receive_json()["type"] != "Final":
+            pass
+
+    sent_msg = fake_core.received_messages[-1]
+    assert len(sent_msg.attachments) == 1
+    att = sent_msg.attachments[0]
+    assert att.kind == "image"
+    assert att.mime == "image/png"
+    assert att.data == png_bytes
+
+
+def test_webp_upload_mime_and_honest_vision_flag_for_text_only_model(client, fake_core):
+    webp_bytes = b"RIFF\x10\x00\x00\x00WEBPVP8 "
+    up = client.post(
+        "/api/v1/media/upload",
+        headers=AUTH_HEADER,
+        files={"file": ("shot.webp", webp_bytes, "application/octet-stream")},
+    )
+    assert up.status_code == 201
+    meta = up.json()
+    assert meta["mime"] == "image/webp"
+    assert meta["supported_by_chat"] is True
+
+    # Switching to a text-only model makes meta, context, and upload report honestly
+    ctx_text = client.post(
+        "/api/v1/context",
+        headers=AUTH_HEADER,
+        json={"model": "ollama:llama3"},
+    )
+    assert ctx_text.status_code == 200
+    assert ctx_text.json()["vision_supported"] is False
+
+    meta_text = client.get("/api/v1/meta", headers=AUTH_HEADER).json()
+    assert meta_text["server_status"]["vision_supported"] is False
+
+    up_text = client.post(
+        "/api/v1/media/upload",
+        headers=AUTH_HEADER,
+        files={"file": ("shot2.webp", webp_bytes, "image/webp")},
+    )
+    assert up_text.status_code == 201
+    assert up_text.json()["supported_by_chat"] is False
+    assert "ollama:llama3" in up_text.json()["note"]
+
+    # Switching back to copilot:gpt-4.1 flips vision_supported back to True
+    ctx_vis = client.post(
+        "/api/v1/context",
+        headers=AUTH_HEADER,
+        json={"model": "copilot:gpt-4.1"},
+    )
+    assert ctx_vis.status_code == 200
+    assert ctx_vis.json()["vision_supported"] is True

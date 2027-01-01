@@ -306,7 +306,7 @@ export function ContextSheet({
               <div className="font-mono-tabular flex flex-wrap gap-x-4 gap-y-1">
                 <span>auth: {meta.server_status.auth_mode}</span>
                 <span>stt: {meta.server_status.stt_configured ? 'ready' : 'unset'}</span>
-                <span>vision: {meta.server_status.vision_supported ? 'ready' : 'not wired'}</span>
+                <span>vision: {meta.server_status.vision_supported ? 'ready' : 'unavailable'}</span>
                 <span>push: {meta.server_status.push_supported ? 'ready' : 'unavailable'}</span>
               </div>
             </div>

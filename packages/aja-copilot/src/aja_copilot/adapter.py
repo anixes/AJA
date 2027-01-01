@@ -172,6 +172,21 @@ class CopilotAdapter(OpenAICompatAdapter):
             return model[8:]
         return model
 
+    @staticmethod
+    def _messages_have_images(messages: Optional[List[Dict[str, Any]]]) -> bool:
+        return bool(
+            messages
+            and any(
+                isinstance(m, dict)
+                and isinstance(m.get("content"), list)
+                and any(
+                    isinstance(p, dict) and p.get("type") == "image_url"
+                    for p in m["content"]
+                )
+                for m in messages
+            )
+        )
+
     def _should_use_responses_api(self, model: str, messages: List[Dict[str, Any]]) -> bool:
         """Determine whether the model/payload requires the GitHub Copilot /v1/responses preview endpoint."""
         m_lower = (model or "").lower()
@@ -199,7 +214,7 @@ class CopilotAdapter(OpenAICompatAdapter):
             return True
 
         # Multimodal payloads with image parts require responses API
-        return bool(messages and any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"]) for m in messages))
+        return self._messages_have_images(messages)
 
     async def _get_http_session(self) -> aiohttp.ClientSession:
         if self._session_getter is not None:
@@ -664,6 +679,7 @@ class CopilotAdapter(OpenAICompatAdapter):
         session = await self._get_http_session()
 
         attempts = max(1, int(retries))
+        has_vision = self._messages_have_images(messages)
         auth_refreshed = False
         for attempt in range(attempts):
             req_headers = {
@@ -671,6 +687,8 @@ class CopilotAdapter(OpenAICompatAdapter):
                 "Content-Type": "application/json",
                 **getattr(self, "extra_headers", {}),
             }
+            if has_vision:
+                req_headers["Copilot-Vision-Request"] = "true"
 
             try:
                 async with session.post(url, json=payload, headers=req_headers) as resp:

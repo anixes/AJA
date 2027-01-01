@@ -21,7 +21,7 @@ Security invariants:
 - No ``?token=`` query-string auth on ``/api/v1/chat/ws`` (cookie / Bearer / CF JWT only).
 - Strict CSWSH ``Origin`` verification on cookie-authenticated WebSocket upgrades.
 - Path-traversal protection on session IDs, media uploads, and workspace switches.
-- Safe handling of ``ConversationCore`` image limitation (never silently drops images).
+- Safe handling of image attachments routed through ``ConversationCore`` vision support.
 """
 
 from __future__ import annotations
@@ -89,6 +89,13 @@ _PLAN_MODE_PREFIX = (
 )
 
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_IMAGE_EXT_MIME: Dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 _TEXT_FILE_EXTENSIONS = frozenset(
     {
         ".txt",
@@ -482,6 +489,28 @@ def register_pwa_routes(
             return str(Path(ws).resolve())
         return str(PROJECT_ROOT.resolve())
 
+    def _resolve_active_model(core: Any) -> str:
+        model = (getattr(core, "active_model", None) or "").strip()
+        if model:
+            return model
+        try:
+            from aja.llm import resolve_active_model_string
+
+            return (resolve_active_model_string() or "").strip()
+        except Exception:
+            return ""
+
+    def _model_supports_vision(model: str) -> bool:
+        clean = (model or "").strip()
+        if not clean:
+            return False
+        try:
+            from aja.models.model_spec import parse_model_spec
+
+            return bool(parse_model_spec(clean).has_vision)
+        except Exception:
+            return False
+
     def _safe_list_sessions(core: Any) -> List[Dict[str, Any]]:
         sessions = []
         if hasattr(core, "list_sessions"):
@@ -530,7 +559,7 @@ def register_pwa_routes(
             else f"pwa-{uuid.uuid4().hex[:12]}"
         )
         title = (payload.title or "New session").strip()[:120] or "New session"
-        model = (payload.model or getattr(core, "active_model", "") or "").strip()
+        model = (payload.model or _resolve_active_model(core)).strip()
         agent = (payload.active_agent or getattr(core, "active_agent", "generalist") or "generalist").strip()
         workspace = _get_workspace()
         if payload.workspace:
@@ -667,7 +696,11 @@ def register_pwa_routes(
             )
 
         kind = "image" if ext in _IMAGE_EXTENSIONS else "file"
-        guessed_mime = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        guessed_mime = (
+            _IMAGE_EXT_MIME.get(ext)
+            or mimetypes.guess_type(safe_name)[0]
+            or "application/octet-stream"
+        )
         upload_id = uuid.uuid4().hex
         stored_name = f"{upload_id}{ext}"
 
@@ -677,6 +710,16 @@ def register_pwa_routes(
         if not dest_path.is_relative_to(uploads_dir) or not meta_path.is_relative_to(uploads_dir):
             raise HTTPException(status_code=400, detail="Invalid upload path.")
 
+        active_model = ""
+        vision_ok = True
+        if kind == "image":
+            try:
+                core = await asyncio.to_thread(core_provider)
+                active_model = _resolve_active_model(core)
+                vision_ok = _model_supports_vision(active_model)
+            except Exception:
+                vision_ok = False
+
         meta: Dict[str, Any] = {
             "id": upload_id,
             "name": safe_name,
@@ -685,11 +728,15 @@ def register_pwa_routes(
             "mime": guessed_mime,
             "size": len(data),
             "url": f"/api/v1/media/uploads/{upload_id}",
-            "supported_by_chat": kind != "image",
+            "supported_by_chat": (kind != "image") or vision_ok,
             "note": (
-                "Image uploaded safely, but vision routing is not wired into ConversationCore yet."
-                if kind == "image"
-                else "File uploaded safely."
+                "Image uploaded and ready for vision chat."
+                if (kind == "image" and vision_ok)
+                else (
+                    f"Image uploaded, but active model ({active_model or 'unknown'}) does not advertise vision support."
+                    if kind == "image"
+                    else "File uploaded safely."
+                )
             ),
             "created_at": time.time(),
         }
@@ -722,10 +769,9 @@ def register_pwa_routes(
     @app.get("/api/v1/meta", dependencies=[Depends(verify_token_dep)])
     async def get_pwa_meta():
         from aja.interface.tui_widgets.model_catalog import list_model_entries
-        from aja.llm import resolve_active_model_string
 
         core = await asyncio.to_thread(core_provider)
-        active_model = getattr(core, "active_model", None) or resolve_active_model_string()
+        active_model = _resolve_active_model(core)
         active_agent = getattr(core, "active_agent", "generalist")
         models = [
             {
@@ -763,7 +809,7 @@ def register_pwa_routes(
             "server_status": {
                 "ok": True,
                 "auth_mode": auth_mode_provider(),
-                "vision_supported": False,
+                "vision_supported": _model_supports_vision(active_model),
                 "stt_configured": _stt_configured(),
                 "push_supported": bool(push_supported_provider()) if push_supported_provider else False,
                 "ws_keepalive_seconds": int(WS_KEEPALIVE_INTERVAL_SECONDS),
@@ -836,12 +882,14 @@ def register_pwa_routes(
                     workspace=updated.get("active_workspace", ""),
                 )
 
+        resolved_model = _resolve_active_model(core)
         return {
             "ok": True,
-            "active_model": getattr(core, "active_model", None) or "",
+            "active_model": resolved_model,
             "active_agent": getattr(core, "active_agent", "generalist"),
             "active_mode": _get_mode(),
             "active_workspace": _get_workspace(),
+            "vision_supported": _model_supports_vision(resolved_model),
         }
 
     # ------------------------------------------------------------------ #
@@ -905,17 +953,23 @@ def register_pwa_routes(
                 if upload_id:
                     try:
                         file_path, meta = _resolve_upload_file(uploads_dir, upload_id)
+                        att_kind = str(meta.get("kind") or "file")
+                        att_size = file_path.stat().st_size if file_path.is_file() else 0
+                        att_mime = str(meta.get("mime") or "")
+                        if att_kind == "image" and not att_mime.lower().startswith("image/"):
+                            att_mime = _IMAGE_EXT_MIME.get(file_path.suffix.lower(), att_mime)
                         file_data = (
                             file_path.read_bytes()
-                            if meta.get("kind") == "file" and int(meta.get("size") or 0) <= 256_000
+                            if (att_kind == "file" and att_size <= 256_000)
+                            or (att_kind == "image" and 0 < att_size <= MAX_UPLOAD_BYTES)
                             else None
                         )
                         built.append(
                             Attachment(
-                                kind=str(meta.get("kind") or "file"),
+                                kind=att_kind,
                                 url=str(meta.get("url") or ""),
                                 data=file_data,
-                                mime=str(meta.get("mime") or ""),
+                                mime=att_mime,
                                 name=str(meta.get("name") or file_path.name),
                             )
                         )
@@ -1031,7 +1085,7 @@ def register_pwa_routes(
             {
                 "type": "ready",
                 "session_id": current_session_id,
-                "active_model": getattr(core, "active_model", None) or "",
+                "active_model": _resolve_active_model(core),
                 "active_agent": getattr(core, "active_agent", "generalist"),
                 "mode": _get_mode(),
                 "keepalive_seconds": int(WS_KEEPALIVE_INTERVAL_SECONDS),

@@ -309,6 +309,7 @@ async def drain(core, message):
 async def test_image_attachment_yields_visible_notice():
     from aja.core.events import Final
 
+    # Unreadable local file:// URL must fail visibly without silently dropping
     core = make_core()
     msg = InboundMessage(
         surface="repl",
@@ -323,7 +324,7 @@ async def test_image_attachment_yields_visible_notice():
 
     finals = [e for e in events if type(e).__name__ == "Final"]
     assert finals, "must emit a user-visible event, never silence"
-    assert "aren't processed" in finals[0].text
+    assert "Couldn't load" in finals[0].text
     assert "pic.png" in finals[0].text
 
 
@@ -333,7 +334,7 @@ async def test_image_attachment_does_not_hit_llm_pipeline():
 
     class BoomGateway:
         async def chat(self, **kw):
-            raise AssertionError("LLM must not be invoked when images are present")
+            raise AssertionError("LLM must not be invoked when image bytes/URL cannot be loaded")
 
     core = ConversationCore(
         gateway=BoomGateway(),

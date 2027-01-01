@@ -17,8 +17,10 @@ without importing lancedb / aja.config / aja.api.bridge.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import mimetypes
 import os
 import re
 import time
@@ -289,6 +291,71 @@ class ConversationCore:
     # Entry point
     # ------------------------------------------------------------------ #
 
+    _IMAGE_EXT_MIME: Dict[str, str] = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+
+    @staticmethod
+    def _sniff_image_mime(raw: bytes, name: str) -> str:
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if raw.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if raw.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+        if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            return "image/webp"
+        ext = os.path.splitext(name)[1].lower()
+        if ext in ConversationCore._IMAGE_EXT_MIME:
+            return ConversationCore._IMAGE_EXT_MIME[ext]
+        guessed = mimetypes.guess_type(name)[0] or ""
+        return guessed if guessed.startswith("image/") else "image/png"
+
+    @staticmethod
+    def _is_valid_image_url(url: str) -> bool:
+        low = url.lower()
+        if low.startswith(("https://", "http://")):
+            return True
+        if low.startswith("data:image/"):
+            _, sep, payload = url.partition(",")
+            return bool(sep and payload.strip())
+        return False
+
+    @staticmethod
+    def _build_image_parts(image_attachments: List[Any]) -> tuple[List[Dict[str, Any]], List[str], List[str]]:
+        """Convert image Attachments into OpenAI-compatible ``image_url`` parts.
+
+        Returns ``(image_parts, loaded_names, unreadable_names)``.
+        Only in-memory bytes (encoded as ``data:`` URLs) and explicit
+        ``data:image/`` (with non-empty payload) / ``http(s)://`` URLs are
+        accepted; relative or local filesystem URLs are not read directly for safety.
+        """
+        parts: List[Dict[str, Any]] = []
+        loaded_names: List[str] = []
+        unreadable_names: List[str] = []
+        for att in image_attachments:
+            name = (getattr(att, "name", None) or "image").strip() or "image"
+            data = getattr(att, "data", None)
+            url = (getattr(att, "url", None) or "").strip()
+            mime = (getattr(att, "mime", None) or "").split(";", 1)[0].strip().lower()
+            if isinstance(data, (bytes, bytearray)) and data:
+                raw = bytes(data)
+                if not mime.startswith("image/"):
+                    mime = ConversationCore._sniff_image_mime(raw, name)
+                b64 = base64.b64encode(raw).decode("ascii")
+                parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+                loaded_names.append(name)
+            elif ConversationCore._is_valid_image_url(url):
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+                loaded_names.append(name)
+            else:
+                unreadable_names.append(name)
+        return parts, loaded_names, unreadable_names
+
     async def handle(
         self,
         msg: InboundMessage,
@@ -299,17 +366,24 @@ class ConversationCore:
         image_attachments = [
             a for a in (msg.attachments or []) if getattr(a, "kind", "") == "image"
         ]
+        image_parts: List[Dict[str, Any]] = []
+        loaded_image_names: List[str] = []
+        unreadable_image_names: List[str] = []
         if image_attachments:
-            # Vision routing is not wired on this surface yet — never silently
-            # drop the user's images; say so instead of answering blind.
-            names = ", ".join((a.name or "image") for a in image_attachments[:3])
-            yield Final(
-                text=(
-                    "🖼️ Images aren't processed on this surface yet "
-                    f"({names}). Please describe the image in text or share a URL."
-                )
+            image_parts, loaded_image_names, unreadable_image_names = self._build_image_parts(
+                image_attachments
             )
-            return
+            if not image_parts:
+                names = ", ".join(unreadable_image_names[:3]) or "image"
+                yield Final(
+                    text=(
+                        f"🖼️ Couldn't load the attached image(s) ({names}). "
+                        "Please re-upload the image or describe it in text."
+                    )
+                )
+                return
+            if not text:
+                text = "Please describe and analyze the attached image(s)."
         if not text and not (msg.attachments or []):
             yield Final(text="")
             return
@@ -322,10 +396,30 @@ class ConversationCore:
             yield Error(code="INTAKE_FAILED", message=str(e))
             return
 
+        history_text = text
+        if loaded_image_names:
+            label = ", ".join(loaded_image_names[:5])
+            history_text = f"{text}\n[Attached image(s): {label}]"
+        if unreadable_image_names:
+            bad_label = ", ".join(unreadable_image_names[:5])
+            history_text = f"{history_text}\n[Note: could not load image(s): {bad_label}]"
+
         intent = self._stage_classify(session, text)
+        if image_parts and intent.type != "CHAT":
+            # Only preserve explicit slash commands; natural-language queries
+            # (status, reminders, missions, task captures) with attached images
+            # must route through CHAT so image_parts are never silently dropped.
+            is_explicit_cmd = (
+                intent.type == "AGENT_SWAP"
+                or text.lstrip().lower().startswith(("/status", "/reminders"))
+            )
+            if not is_explicit_cmd:
+                intent = IntentResult(type="CHAT", task=text)
         try:
             # Stage 3: GROUND runs before Stage 4: PLAN
-            messages = await self._stage_ground(session, text, status_callback=status_callback)
+            messages = await self._stage_ground(session, history_text, status_callback=status_callback)
+            if image_parts:
+                session["_image_parts"] = image_parts
             if intent.type == "MISSION":
                 if status_callback is not None:
                     status_callback("Planning mission...")
@@ -343,16 +437,12 @@ class ConversationCore:
                 if isinstance(ev, Final):
                     final_text = ev.text
                 yield ev
-            if intent.type != "CHAT" and text and len(session["history"]) == history_len_before:
+            if intent.type != "CHAT" and history_text and len(session["history"]) == history_len_before:
                 # Non-chat handlers that don't mutate history via the direct loop;
                 # record the exchange here exactly once so sessions stay replayable.
-                session["history"].append({"role": "user", "content": text})
+                session["history"].append({"role": "user", "content": history_text})
                 if final_text:
                     session["history"].append({"role": "assistant", "content": final_text})
-            # Ephemeral per-turn keys must never leak into the session store,
-            # regardless of which intent handler ran.
-            session.pop("_recall_block", None)
-            session.pop("_working_history", None)
 
             msg_meta = getattr(msg, "meta", None) or getattr(msg, "metadata", None) or {}
             turn_meta = {
@@ -364,13 +454,19 @@ class ConversationCore:
             await self._stage_persist(
                 session,
                 msg.chat_id,
-                user_text=text,
+                user_text=history_text,
                 assistant_text=final_text,
                 metadata=turn_meta,
             )
         except Exception as e:
             logger.exception("ConversationCore pipeline failure")
             yield Error(code="PIPELINE_FAILED", message=f"{type(e).__name__}: {e}")
+        finally:
+            # Ephemeral per-turn keys must never leak into the session store or
+            # bleed into subsequent turns, even on exception or cancellation.
+            session.pop("_recall_block", None)
+            session.pop("_working_history", None)
+            session.pop("_image_parts", None)
 
     # ------------------------------------------------------------------ #
     # Stage 1: INTAKE
@@ -846,6 +942,7 @@ class ConversationCore:
         outcome: Dict[str, Any] = {}
         history = session["_working_history"]
         recall_block = session.get("_recall_block", "")
+        image_parts = session.get("_image_parts") or None
 
         # Resolve active specialist for the turn
         current_agent = session.get("active_agent") or self._active_agent
@@ -881,6 +978,10 @@ class ConversationCore:
         async def runner():
             from aja.orchestration.direct_loop import run_direct_loop
 
+            extra_loop_kw: Dict[str, Any] = dict(self._loop_overrides)
+            if image_parts:
+                extra_loop_kw["image_parts"] = image_parts
+
             outcome["result"] = await run_direct_loop(
                 intent.task,
                 gateway=self._gateway,
@@ -893,7 +994,7 @@ class ConversationCore:
                 provider=self._provider,
                 hooks=hooks,
                 context_reminder=recall_block or None,
-                **self._loop_overrides,
+                **extra_loop_kw,
             )
 
         task = asyncio.create_task(runner())

@@ -48,7 +48,14 @@ def infer_capabilities(model_name: str, provider: str = "") -> Set[ModelCapabili
     elif low_provider in ("google", "gemini"):
         # Most modern Gemini models support vision
         caps.add(ModelCapability.VISION)
-    elif "gpt-4o" in low_name or "claude-3" in low_name or "claude-sonnet" in low_name or "claude-opus" in low_name:
+    elif (
+        "gpt-4o" in low_name
+        or "gpt-4.1" in low_name
+        or "gpt-5" in low_name
+        or "claude-3" in low_name
+        or "claude-sonnet" in low_name
+        or "claude-opus" in low_name
+    ):
         caps.add(ModelCapability.VISION)
 
     # 2. Code Capability

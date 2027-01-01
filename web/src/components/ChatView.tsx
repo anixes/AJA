@@ -135,7 +135,7 @@ export function ChatView({
       setAttachments((prev) => [...prev, uploaded]);
       if (uploaded.kind === 'image' && !uploaded.supported_by_chat) {
         setComposerError(
-          uploaded.note || 'Image uploaded, but vision routing is not wired in chat yet.',
+          uploaded.note || 'Image uploaded, but vision routing is unavailable for the active model.',
         );
       }
     } catch (err) {

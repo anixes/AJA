@@ -525,6 +525,7 @@ async def run_direct_loop(
     run_journal: Optional[Any] = None,
     run_id: Optional[str] = None,
     context_reminder: Optional[str] = None,
+    image_parts: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run the single-agent tool-calling loop to completion.
 
@@ -709,6 +710,16 @@ async def run_direct_loop(
     if not active_chain:
         raise ValueError("No active model or fallback chain could be resolved for direct loop execution.")
 
+    # Capture the active turn's user message once before the loop so mid-turn
+    # synthetic/feedback/guard user messages appended on later iterations never
+    # steal ephemeral multimodal image_parts from the original prompt.
+    _image_target_msg: Optional[Dict[str, Any]] = None
+    if image_parts:
+        for _m in reversed(history):
+            if _m.get("role") == "user":
+                _image_target_msg = _m
+                break
+
     while iteration < max_turns:
         try:
             quota_tracker.check_time_limit()
@@ -759,6 +770,21 @@ async def run_direct_loop(
             # Ephemeral Plan Anchor (P1.2): keep system_prompt 100% static to preserve prefix
             # caching, and append the current plan snapshot as an ephemeral user message to call_prompt.
             call_prompt = list(history)
+            if image_parts and _image_target_msg is not None:
+                # Attach ephemeral multimodal image parts to the active turn's user message
+                # without persisting bulky base64 blobs into session_history.
+                for _idx in range(len(call_prompt) - 1, -1, -1):
+                    if call_prompt[_idx] is _image_target_msg:
+                        _base_content = call_prompt[_idx].get("content", "")
+                        if isinstance(_base_content, list):
+                            _mm_content = [*_base_content, *image_parts]
+                        else:
+                            _mm_content = [
+                                {"type": "text", "text": str(_base_content)},
+                                *image_parts,
+                            ]
+                        call_prompt[_idx] = {**call_prompt[_idx], "content": _mm_content}
+                        break
             if active_plan_path and active_plan_path.exists():
                 from aja.orchestration.plan_state import render_compact_progress
                 try:

@@ -360,7 +360,18 @@ def compress_history(
             limit = max(history_floor, int(raw_limit * 0.35))
 
     def _msg_tokens(msg: Dict[str, Any]) -> int:
-        tokens = estimate_tokens(str(msg.get("content") or ""))
+        content = msg.get("content")
+        if isinstance(content, list):
+            tokens = 0
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    tokens += 1_000
+                elif isinstance(part, dict) and part.get("type") == "text":
+                    tokens += estimate_tokens(str(part.get("text") or ""))
+                else:
+                    tokens += estimate_tokens(str(part or ""))
+        else:
+            tokens = estimate_tokens(str(content or ""))
         if msg.get("tool_calls"):
             tokens += estimate_tokens(str(msg.get("tool_calls")))
         return tokens

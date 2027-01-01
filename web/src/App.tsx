@@ -620,6 +620,10 @@ export function App() {
                 ...m,
                 active: m.id === res.active_model,
               })),
+              server_status:
+                typeof res.vision_supported === 'boolean'
+                  ? { ...prev.server_status, vision_supported: res.vision_supported }
+                  : prev.server_status,
             }
           : prev,
       );

@@ -175,6 +175,21 @@ def resolve_active_model_string(explicit_model: Optional[str] = None) -> str:
     return DEFAULT_MODEL_CHAIN[0]
 
 
+def _detect_message_capability(prompt_or_messages: Any) -> Optional[str]:
+    """Return ``'vision'`` when any message contains an ``image_url`` content part."""
+    if isinstance(prompt_or_messages, list):
+        for m in prompt_or_messages:
+            if not isinstance(m, dict):
+                continue
+            content = m.get("content")
+            if isinstance(content, list) and any(
+                isinstance(part, dict) and part.get("type") == "image_url"
+                for part in content
+            ):
+                return "vision"
+    return None
+
+
 class ModelRouter(LLMGateway):
     """
     Multi-provider router that dispatches model requests to the appropriate
@@ -216,7 +231,10 @@ class ModelRouter(LLMGateway):
         extra_body: Optional[Dict[str, Any]] = None,
     ) -> Any:
         target_model = model or self.active_model
-        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
+        capability = _detect_message_capability(prompt)
+        gw, resolved_name = await asyncio.to_thread(
+            get_gateway_for_model, target_model, capability=capability
+        )
         return await gw.chat(
             model=resolved_name,
             prompt=prompt,
@@ -236,7 +254,10 @@ class ModelRouter(LLMGateway):
         extra_body: Optional[Dict[str, Any]] = None,
     ):
         target_model = model or self.active_model
-        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
+        capability = _detect_message_capability(prompt)
+        gw, resolved_name = await asyncio.to_thread(
+            get_gateway_for_model, target_model, capability=capability
+        )
         async for chunk in gw.chat_stream(
             model=resolved_name,
             prompt=prompt,
@@ -258,8 +279,11 @@ class ModelRouter(LLMGateway):
         prompt: Any = None,
     ):
         target_model = model or self.active_model
-        gw, resolved_name = await asyncio.to_thread(get_gateway_for_model, target_model)
         effective_messages = messages if messages is not None else prompt
+        capability = _detect_message_capability(effective_messages)
+        gw, resolved_name = await asyncio.to_thread(
+            get_gateway_for_model, target_model, capability=capability
+        )
         async for event in gw.chat_stream_events(
             model=resolved_name,
             messages=effective_messages,
