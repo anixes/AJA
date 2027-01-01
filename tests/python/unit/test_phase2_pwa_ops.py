@@ -1006,3 +1006,29 @@ def test_phase2_real_lancedb_integration(tmp_path, monkeypatch):
     finally:
         bridge.app.state.vault_store = None
         bridge.app.state.scheduler = None
+
+
+def test_runs_sanitize_non_finite_floats_from_metadata_json(env):
+    mem = env["mem"]
+    client = env["client"]
+    mem.missions["M-INF"] = {
+        "mission_id": "M-INF",
+        "goal": "Goal with inf deadline",
+        "status": "DONE",
+        "priority": 1,
+        "workspace": "",
+        "created_at": "2026-12-31T00:00:00+00:00",
+        "updated_at": "2026-12-31T00:01:00+00:00",
+        "metadata_json": '{"deadline": Infinity, "score": NaN, "nested": [-Infinity, 1.5]}',
+    }
+
+    res = client.get("/api/v1/runs", headers=AUTH_HEADER)
+    assert res.status_code == 200
+    run = next(r for r in res.json()["runs"] if r["id"] == "M-INF")
+    assert run["metadata"]["deadline"] is None
+    assert run["metadata"]["score"] is None
+    assert run["metadata"]["nested"] == [None, 1.5]
+
+    detail = client.get("/api/v1/runs/M-INF", headers=AUTH_HEADER)
+    assert detail.status_code == 200
+    assert detail.json()["metadata"]["deadline"] is None

@@ -36,6 +36,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -124,13 +125,23 @@ class SnoozeScheduleRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    return value
+
+
 def _safe_json_dict(raw: Any) -> Dict[str, Any]:
     if isinstance(raw, dict):
-        return raw
+        return _sanitize_json_value(raw)
     if isinstance(raw, str) and raw.strip():
         try:
             parsed = json.loads(raw)
-            return parsed if isinstance(parsed, dict) else {}
+            return _sanitize_json_value(parsed) if isinstance(parsed, dict) else {}
         except (TypeError, ValueError):
             return {}
     return {}

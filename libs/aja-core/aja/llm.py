@@ -232,9 +232,14 @@ class ModelRouter(LLMGateway):
     ) -> Any:
         target_model = model or self.active_model
         capability = _detect_message_capability(prompt)
-        gw, resolved_name = await asyncio.to_thread(
-            get_gateway_for_model, target_model, capability=capability
-        )
+        if capability is not None:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model, capability=capability
+            )
+        else:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model
+            )
         return await gw.chat(
             model=resolved_name,
             prompt=prompt,
@@ -255,9 +260,14 @@ class ModelRouter(LLMGateway):
     ):
         target_model = model or self.active_model
         capability = _detect_message_capability(prompt)
-        gw, resolved_name = await asyncio.to_thread(
-            get_gateway_for_model, target_model, capability=capability
-        )
+        if capability is not None:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model, capability=capability
+            )
+        else:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model
+            )
         async for chunk in gw.chat_stream(
             model=resolved_name,
             prompt=prompt,
@@ -281,9 +291,14 @@ class ModelRouter(LLMGateway):
         target_model = model or self.active_model
         effective_messages = messages if messages is not None else prompt
         capability = _detect_message_capability(effective_messages)
-        gw, resolved_name = await asyncio.to_thread(
-            get_gateway_for_model, target_model, capability=capability
-        )
+        if capability is not None:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model, capability=capability
+            )
+        else:
+            gw, resolved_name = await asyncio.to_thread(
+                get_gateway_for_model, target_model
+            )
         async for event in gw.chat_stream_events(
             model=resolved_name,
             messages=effective_messages,
