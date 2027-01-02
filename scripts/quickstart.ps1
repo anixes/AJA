@@ -94,7 +94,7 @@ if ($ReuseVenv) {
 if (-not $SkipInstall) {
     Write-Step "Installing AJA (editable) -- this can take a few minutes..."
     & $VenvPython -m pip install --upgrade pip | Out-Null
-    & $VenvPython -m pip install -e .
+    & $VenvPython -m pip install -e ".[telegram]"
     if ($LASTEXITCODE -ne 0) { Die "pip install failed. Check output above." }
     Write-Ok "AJA installed"
 }

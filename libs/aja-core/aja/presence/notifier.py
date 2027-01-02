@@ -1,6 +1,9 @@
 import os
-import requests
 import json
+try:
+    import requests
+except ImportError:  # Optional [telegram] extra; keep NotificationRateLimiter importable without it
+    requests = None  # type: ignore[assignment]
 import hashlib
 import threading
 from datetime import datetime, timezone, timedelta
@@ -113,6 +116,10 @@ def _send_telegram(message: str):
         "parse_mode": "Markdown",
     }
     try:
+        if requests is None:
+            print("[Notifier] Telegram send skipped: 'requests' not installed (install aja[telegram]).")
+            return
+
         resp = requests.post(url, json=payload, timeout=5)
         if resp.status_code == 400:
             plain_payload = {

@@ -83,7 +83,7 @@ fi
 if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   step "Installing AJA (editable) — this can take a few minutes..."
   pip install --upgrade pip >/dev/null
-  pip install -e .
+  pip install -e ".[telegram]"
   ok "AJA installed"
 fi
 

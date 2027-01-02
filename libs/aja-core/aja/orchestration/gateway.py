@@ -82,7 +82,12 @@ def load_providers() -> Dict[str, str]:
             if path.exists():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if "google" in data or "openai" in data:
-                    return _apply_provider_env_overrides(data)
+                    filtered = {
+                        k: v
+                        for k, v in data.items()
+                        if not str(k).startswith("_comment")
+                    }
+                    return _apply_provider_env_overrides(filtered)
         except Exception:
             continue
 

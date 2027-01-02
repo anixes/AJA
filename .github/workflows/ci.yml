@@ -26,10 +26,10 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Build Universal Wheel
+      - name: Build Universal Wheels
         run: |
           pip install --upgrade pip setuptools wheel
-          pip wheel --no-deps --wheel-dir dist .
+          pip wheel --no-deps --wheel-dir dist . ./packages/aja-copilot
 
       - name: Upload Built Wheels
         uses: actions/upload-artifact@v6
@@ -101,14 +101,15 @@ jobs:
       - name: Install Unified Package & Dev Dependencies
         shell: bash
         run: |
-          WHEEL=$(ls dist/aja-*.whl | head -n 1)
-          pip install ./packages/aja-copilot "${WHEEL}[all]"
+          WHEEL=$(ls dist/aja-[0-9]*.whl | head -n 1)
+          pip install --find-links dist "${WHEEL}[all]"
           pip install pytest pytest-timeout anyio psutil
 
-      - name: Install Web Proxy Dependencies & Typecheck
+      - name: Install Web Proxy Dependencies, Typecheck & Build
         run: |
           npm --prefix web ci --no-audit --no-fund
           npm --prefix web run lint
+          npm --prefix web run build
 
       - name: Diagnostic Verification (doctor checks)
         run: aja doctor --ci

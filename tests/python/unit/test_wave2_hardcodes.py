@@ -126,6 +126,7 @@ def test_env_overrides_win_over_providers_json(monkeypatch):
     monkeypatch.setenv("LM_STUDIO_URL", "http://custom-lm:9999/v1")
 
     providers = gw_mod.load_providers()
+    assert not any(k.startswith("_comment") for k in providers)
     assert providers["llama_cpp"] == "http://custom-llama:7777/v1"
     assert providers["ollama"] == "http://custom-ollama:8888/v1"
     assert providers["lm_studio"] == "http://custom-lm:9999/v1"

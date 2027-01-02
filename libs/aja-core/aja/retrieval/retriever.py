@@ -105,13 +105,7 @@ class HybridRetriever:
 
         results = list(merged.values())
         results.sort(key=lambda x: x.get("score", 0.0), reverse=True)
-        results = results[:top_k]
-
-        try:
-            from aja.retrieval.reranker import rerank
-            return rerank(results)
-        except (ImportError, Exception):
-            return results
+        return results[:top_k]
 
 
 _GLOBAL_RETRIEVER: Optional[HybridRetriever] = None
