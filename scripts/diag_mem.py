@@ -3,7 +3,6 @@ import sys
 import psutil
 import lancedb
 import pyarrow as pa
-from aja import aja_native
 
 def diag():
     print(f"Python: {sys.version}")
@@ -26,11 +25,6 @@ def diag():
     mem = process.memory_info().rss / (1024 * 1024)
     print(f"\n--- Memory Usage ---")
     print(f"RSS: {mem:.2f} MB")
-    
-    # Check aja_native
-    print(f"\n--- aja_native ---")
-    print(f"Exports: {[n for n in dir(aja_native) if not n.startswith('_')]}")
-    print(f"File: {aja_native.__file__}")
     
     # Check LanceDB
     print(f"\n--- LanceDB ---")

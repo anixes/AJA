@@ -12,7 +12,7 @@ Operational, onboarding, VPS deployment, release certification, and diagnostic s
 ## VPS Deployment (`scripts/vps/`)
 | File | Purpose |
 |------|---------|
-| `scripts/vps/install.sh` | Automated bare-metal Linux VPS installer (systemd user, venv, native build, logrotate, `aja-ctl`) |
+| `scripts/vps/install.sh` | Automated bare-metal Linux VPS installer (systemd user, venv, logrotate, `aja-ctl`) |
 | `scripts/vps/aja-ctl` | Management CLI installed at `/usr/local/bin/aja-ctl` (`status`, `logs`, `restart`, `stop`, `start`, `update`, `doctor`, `shell`) |
 | `scripts/vps/aja.service` | `systemd` service unit running `aja serve` as unprivileged `aja` user |
 | `scripts/vps/logrotate.aja` | `/etc/logrotate.d/aja` log rotation config |
@@ -45,7 +45,7 @@ This is a pure Python script that builds and validates a clean release artifact.
 1. **Environment Contamination Audit:** Verifies you aren't shadowed by `PYTHONPATH` or an existing editable install.
 2. **Stale Artifact Detection:** Warns/fails if `dist/`, `build/`, or `target/` contain stale binaries that could contaminate the build.
 3. **Cleanroom Setup:** Provisions a fresh, isolated `venv` solely for CI validation.
-4. **Build Wheels:** Compiles the `aja` and `aja_native` wheels via `maturin --release`.
+4. **Build Wheel:** Builds the universal `aja` `py3-none-any` wheel via `pip wheel --no-deps --wheel-dir dist .`.
 5. **Clean Wheel Install Test:** Uninstalls local packages and installs only the built wheel, strictly verifying that AJA imports from `site-packages` and not a local shadow directory.
 6. **Validation:** Executes `aja doctor --ci` and runs the full Pytest suite against the built wheel.
 7. **Docker Certification:** Replicates `docker-publish.yml` by building and running smoke tests inside an isolated Docker container.

@@ -1,6 +1,6 @@
 [build-system]
-requires = ["maturin>=1.4,<2.0"]
-build-backend = "maturin"
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "aja"
@@ -63,8 +63,6 @@ vps      = ["fastembed>=0.3", "PyJWT[cryptography]>=2.9", "pywebpush>=2.5.0"]
 copilot  = ["aja-copilot"]
 all      = ["aja[embed,metrics,pty-win,discord,slack,browser,desktop,calendar,watcher,pwa,vps,copilot]"]
 dev     = [
-    # Build
-    "maturin>=1.4,<2.0",
     # Testing
     "pytest>=8.0",
     "pytest-timeout>=2.3",
@@ -94,11 +92,12 @@ openrouter = "aja.llm:OpenRouterModelProvider"
 llama_cpp  = "aja.llm:LlamaCppModelProvider"
 copilot    = "aja.llm:CopilotModelProvider"
 
-[tool.maturin]
-features = ["pyo3/extension-module", "pyo3/abi3-py311"]
-module-name = "aja.aja_native"
-manifest-path = "packages/aja-native/Cargo.toml"
-python-source = "libs/aja-core"
+[tool.setuptools.packages.find]
+where = ["libs/aja-core"]
+include = ["aja*"]
+
+[tool.setuptools.package-data]
+aja = ["api/static/*", "api/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python", "packages/aja-copilot/tests"]
@@ -129,8 +128,6 @@ src            = ["libs/aja-core", "tests/python", "scripts"]
 exclude        = [
     ".git", ".venv", "venv", "__pycache__",
     "dist", "build", "target",
-    "libs/aja-core/aja/aja_native*.so",
-    "libs/aja-core/aja/aja_native*.pyd",
 ]
 
 [tool.ruff.lint]
@@ -192,7 +189,6 @@ mypy_path                 = "libs/aja-core"
 module = [
     "lancedb.*",
     "pyarrow.*",
-    "maturin.*",
     "telegram.*",
     "discord.*",
     "slack_sdk.*",

@@ -87,7 +87,7 @@ class ReleaseChecker:
 
         build_dir = self.root_dir / "build"
         if build_dir.exists():
-            self.report_warn("Found build/ directory. Consider cleaning it to avoid cached CMake/Rust artifacts.")
+            self.report_warn("Found build/ directory. Consider cleaning it to avoid stale build artifacts.")
 
         print_success("Artifact scan complete.")
 
@@ -100,17 +100,16 @@ class ReleaseChecker:
         print_step("Creating fresh venv at .tmp_ci_env...")
         venv.create(self.venv_dir, with_pip=True, clear=True)
         
-        # Upgrade pip and install maturin, pytest, anyio in venv
+        # Upgrade pip and install setuptools, wheel, pytest, anyio, psutil in venv
         print_step("Installing base CI dependencies...")
         self.run_cmd([str(self.venv_python), "-m", "pip", "install", "-U", "pip"])
-        self.run_cmd([str(self.venv_pip), "install", "maturin", "pytest", "anyio", "psutil"])
+        self.run_cmd([str(self.venv_pip), "install", "setuptools", "wheel", "pytest", "anyio", "psutil"])
         print_success("Cleanroom venv ready.")
 
     def phase_build_wheels(self):
         print_header("PHASE: Build Wheels")
-        print_step("Building wheels via maturin...")
-        # CI uses standard maturin build --release
-        self.run_cmd([str(self.venv_python), "-m", "maturin", "build", "--release", "--out", "dist"])
+        print_step("Building universal wheel via pip wheel (setuptools)...")
+        self.run_cmd([str(self.venv_python), "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "dist", "."])
         
         wheels = list((self.root_dir / "dist").glob("aja-*.whl"))
         if not wheels:

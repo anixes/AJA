@@ -69,35 +69,6 @@ def test_framed_log_crc32_and_repair(tmp_path):
     assert not any("EXECUTION_CORRUPT" in l for l in recovered_lines)
 
 
-def test_rust_token_batch_counting():
-    """Verify PyO3 batch token counting correctly returns token lengths in a single GIL crossing."""
-    try:
-        from aja import aja_native
-        has_native = True
-    except ImportError:
-        try:
-            import aja_native
-            has_native = True
-        except ImportError:
-            has_native = False
-
-    if not has_native:
-        pytest.skip("aja_native module is not installed or available.")
-
-    texts = [
-        "AJA is a durable execution runtime.",
-        "Deterministic replay depends on sequential event order.",
-        "Chunky boundaries optimize PyO3 performance."
-    ]
-
-    # Verify batch results match individual tiktoken counts
-    batch_res = aja_native.count_tokens_batch(texts)
-    assert len(batch_res) == 3
-    
-    individual_res = [aja_native.count_tokens(t) for t in texts]
-    assert batch_res == individual_res
-
-
 def test_frame_protocol_validates_utf8_byte_length_and_crc32(tmp_path):
     """FRAME: header length uses UTF-8 bytes and corrupt/mismatched frames are rejected."""
     import json

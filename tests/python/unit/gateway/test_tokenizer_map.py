@@ -30,15 +30,25 @@ class TestFamilyResolution:
 
 
 class TestEstimation:
-    def test_cl100k_uses_native_when_available(self):
-        """When aja_native is importable, cl100k is exact (not heuristic)."""
-        try:
-            from aja import aja_native  # noqa: F401
+    def test_cl100k_uses_utf8_byte_heuristic(self):
+        """cl100k uses pure-Python UTF-8 byte-length heuristic (3.9 bytes/tok)."""
+        text = "hello world, this is a token count test"
+        expected = max(1, round(len(text.encode("utf-8")) / 3.9))
+        assert estimate_tokens(text, "openai", "gpt-4o") == expected
 
-            exact = aja_native.count_tokens("hello world, this is a token count test")
-        except Exception:
-            pytest.skip("aja_native unavailable")
-        assert estimate_tokens("hello world, this is a token count test", "openai", "gpt-4o") == exact
+    def test_cjk_and_emoji_use_utf8_byte_length(self):
+        """Multi-byte UTF-8 text (CJK/emoji) scales with byte length, not codepoint count."""
+        cjk = "你好世界"  # 4 chars, 12 UTF-8 bytes -> round(12/3.9) == 3
+        emoji = "🚀🔥✨"  # 3 chars, 12 UTF-8 bytes -> round(12/3.9) == 3
+        assert estimate_tokens(cjk, "openai", "gpt-4o") == 3
+        assert estimate_tokens(emoji, "openai", "gpt-4o") == 3
+        # Same UTF-8 formula inside estimate_messages_tokens
+        # 4 overhead + round(4/3.9)=1 (role) + 3 (cjk) = 8
+        assert estimate_messages_tokens([{"role": "user", "content": cjk}], "openai", "gpt-4o") == 8
+        # 4 overhead + round(4/3.9)=1 (role) + 3 (emoji) = 8
+        assert estimate_messages_tokens([{"role": "user", "content": emoji}], "openai", "gpt-4o") == 8
+        # Non-cl100k family (llama = 3.5 bytes/tok): round(12/3.5) == 3
+        assert estimate_tokens(cjk * 10, "ollama", "qwen2.5-7b") == round(120 / 3.5)
 
     def test_heuristic_within_reasonable_band(self):
         text = "The quick brown fox jumps over the lazy dog. " * 50  # 2300 chars
@@ -104,25 +114,10 @@ class TestEstimation:
 
     def test_cl100k_empty_messages_and_special_tokens(self):
         assert estimate_messages_tokens([], "openai", "gpt-4o") == 0
-        try:
-            from aja import aja_native  # noqa: F401
-            if aja_native is None:
-                pytest.skip("aja_native unavailable")
-        except Exception:
-            pytest.skip("aja_native unavailable")
-        # Special token text counted as ordinary tokens (> 1)
+        # Special token text counted as ordinary UTF-8 text (> 1)
         assert estimate_tokens("<|endoftext|>", "openai", "gpt-4o") > 1
 
-    def test_cl100k_batch_failure_falls_back_to_heuristic(self, monkeypatch):
-        from aja import aja_native
-
-        if aja_native is None:
-            pytest.skip("aja_native unavailable")
-
-        def _boom(_texts):
-            raise RuntimeError("simulated native failure")
-
-        monkeypatch.setattr(aja_native, "count_tokens_batch", _boom)
+    def test_cl100k_messages_exact_heuristic(self):
         msgs = [{"role": "user", "content": "x" * 390}]
         # 4 overhead + round(4/3.9)=1 (role) + round(390/3.9)=100 (content) = 105
         assert estimate_messages_tokens(msgs, "openai", "gpt-4o") == 105

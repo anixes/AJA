@@ -181,7 +181,7 @@ def _print_startup_checks(results):
     console.print(table)
 
 
-CI_CRITICAL_CHECKS = {"Native Engine", "Memory Manager", "Config Validation"}
+CI_CRITICAL_CHECKS = {"Memory Manager", "Config Validation"}
 
 
 def cmd_doctor(ci_mode: bool = False, agent_mode: bool = False, fix_mode: bool = False):

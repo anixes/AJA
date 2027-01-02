@@ -124,19 +124,9 @@ fi
 
 sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/pip" install --upgrade pip setuptools wheel
 
-# Install Rust toolchain for user if maturin compilation is needed
-if ! command -v cargo &>/dev/null && ! sudo -u "$AJA_USER" command -v cargo &>/dev/null; then
-    log_info "Installing Rust toolchain for native module compilation..."
-    sudo -u "$AJA_USER" curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sudo -u "$AJA_USER" sh -s -- -y --default-toolchain stable --profile minimal
-fi
-
 # Install AJA into the virtualenv
 log_info "Installing AJA packages into venv..."
-sudo -u "$AJA_USER" bash -c "
-    export PATH=\"\$HOME/.cargo/bin:\$PATH\"
-    $INSTALL_DIR/venv/bin/pip install maturin
-    $INSTALL_DIR/venv/bin/pip install ./packages/aja-copilot -e '.[vps,copilot]'
-"
+sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e '.[vps,copilot]'
 log_success "AJA installed successfully."
 
 # 6. Configure Environment & Security Settings

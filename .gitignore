@@ -95,7 +95,7 @@ coverage.xml
 .hypothesis/
 cover/
 
-# --- Rust & Maturin Native Compilation ---
+# --- Compiled Extensions & Build Outputs ---
 target/
 **/target/
 *.pyd
@@ -104,11 +104,10 @@ target/
 *.dylib
 *.lib
 *.pdb
-# Maturin in-tree native extension outputs (never commit)
+# In-tree compiled extension outputs (never commit)
 libs/**/*.pyd
 libs/**/*.pdb
 libs/**/*.so
-**/*.rs.bk
 
 # --- Databases & Replay Data (Operator Assets Only) ---
 *.lancedb/

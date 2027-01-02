@@ -28,7 +28,7 @@ def test_cli_agent_doctor(capsys, monkeypatch):
     # Mock diagnostics to avoid actual network/system checks
     mock_checks = [
         ("Config Validation", True, "ok"),
-        ("Native Engine", True, "ok"),
+        ("Memory Manager", True, "ok"),
     ]
     with patch("aja.utils.diagnostics.run_diagnostics", return_value=mock_checks), \
          patch("aja.utils.startup_checks.run_startup_checks", return_value=[]):

@@ -75,4 +75,4 @@ Set these in `.env` or export before launching.
 ## Rules
 - Always dry-run first for destructive goals.
 - The critic model should differ from the worker — opposing system prompts give higher quality output.
-- Check `python -m aja doctor` before any swarm launch to confirm LanceDB and native modules are healthy.
+- Check `python -m aja doctor` before any swarm launch to confirm LanceDB and configuration are healthy.

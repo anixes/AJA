@@ -42,25 +42,8 @@ for mod in ["aja", "aja.main", "aja.config", "aja.llm",
     except Exception as e:
         print(f"  FAIL {mod}: {e}")
 
-# ─── SECTION 3: aja_native Extension ────────────────────────────
-section("3. AJA_NATIVE RUST EXTENSION")
-try:
-    from aja import aja_native
-    fns = [f for f in dir(aja_native) if not f.startswith("_")]
-    print(f"  Loaded OK. Functions: {fns}")
-    expected = ["write_baton", "read_baton", "write_baton_ipc", "read_baton_ipc",
-                "count_tokens", "count_tokens_batch", "PyTrajectoryManager", "init_semantic"]
-    for fn in expected:
-        if hasattr(aja_native, fn):
-            print(f"    OK  {fn}")
-        else:
-            print(f"    MISSING  {fn}")
-except Exception as e:
-    print(f"  FAIL: {e}")
-    traceback.print_exc()
-
-# ─── SECTION 4: Entry Points ────────────────────────────────────
-section("4. ENTRY POINTS AUDIT")
+# ─── SECTION 3: Entry Points ────────────────────────────────────
+section("3. ENTRY POINTS AUDIT")
 try:
     eps = list(meta.entry_points(group="console_scripts"))
     aja_eps = [ep for ep in eps if "aja" in ep.name]
@@ -178,7 +161,7 @@ if os.name == "nt":
 else:
     print(f"  Platform is POSIX - pywinpty not applicable")
 
-# ─── SECTION 10: Maturin wheel contents ──────────────────────────
+# ─── SECTION 10: Universal wheel contents ───────────────────────
 section("10. WHEEL CONTENTS CHECK")
 import glob
 wheels = glob.glob("dist/*.whl")
@@ -191,9 +174,9 @@ else:
             import zipfile
             with zipfile.ZipFile(whl) as zf:
                 names = zf.namelist()
-                native = [n for n in names if "aja_native" in n]
+                binaries = [n for n in names if n.endswith((".pyd", ".so"))]
                 py_src = [n for n in names if n.startswith("aja/") and n.endswith(".py")]
-                print(f"    aja_native files: {native}")
+                print(f"    binary extensions: {binaries}")
                 print(f"    Python source files: {len(py_src)} (first 5: {py_src[:5]})")
                 # Check for aja.model_providers entry point in METADATA
                 dist_info = [n for n in names if n.endswith("METADATA")]
@@ -210,21 +193,15 @@ else:
         except Exception as e:
             print(f"    ERROR reading wheel: {e}")
 
-# ─── SECTION 11: Maturin build-only wheel name check ────────────
-section("11. MATURIN WHEEL NAME CHECK")
-# The maturin wheel is named aja_native-0.1.0-cp311-abi3-win_amd64.whl
-# But the CI expects aja-0.1.0-*.whl (unified package)
-# This is a KEY structural issue
+# ─── SECTION 11: Wheel naming check ─────────────────────────────
+section("11. WHEEL NAME CHECK")
 wheels = glob.glob("dist/*.whl")
 for whl in wheels:
     base = os.path.basename(whl)
-    if base.startswith("aja_native"):
-        print(f"  PROBLEM: Wheel is named {base!r}")
-        print(f"    => This is aja_native only, NOT the unified aja package!")
-        print(f"    => CI install command: pip install 'aja*.whl[all]' will match aja_native wheel")
-        print(f"    => but the aja package Python source is NOT bundled in this wheel")
-    elif base.startswith("aja-"):
-        print(f"  OK: Unified wheel {base!r}")
+    if base.startswith("aja-") and base.endswith("-py3-none-any.whl"):
+        print(f"  OK: Universal wheel {base!r}")
+    else:
+        print(f"  NOTE: Unexpected wheel name {base!r}")
 
 # ─── SECTION 12: LanceDB / Memory Manager ───────────────────────
 section("12. LANCEDB MEMORY MANAGER")
@@ -258,68 +235,11 @@ section("14. CI WORKFLOW STRUCTURAL ISSUES (STATIC ANALYSIS)")
 
 issues = []
 
-# Issue: maturin build produces aja_native-*.whl but CI expects aja-*.whl
-issues.append({
-    "severity": "CRITICAL",
-    "component": "ci.yml / packaging",
-    "issue": "maturin build --release produces aja_native-0.1.0-*.whl, NOT aja-0.1.0-*.whl. "
-             "The CI test_runtime job installs with: pip install '${WHEEL}[all]' where "
-             "WHEEL=$(ls dist/aja*.whl | head -n 1). This glob matches aja_native but the "
-             "unified aja Python package is NOT inside the aja_native wheel. "
-             "Result: clean install has NO aja Python source code, only the Rust extension."
-})
-
-issues.append({
-    "severity": "CRITICAL",
-    "component": "pyproject.toml / maturin",
-    "issue": "[project.entry-points.'aja.model_providers'] includes copilot = 'aja.llm:CopilotModelProvider' "
-             "but the installed wheel's entry_points only shows google/openai/openrouter/llama_cpp. "
-             "copilot is missing from the installed distribution - stale wheel from before copilot was added."
-})
-
-issues.append({
-    "severity": "HIGH",
-    "component": "ci.yml build_wheels",
-    "issue": "build_wheels job pins python-version: '3.11' but test_runtime matrix includes 3.12. "
-             "The abi3-py311 wheel built on 3.11 should load on 3.12, but this is untested in build. "
-             "The wheel name aja_native-0.1.0-cp311-abi3-win_amd64.whl may not be picked up by "
-             "pip on Python 3.12 if cp311 tag conflicts."
-})
-
-issues.append({
-    "severity": "HIGH",
-    "component": "nightly.yml",
-    "issue": "nightly.yml runs maturin develop --release then pip install -e '.[all]'. "
-             "This editable install on Python 3.13 is UNTESTED (matrix includes 3.13). "
-             "pywinpty, discord.py may not support 3.13 yet."
-})
-
-issues.append({
-    "severity": "HIGH",
-    "component": "Dockerfile (production)",
-    "issue": "Dockerfile COPY order: packages/ pyproject.toml first, then libs/. "
-             "But maturin build needs BOTH packages/ AND libs/ (python-source = libs/aja-core). "
-             "The maturin build in the Dockerfile does include libs/ before building - this is OK. "
-             "However the wheel produced will be named aja_native-*.whl not aja-*.whl, so "
-             "pip install '${WHEEL}[all]' in Stage 2 will only install the Rust extension, "
-             "not the Python source. SAME as CI issue above."
-})
-
 issues.append({
     "severity": "MEDIUM",
     "component": "Dockerfile.dev",
-    "issue": "Dockerfile.dev doesn't copy source or run maturin develop. "
-             "Relies on volume mount at /workspace. If user doesn't run maturin develop manually, "
-             "imports will fail inside container."
-})
-
-issues.append({
-    "severity": "MEDIUM",
-    "component": "lib.rs / PyO3 warnings",
-    "issue": "Rust build emits 2 warnings: (1) dead_code field model_id in PyTrajectoryManager, "
-             "(2) non_local_definitions on #[pymethods] - PyO3 version mismatch warning. "
-             "pyo3 = 0.20.3 is pinned while cargo may pull newer pyo3_macros. "
-             "Non-local impl warning will be an ERROR in future Rust editions."
+    "issue": "Dockerfile.dev doesn't copy source or install aja automatically. "
+             "Relies on volume mount at /workspace and running aja-bootstrap.sh."
 })
 
 issues.append({

@@ -1,19 +1,16 @@
 """
 Per-provider/model-family token estimation.
 
-The Rust tokenizer (aja_native) is exact for cl100k families (OpenAI, Copilot)
-but wrong by 10-30% for other model families (Gemini, Llama/Gemma/Qwen
-sentencepiece variants). This module maps provider/model to the right
-estimation strategy so context-window decisions stay honest across
-cloud + local dual-model setups.
+Maps provider/model to a pure-Python UTF-8 byte-length heuristic so
+context-window decisions stay honest across cloud + local dual-model setups.
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-# chars-per-token heuristics per family (empirical midpoints; ±15% typical).
+# Approximate UTF-8 bytes per token per family (empirical midpoints; ±15% typical).
 _FAMILY_CHARS_PER_TOKEN = {
-    "cl100k": 3.9,        # OpenAI/Copilot — also the aja_native exact path
+    "cl100k": 3.9,        # OpenAI/Copilot
     "gemini": 4.0,        # SentencePiece-ish; empirical Google guidance ~4 ch/tok
     "llama": 3.5,         # Llama/Qwen/Mistral sentencepiece BPE denser on code
     "gemma": 4.0,
@@ -50,46 +47,16 @@ def tokenizer_family(provider: str = "", model: str = "") -> str:
     return "cl100k"
 
 
-def _native_count(text: str) -> Optional[int]:
-    """Exact cl100k count via the Rust extension; None when unavailable."""
-    try:
-        from aja import aja_native
-
-        if hasattr(aja_native, "count_tokens"):
-            return int(aja_native.count_tokens(text))
-    except Exception:
-        pass
-    return None
-
-
 def estimate_tokens(text: str, provider: str = "", model: str = "") -> int:
     """
-    Estimates token count for text under the given provider/model.
-
-    - cl100k family: exact via aja_native (Rust), Python char-heuristic fallback
-    - other families: chars-per-token heuristic
+    Estimates token count for text under the given provider/model using a
+    UTF-8 byte-length heuristic (handles CJK/emoji and lone surrogates safely).
     """
-    family = tokenizer_family(provider, model)
     if not text:
         return 0
-    if family == "cl100k":
-        exact = _native_count(text)
-        if exact is not None:
-            return exact
+    family = tokenizer_family(provider, model)
     chars_per_tok = _FAMILY_CHARS_PER_TOKEN[family]
-    return max(1, round(len(text) / chars_per_tok))
-
-
-def _native_count_batch(texts: List[str]) -> Optional[List[int]]:
-    """Exact cl100k batch counts via the Rust extension; None when unavailable."""
-    try:
-        from aja import aja_native
-
-        if aja_native is not None and hasattr(aja_native, "count_tokens_batch"):
-            return [int(c) for c in aja_native.count_tokens_batch(texts)]
-    except Exception:
-        pass
-    return None
+    return max(1, round(len(text.encode("utf-8", errors="replace")) / chars_per_tok))
 
 
 def _message_text_parts(msg: Dict[str, Any]) -> List[str]:
@@ -166,9 +133,6 @@ def estimate_messages_tokens(
     Estimates total tokens for a chat message list, including role, content
     (skipping non-text multimodal blocks), tool_calls, function_call, and
     per-message framing overhead.
-
-    For the cl100k family, uses a single batched ``aja_native.count_tokens_batch``
-    call across all message text segments.
     """
     if not messages:
         return 0
@@ -182,10 +146,8 @@ def estimate_messages_tokens(
     if not all_parts:
         return total
 
-    if family == "cl100k":
-        batch = _native_count_batch(all_parts)
-        if batch is not None:
-            return total + sum(batch)
-
     chars_per_tok = _FAMILY_CHARS_PER_TOKEN[family]
-    return total + sum(max(1, round(len(part) / chars_per_tok)) for part in all_parts)
+    return total + sum(
+        max(1, round(len(part.encode("utf-8", errors="replace")) / chars_per_tok))
+        for part in all_parts
+    )

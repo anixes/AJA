@@ -25,7 +25,7 @@ usage() {
     echo "  restart    Restart the AJA background service"
     echo "  logs       Stream live journald and daemon logs"
     echo "  doctor     Run AJA environment health checks"
-    echo "  update     Pull latest git changes, recompile, and restart service"
+    echo "  update     Pull latest git changes, reinstall dependencies, and restart service"
     echo "  shell      Launch an interactive bash shell as the 'aja' user"
     echo ""
     exit 1
@@ -69,8 +69,7 @@ case "$CMD" in
         cd "$INSTALL_DIR"
         sudo -u "$AJA_USER" git fetch origin
         sudo -u "$AJA_USER" git pull || true
-        AJA_HOME="$(getent passwd "$AJA_USER" | cut -d: -f6 || echo "$INSTALL_DIR")"
-        sudo -u "$AJA_USER" env PATH="${AJA_HOME}/.cargo/bin:${INSTALL_DIR}/.cargo/bin:$PATH" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[vps,copilot]"
+        sudo -u "$AJA_USER" "$INSTALL_DIR/venv/bin/pip" install ./packages/aja-copilot -e ".[vps,copilot]"
         echo -e "${BLUE}Restarting service...${NC}"
         sudo systemctl restart "$SERVICE_NAME"
         echo -e "${GREEN}AJA updated and restarted successfully.${NC}"

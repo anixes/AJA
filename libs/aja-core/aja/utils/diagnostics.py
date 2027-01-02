@@ -34,23 +34,7 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
         except Exception as e:
             checks.append(("Config Validation", False, f"Invalid aja.json: {e}"))
 
-    # 2. Native Rust Engine (aja-native offline cl100k_base tokenizer)
-    try:
-        from aja import aja_native
-        if aja_native is None:
-            checks.append(("Native Engine", False, "aja_native extension is unavailable (tokenizer will use heuristic fallback)"))
-        elif hasattr(aja_native, "count_tokens") and hasattr(aja_native, "count_tokens_batch"):
-            sample_count = aja_native.count_tokens("hello world")
-            if sample_count == 2:
-                checks.append(("Native Engine", True, "aja_native offline cl100k_base tokenizer loaded (PyO3 stable ABI)"))
-            else:
-                checks.append(("Native Engine", False, f"aja_native tokenizer sanity check failed: expected 2 tokens for 'hello world', got {sample_count}"))
-        else:
-            checks.append(("Native Engine", False, "aja_native loaded but missing tokenizer functions (count_tokens / count_tokens_batch)"))
-    except Exception as e:
-        checks.append(("Native Engine", False, f"Failed to load or initialize aja_native Rust module: {e}"))
-
-    # 2b. Execution Transport & PTY Capabilities
+    # 2. Execution Transport & PTY Capabilities
     try:
         if os.name == "nt":
             try:

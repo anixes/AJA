@@ -106,7 +106,7 @@ def test_auto_repair_prunes_stale_pid_locks(tmp_path, monkeypatch):
 
 def test_cmd_doctor_agent_mode_structured_json(capsys, monkeypatch):
     """Verify that cmd_doctor in agent mode emits valid structured JSON."""
-    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Config Validation", True, "OK")])
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {"vault_path": {"status": True, "path": "test"}})
     monkeypatch.setattr(
         "aja.utils.startup_checks.run_startup_checks",
@@ -126,7 +126,7 @@ def test_cmd_doctor_agent_mode_structured_json(capsys, monkeypatch):
 
 def test_cmd_doctor_human_mode_fix_table(capsys, monkeypatch):
     """Verify that cmd_doctor in human mode with fix_mode renders the auto-repair table cleanly."""
-    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Config Validation", True, "OK")])
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {"vault_path": {"status": True, "path": "test"}})
     monkeypatch.setattr(
         "aja.utils.startup_checks.run_startup_checks",
@@ -182,7 +182,7 @@ def test_main_halts_on_startup_errors_for_operational_commands(monkeypatch):
 
 def test_cmd_doctor_ci_mode_keyless_model_key_is_non_blocking(capsys, monkeypatch):
     """Keyless CI runners should not emit status='failed' for missing Model Key errors."""
-    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Config Validation", True, "OK")])
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
     monkeypatch.setattr(
         "aja.utils.startup_checks.run_startup_checks",
@@ -206,7 +206,7 @@ def test_cmd_doctor_ci_mode_keyless_model_key_is_non_blocking(capsys, monkeypatc
 def test_cmd_doctor_ci_mode_non_critical_diag_failure_is_warning(capsys, monkeypatch):
     monkeypatch.setattr(
         "aja.utils.diagnostics.run_diagnostics",
-        lambda: [("Native Engine", True, "OK"), ("System Resources", False, "low disk")],
+        lambda: [("Config Validation", True, "OK"), ("System Resources", False, "low disk")],
     )
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
     monkeypatch.setattr(
@@ -223,7 +223,7 @@ def test_cmd_doctor_ci_mode_non_critical_diag_failure_is_warning(capsys, monkeyp
 def test_cmd_doctor_ci_mode_critical_failure_exits_nonzero(capsys, monkeypatch):
     monkeypatch.setattr(
         "aja.utils.diagnostics.run_diagnostics",
-        lambda: [("Native Engine", False, "missing ext")],
+        lambda: [("Config Validation", False, "invalid config")],
     )
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
     monkeypatch.setattr(
@@ -242,7 +242,7 @@ def test_cmd_doctor_ci_mode_critical_failure_exits_nonzero(capsys, monkeypatch):
 def test_cmd_doctor_ci_mode_non_key_startup_error_exits_nonzero(capsys, monkeypatch):
     monkeypatch.setattr(
         "aja.utils.diagnostics.run_diagnostics",
-        lambda: [("Native Engine", True, "OK")],
+        lambda: [("Config Validation", True, "OK")],
     )
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
     monkeypatch.setattr(
@@ -261,7 +261,7 @@ def test_cmd_doctor_ci_mode_non_key_startup_error_exits_nonzero(capsys, monkeypa
 
 def test_cmd_doctor_agent_mode_non_ci_keeps_missing_key_error(capsys, monkeypatch):
     """Non-CI agent diagnostics must still report missing API keys as failed/error."""
-    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Native Engine", True, "OK")])
+    monkeypatch.setattr("aja.utils.diagnostics.run_diagnostics", lambda: [("Config Validation", True, "OK")])
     monkeypatch.setattr("aja.doctor.checks.run_all_checks", lambda: {})
     monkeypatch.setattr(
         "aja.utils.startup_checks.run_startup_checks",
