@@ -1341,7 +1341,7 @@ from aja.api.services.worker_matcher import (  # noqa: E402,F401
 @app.post("/baton/receive")
 async def receive_baton_api(request: Request):
     """
-    Receives a remote baton payload (Arrow-encoded mission state).
+    Receives a remote baton payload (unified JSON mission state).
 
     Security: when AJA_BATON_SECRET is configured, the request MUST carry a
     valid HMAC-SHA256 signature of the raw body in the X-AJA-Signature header.

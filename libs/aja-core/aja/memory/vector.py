@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import lancedb
-import pandas as pd
 import pyarrow as pa
 from aja.embeddings.service import get_embedding_service
 from aja.memory.manager import (

@@ -23,16 +23,15 @@ def append_baton_history(baton, stage, message):
 
 
 def save_baton(path: Path, baton):
-    if str(path).endswith(".arrow"):
-        from aja.runtime.baton_state import write_baton_v2
-        from aja.runtime.handover import write_baton_ipc
-        try:
-            state = baton.to_state() if hasattr(baton, "to_state") else dict(baton)
-            write_baton_v2(path, state)
-        except Exception:
-            write_baton_ipc(path, baton)
+    from aja.runtime.baton_state import atomic_write_json, build_baton_dict
+
+    if hasattr(baton, "to_state"):
+        envelope = baton.envelope if hasattr(baton, "envelope") else {}
+        atomic_write_json(path, build_baton_dict(baton.to_state(), extra=envelope))
+    elif isinstance(baton, dict) and baton.get("schema_version") == 2 and not isinstance(baton.get("schema_version"), bool):
+        atomic_write_json(path, build_baton_dict(baton))
     else:
-        path.write_text(json.dumps(baton, indent=2), encoding="utf-8")
+        atomic_write_json(path, dict(baton), indent=2)
 
 
 async def work(baton_path: str):
@@ -45,20 +44,21 @@ async def work(baton_path: str):
         print(f"Error: Baton file {baton_path} not found.")
         return
 
-    if str(path).endswith(".arrow"):
-        from aja.runtime.baton_state import read_baton
-        from aja.runtime.handover import read_baton_ipc
-        try:
-            raw_state = read_baton(path, mmap=False)
-            if hasattr(raw_state, "to_state"):
-                baton = dict(raw_state.to_state())
-                baton.update(raw_state.metadata)
-            else:
-                baton = dict(raw_state)
-        except Exception:
-            baton = read_baton_ipc(path, mmap=False)
-    else:
-        baton = json.loads(path.read_text(encoding="utf-8"))
+    from aja.runtime.baton_state import ColumnarBatonState, read_baton
+    from aja.runtime.handover import read_baton_ipc
+
+    try:
+        raw_state = read_baton(path, mmap=False)
+        if isinstance(raw_state, ColumnarBatonState):
+            baton = dict(raw_state.to_state())
+            baton.update(raw_state.metadata)
+            baton.update(raw_state.envelope)
+            baton["schema_version"] = raw_state.schema_version
+        else:
+            raw_json = json.loads(path.read_text(encoding="utf-8"))
+            baton = raw_json if isinstance(raw_json, dict) else dict(raw_state)
+    except Exception:
+        baton = read_baton_ipc(path, mmap=False)
     print(f"Worker {baton['id']} started. Task: {baton['task']}")
 
     # Phase 2: Initialize ActivityContext inside worker subprocess if environment variables exist

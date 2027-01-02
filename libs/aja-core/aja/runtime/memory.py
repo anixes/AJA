@@ -1,6 +1,5 @@
 import lancedb
 import pyarrow as pa
-import pandas as pd
 import json
 import time
 from datetime import datetime
@@ -62,35 +61,31 @@ class MemoryTree:
         table = self.db.open_table(self.table_name)
         # Standard LanceDB SQL filtering with single-quote escaping
         escaped = query.replace("'", "''")
-        results = table.search().where(f"content LIKE '%{escaped}%'").limit(limit).to_pandas()
-        
+        rows = table.search().where(f"content LIKE '%{escaped}%'").limit(limit).to_list()
+
         return [
             {
                 "content": row["content"],
                 "metadata": json.loads(row["metadata"]),
-                "timestamp": row["timestamp"]
-            } 
-            for _, row in results.iterrows()
+                "timestamp": row["timestamp"],
+            }
+            for row in rows
         ]
 
     def get_recent_history(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Retrieves recent history using Arrow's zero-copy scan."""
+        """Retrieves recent history sorted by descending timestamp."""
         table = self.db.open_table(self.table_name)
-        # Efficient scan using LanceDB's search API
-        results = table.search().limit(limit).to_pandas()
-        
-        # Sort in memory for small limits (Pandas is fast here)
-        if not results.empty:
-            results = results.sort_values(by="timestamp", ascending=False).head(limit)
-        
-        history = []
-        for _, row in results.iterrows():
-            history.append({
+        rows = table.search().limit(limit).to_list()
+        rows.sort(key=lambda row: row.get("timestamp", 0.0), reverse=True)
+
+        return [
+            {
                 "type": row["type"],
                 "content": row["content"],
-                "timestamp": row["timestamp"]
-            })
-        return history
+                "timestamp": row["timestamp"],
+            }
+            for row in rows[:limit]
+        ]
 
     def clear(self):
         """Wipes the memory table."""

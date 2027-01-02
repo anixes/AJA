@@ -28,11 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import warnings
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
-
-# Suppress pandas computation/expressions version UserWarnings on Anaconda
-warnings.filterwarnings("ignore", category=UserWarning, module=r"pandas\.core\.computation|numexpr")
 
 from rich.console import Console
 from rich.live import Live

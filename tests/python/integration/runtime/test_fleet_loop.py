@@ -6,8 +6,10 @@ Runs a real FastAPI/uvicorn-free test by driving the bridge endpoint logic
 through httpx against a live in-process server (TestClient).
 """
 
+import base64
+import hashlib
+import hmac as _hmac
 import json
-import os
 
 import pytest
 
@@ -19,7 +21,6 @@ def baton_env(tmp_path, monkeypatch):
     """Isolated baton dir + shared HMAC secret for both ends."""
     monkeypatch.setenv("AJA_BATON_SECRET", "fleet-test-secret")
     manager = BatonManager()
-    # Point the receiver at the SAME dir to simulate the remote host's store.
     return manager, tmp_path
 
 
@@ -27,7 +28,7 @@ def test_full_fleet_loop_transmit_receive_pickup(baton_env):
     manager, _ = baton_env
     objective = "Fleet integration mission"
 
-    # 1. Capture mission state into a baton
+    # 1. Capture mission state into a unified JSON baton
     code = manager.capture(
         objective,
         {"run_id": "fleet-run-1", "history": [{"role": "user", "text": "go"}], "metadata": {}},
@@ -36,28 +37,22 @@ def test_full_fleet_loop_transmit_receive_pickup(baton_env):
     assert code and len(code) == 6
 
     # 2. Build the payload exactly as transmit_baton would, signed like the wire format
-    import base64
-
-    with open(manager.baton_dir / f"baton_{code}.json", "r", encoding="utf-8") as f:
-        meta = json.load(f)
-    with open(manager.baton_dir / f"baton_{code}.arrow", "rb") as f:
-        arrow_data = f.read()
+    raw_baton = (manager.baton_dir / f"baton_{code}.json").read_bytes()
+    doc = json.loads(raw_baton.decode("utf-8"))
+    meta = {k: doc[k] for k in ("code", "timestamp", "ttl") if k in doc}
     payload = {
         "code": code,
         "meta": meta,
-        "arrow_data_b64": base64.b64encode(arrow_data).decode("utf-8"),
+        "baton_data_b64": base64.b64encode(raw_baton).decode("utf-8"),
     }
     body = json.dumps(payload).encode("utf-8")
-    import hashlib
-    import hmac as _hmac
-
     signature = _hmac.new(b"fleet-test-secret", body, hashlib.sha256).hexdigest()
 
     # 3. Receive on the "remote host" (same manager simulates it) with signature
     received_code = manager.receive_baton(payload, signature=signature, raw_body=body)
     assert received_code == code
 
-    # 4. Pickup reconstructs the state locally (zero-copy cache path)
+    # 4. Pickup reconstructs the state locally
     state = manager.pickup(code)
     assert state is not None
     assert state["objective"] == objective
@@ -65,33 +60,22 @@ def test_full_fleet_loop_transmit_receive_pickup(baton_env):
 
 
 def test_fleet_rejects_unsigned_when_secret_configured(baton_env):
-    import base64
-    import hashlib
-    import hmac as _hmac
-    import json as _json
-
     manager, _ = baton_env
     code = manager.capture("unsigned mission", {"run_id": "r2", "history": [], "metadata": {}})
-    with open(manager.baton_dir / f"baton_{code}.json", "r", encoding="utf-8") as f:
-        meta = _json.load(f)
-    with open(manager.baton_dir / f"baton_{code}.arrow", "rb") as f:
-        arrow_b64 = base64.b64encode(f.read()).decode()
+    raw_baton = (manager.baton_dir / f"baton_{code}.json").read_bytes()
+    doc = json.loads(raw_baton.decode("utf-8"))
+    meta = {k: doc[k] for k in ("code", "timestamp", "ttl") if k in doc}
+    baton_b64 = base64.b64encode(raw_baton).decode()
 
-    bad_payloads = [
-        {"code": code, "meta": meta, "arrow_data_b64": arrow_b64},                       # no signature
-        {"code": code, "meta": {"tampered": True}, "arrow_data_b64": arrow_b64},         # tampered meta
-    ]
-    # Attack model: attacker can modify content but cannot re-sign without
-    # the secret.
-    good_body = _json.dumps({"code": code, "meta": meta, "arrow_data_b64": arrow_b64}).encode("utf-8")
+    good_body = json.dumps({"code": code, "meta": meta, "baton_data_b64": baton_b64}).encode("utf-8")
     good_sig = _hmac.new(b"fleet-test-secret", good_body, hashlib.sha256).hexdigest()
 
     assert _baton_secret() == b"fleet-test-secret", "secret missing"
     attacks = [
-        # (payload, signature) — unsigned transmission
-        ({"code": code, "meta": meta, "arrow_data_b64": arrow_b64}, None),
+        # unsigned transmission
+        ({"code": code, "meta": meta, "baton_data_b64": baton_b64}, None),
         # tampered meta carrying the original body's signature
-        ({"code": code, "meta": {"tampered": True}, "arrow_data_b64": arrow_b64}, good_sig),
+        ({"code": code, "meta": {"tampered": True}, "baton_data_b64": baton_b64}, good_sig),
     ]
     for payload, sig in attacks:
         with pytest.raises(ValueError):

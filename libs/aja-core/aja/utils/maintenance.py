@@ -63,8 +63,7 @@ def run_maintenance_cycle(mem=None, stop_event: Optional[threading.Event] = None
         return
 
     # --- Phase 26: Reflective Learning (Advanced) ---
-    # Run BEFORE baton expiry cleanup so expiring .json pointers never orphan
-    # .arrow files into losing their "reflected": True flag.
+    # Run BEFORE baton expiry cleanup so expiring batons are reflected first.
     try:
         from aja.autonomy.reflection import run_reflection
         logger.info("Triggering reflective learning loop...")
@@ -75,7 +74,7 @@ def run_maintenance_cycle(mem=None, stop_event: Optional[threading.Event] = None
     if stop_event and stop_event.is_set():
         return
 
-    # Baton Expiry Cleanup (handles JSON close-before-unlink, arrow_ref validation, orphan sweep, RAM cache eviction)
+    # Baton Expiry Cleanup (handles JSON close-before-unlink, legacy arrow_ref validation, orphan sweep, RAM cache eviction)
     try:
         from aja.runtime.handover import BatonManager
         BatonManager().cleanup_expired()

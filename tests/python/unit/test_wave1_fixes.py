@@ -588,25 +588,21 @@ def test_reflection_engine_chat_kwargs_and_arrow_v2_loading(tmp_path, monkeypatc
 
     baton_dir = tmp_path / "batons"
     baton_dir.mkdir()
-    arrow_path = baton_dir / "baton_ABC123.arrow"
-    pointer_path = baton_dir / "baton_ABC123.json"
+    baton_path = baton_dir / "baton_ABC123.json"
 
     write_baton_v2(
-        arrow_path,
+        baton_path,
         {
             "objective": "Extract logs cleanly",
-            "run_id": "run-arrow-1",
+            "run_id": "run-json-1",
             "history": [{"role": "assistant", "content": "done"}],
             "metadata": {
-                "trace_id": "tr-arrow-1",
+                "trace_id": "tr-json-1",
                 "worker_stdout": "parsed 10 lines",
                 "status": "completed",
             },
         },
-    )
-    pointer_path.write_text(
-        json.dumps({"arrow_ref": str(arrow_path), "status": "completed"}),
-        encoding="utf-8",
+        extra={"code": "ABC123", "timestamp": 1.0, "ttl": 3600},
     )
 
     # Path-traversal pointer must be rejected
@@ -634,9 +630,7 @@ def test_reflection_engine_chat_kwargs_and_arrow_v2_loading(tmp_path, monkeypatc
     assert "Extract logs cleanly" in chat_calls[0]["prompt"]
     assert "parsed 10 lines" in chat_calls[0]["prompt"]
     assert "s1" in chat_calls[1]["prompt"]
-    # Pointer marked reflected, immutable .arrow untouched
-    assert json.loads(pointer_path.read_text(encoding="utf-8"))["reflected"] is True
-    assert arrow_path.exists()
+    assert json.loads(baton_path.read_text(encoding="utf-8"))["reflected"] is True
     assert "reflected" not in json.loads(bad_pointer.read_text(encoding="utf-8"))
 
 

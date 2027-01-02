@@ -455,7 +455,7 @@ def test_ws_token_ok_uses_constant_time_compare(monkeypatch):
 
 def test_baton_receive_fails_closed_without_secret_or_bearer(client, monkeypatch):
     monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
-    payload = {"code": "ABC123", "meta": {}, "arrow_data_b64": ""}
+    payload = {"code": "ABC123", "meta": {}, "baton_data_b64": ""}
 
     resp = client.post("/baton/receive", json=payload)
     assert resp.status_code == 401
@@ -464,10 +464,23 @@ def test_baton_receive_fails_closed_without_secret_or_bearer(client, monkeypatch
     assert resp_ok.status_code == 200
     assert resp_ok.json() == {"ok": True, "code": "ABC123"}
 
+    # Legacy alias arrow_data_b64 remains accepted
+    legacy_payload = {"code": "LEG123", "meta": {}, "arrow_data_b64": ""}
+    resp_legacy = client.post("/baton/receive", json=legacy_payload, headers=AUTH_HEADER)
+    assert resp_legacy.status_code == 200
+    assert resp_legacy.json() == {"ok": True, "code": "LEG123"}
+
 
 def test_baton_receive_rejects_malformed_payload_with_400(client, monkeypatch):
     monkeypatch.delenv("AJA_BATON_SECRET", raising=False)
-    for bad in ([1, 2, 3], {"code": "ABC123"}, {"code": "ABC123", "meta": "x", "arrow_data_b64": ""}, {"code": "ABC123", "meta": {}, "arrow_data_b64": "%%%"}):
+    for bad in (
+        [1, 2, 3],
+        {"code": "ABC123"},
+        {"code": "ABC123", "meta": "x", "baton_data_b64": ""},
+        {"code": "ABC123", "meta": {}, "baton_data_b64": "%%%"},
+        {"code": "ABC123", "meta": "x", "arrow_data_b64": ""},
+        {"code": "ABC123", "meta": {}, "arrow_data_b64": "%%%"},
+    ):
         resp = client.post("/baton/receive", json=bad, headers=AUTH_HEADER)
         assert resp.status_code == 400, f"Expected 400 for {bad!r}, got {resp.status_code}"
 

@@ -23,7 +23,7 @@ WORKER_BATON_FIELDS: Tuple[str, ...] = (
 @dataclass(frozen=True)
 class MissionBatonPayload:
     """
-    Python contract for the legacy mission baton v1 Arrow schema (pyarrow).
+    Python contract for the legacy mission baton v1 JSON schema.
     """
 
     objective: str
@@ -69,7 +69,7 @@ class MissionBatonPayload:
 @dataclass(frozen=True)
 class WorkerBatonPayload:
     """
-    Python contract for the worker baton Arrow IPC payload schema (pyarrow).
+    Python contract for the worker baton JSON payload schema.
     """
 
     data: Dict[str, Any]

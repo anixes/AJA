@@ -1,7 +1,7 @@
 """
 AJA CLI Command: pickup
 =======================
-Resume a mission from a high-performance Arrow Baton.
+Resume a mission from a unified atomic JSON Baton.
 """
 
 from aja.interface.modern import console, print_error, print_info, print_success
@@ -9,7 +9,7 @@ from aja.interface.modern import console, print_error, print_info, print_success
 
 def cmd_pickup(code: str):
     """
-    Resume a mission from a high-performance Arrow Baton.
+    Resume a mission from a unified atomic JSON Baton.
     """
     if not code:
         print_error("No baton code provided.")

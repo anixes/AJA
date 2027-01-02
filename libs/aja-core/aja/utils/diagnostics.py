@@ -51,13 +51,7 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
             # POSIX pseudo-terminal is always natively supported by standard library
             pty_msg = "POSIX pseudo-terminal natively supported"
         
-        try:
-            import pyarrow  # noqa: F401
-            arrow_msg = "PyArrow zero-copy buffer mapping supported"
-        except ImportError:
-            arrow_msg = "PyArrow missing (falling back to standard IPC disk read/write)"
-
-        checks.append(("Execution Transport", True, f"PTY: {pty_msg} | Arrow: {arrow_msg}"))
+        checks.append(("Execution Transport", True, f"PTY: {pty_msg}"))
     except Exception as e:
         checks.append(("Execution Transport", False, f"Diagnostics failed: {e}"))
 

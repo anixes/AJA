@@ -1,21 +1,35 @@
+import base64
+import binascii
+import contextlib
 import hashlib
 import hmac
 import json
-import os
-import asyncio
 import logging
-import secrets
+import math
+import os
 import re
+import secrets
 import string
-import time
 import threading
-import contextlib
+import time
+import asyncio
 from pathlib import Path
-from typing import Dict, Any, Optional
-from aja.config import PROJECT_ROOT, DATA_DIR
+from typing import Any, Dict, Optional
+
+from aja.config import DATA_DIR, PROJECT_ROOT
+from aja.runtime.baton_state import (
+    BatonCorruptionError,
+    ColumnarBatonState,
+    _state_from_dict,
+    atomic_write_json,
+    build_baton_dict,
+    build_baton_v1_dict,
+    read_baton,
+    state_from_buffer,
+)
 from aja.runtime.baton_types import MissionBatonPayload, WorkerBatonPayload
 
-_IN_MEMORY_BATONS = {}
+_IN_MEMORY_BATONS: Dict[str, tuple[float, bytes]] = {}
 _BATON_LOCK = threading.Lock()
 _MAX_IN_MEMORY_BATONS = 128
 _IN_MEMORY_BATON_TTL_SECONDS = 3600
@@ -51,8 +65,9 @@ def _validate_code(code: str) -> str:
     return code
 
 
-def _cache_baton(code: str, buffer: Any) -> None:
+def _cache_baton(code: str, buffer: bytes) -> None:
     now = time.time()
+    payload_bytes = bytes(buffer) if not isinstance(buffer, bytes) else buffer
     with _BATON_LOCK:
         stale_codes = [
             cached_code
@@ -62,14 +77,14 @@ def _cache_baton(code: str, buffer: Any) -> None:
         for cached_code in stale_codes:
             _IN_MEMORY_BATONS.pop(cached_code, None)
 
-        _IN_MEMORY_BATONS[code] = (now, buffer)
+        _IN_MEMORY_BATONS[code] = (now, payload_bytes)
 
         while len(_IN_MEMORY_BATONS) > _MAX_IN_MEMORY_BATONS:
             oldest_code = min(_IN_MEMORY_BATONS, key=lambda item: _IN_MEMORY_BATONS[item][0])
             _IN_MEMORY_BATONS.pop(oldest_code, None)
 
 
-def _get_cached_baton(code: str) -> Optional[Any]:
+def _get_cached_baton(code: str) -> Optional[bytes]:
     now = time.time()
     with _BATON_LOCK:
         cached = _IN_MEMORY_BATONS.get(code)
@@ -84,69 +99,47 @@ def _get_cached_baton(code: str) -> Optional[Any]:
 
 def write_baton_ipc(path: Path, baton_data: Dict[str, Any]) -> None:
     """
-    Write a worker baton as an Apache Arrow IPC file using pyarrow.
+    Atomically write a worker baton as a unified JSON file.
 
-    Preserves the single-column JSON-payload Arrow schema used by worker batons.
+    Function name is retained for caller compatibility.
     """
     try:
-        import pyarrow as pa
-        payload_json = WorkerBatonPayload(baton_data).to_json()
-        schema = pa.schema([("payload", pa.string())])
-        batch = pa.RecordBatch.from_arrays([pa.array([payload_json], type=pa.string())], schema=schema)
-        with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
-            writer.write_batch(batch)
+        payload = WorkerBatonPayload(dict(baton_data)).data
+        atomic_write_json(path, payload)
     except Exception as e:
-        logger.exception("Failed to write worker baton IPC state to %s", path)
+        logger.exception("Failed to write worker baton JSON state to %s", path)
         raise RuntimeError(f"Failed to write worker baton IPC state: {path}") from e
 
 
 def read_baton_ipc(path: Path, mmap: bool = False) -> Dict[str, Any]:
     """
-    Read a worker baton from an Apache Arrow IPC file using pyarrow.
+    Read a worker baton from a unified JSON file.
 
-    Supports Columnar Baton Schema v2, single-column ``payload`` schemas
-    (``string`` and ``large_string``), and legacy multi-column batons carrying
-    a ``payload`` column. Pass ``mmap=False`` (default) to release OS file
-    handles immediately (Windows lock-safe).
+    Supports v2 baton envelopes (flattening metadata keys to top level for
+    worker compatibility), legacy single-key ``{"payload": "<json>"}``
+    wrappers, and plain worker baton JSON dicts. ``mmap`` is retained for
+    signature compatibility and treated as a no-op.
     """
+    _ = mmap
     try:
-        import pyarrow as pa
-        from aja.runtime.baton_state import _is_v2_schema, ColumnarBatonState
+        raw_text = Path(path).read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+        if not isinstance(data, dict):
+            raise ValueError("Worker baton JSON payload must be an object")
 
-        def _read_table(source):
-            reader = pa.ipc.open_file(source)
-            return reader.read_all()
+        if data.get("schema_version") == 2 and not isinstance(data.get("schema_version"), bool):
+            c_state = ColumnarBatonState(data)
+            merged = dict(c_state.to_state())
+            merged.update(c_state.metadata)
+            merged.update(c_state.envelope)
+            return merged
 
-        if mmap:
-            with pa.memory_map(str(path), mode="r") as source:
-                table = _read_table(source)
-        else:
-            with pa.OSFile(str(path), mode="rb") as source:
-                table = _read_table(source)
+        if list(data.keys()) == ["payload"] and isinstance(data["payload"], str):
+            return WorkerBatonPayload.from_json(data["payload"]).data
 
-        if _is_v2_schema(table.schema):
-            c_state = ColumnarBatonState(table)
-            data = dict(c_state.to_state())
-            data.update(c_state.metadata)
-            return data
-
-        if list(table.schema.names) == ["payload"]:
-            raw_json = table.column("payload")[0].as_py()
-            return WorkerBatonPayload.from_json(raw_json).data
-
-        if "payload" in table.schema.names:
-            raw_json = table.column("payload")[0].as_py()
-            data = WorkerBatonPayload.from_json(raw_json).data
-            for col in table.schema.names:
-                if col != "payload" and col not in data:
-                    data[col] = table.column(col)[0].as_py()
-            return data
-
-        batch = table.to_batches()[0]
-        raw_json = batch.column(0)[0].as_py()
-        return WorkerBatonPayload.from_json(raw_json).data
+        return data
     except Exception as e:
-        logger.exception("Failed to read worker baton IPC state from %s", path)
+        logger.exception("Failed to read worker baton JSON state from %s", path)
         raise RuntimeError(f"Failed to read worker baton IPC state: {path}") from e
 
 
@@ -160,9 +153,10 @@ class HandoverManager:
 
 class BatonManager(HandoverManager):
     """
-    Specialized manager for mission 'Baton' handoffs using PyArrow IPC tables.
-    Uses Columnar Baton Schema v2 by default with memory-mapped reads when
-    enabled and lock-safe OSFile reads on Windows.
+    Specialized manager for mission 'Baton' handoffs using unified atomic JSON files.
+
+    Each baton lives at ``baton_<code>.json`` (no companion file) so directory
+    globs never double-count entries.
     """
 
     def __init__(self):
@@ -178,10 +172,10 @@ class BatonManager(HandoverManager):
     @durable_activity("baton.capture")
     def capture(self, objective: str, orchestrator_state: Dict[str, Any], trace_id: Optional[str] = None) -> str:
         """
-        Serializes mission state into an Apache Arrow baton file.
+        Atomically serializes mission state into a unified ``baton_<code>.json`` file.
 
-        Writes Columnar Baton Schema v2 by default (lazy per-turn list columns);
-        set AJA_BATON_SCHEMA=1 to force the legacy single-JSON-cell layout.
+        Writes v2 JSON by default; set ``AJA_BATON_SCHEMA=1`` to write the v1
+        legacy JSON shape.
         """
         run_id = orchestrator_state.get("run_id")
         if run_id:
@@ -192,13 +186,8 @@ class BatonManager(HandoverManager):
             code = self._generate_code()
         baton_path = self.baton_dir / f"baton_{code}.json"
 
-        # Meta-data for the baton (small JSON)
-        baton_meta = {"code": code, "timestamp": time.time(), "ttl": 3600}
+        envelope = {"code": code, "timestamp": time.time(), "ttl": 3600}
 
-        # ARROW TABLE SERIALIZATION (pyarrow-only mission path)
-        arrow_path = baton_path.with_suffix(".arrow")
-
-        # Trace propagation: inject the active trace_id into baton metadata
         from aja.observability.telemetry import get_trace_id
         metadata = dict(orchestrator_state.get("metadata", {}))
         metadata["trace_id"] = trace_id or get_trace_id()
@@ -210,67 +199,41 @@ class BatonManager(HandoverManager):
 
         schema_mode = (os.getenv("AJA_BATON_SCHEMA", "2") or "2").strip()
         try:
-            import pyarrow as pa
             if schema_mode == "1":
                 payload = MissionBatonPayload.from_state(objective, state)
-                schema = pa.schema([
-                    ("objective", pa.string()),
-                    ("run_id", pa.string()),
-                    ("history_json", pa.string()),
-                    ("metadata_json", pa.string()),
-                ])
-                batch = pa.RecordBatch.from_arrays([
-                    pa.array([objective], type=pa.string()),
-                    pa.array([payload.run_id], type=pa.string()),
-                    pa.array([json.dumps(payload.history)], type=pa.string()),
-                    pa.array([json.dumps(payload.metadata)], type=pa.string()),
-                ], schema=schema)
-                with pa.OSFile(str(arrow_path), "wb") as sink, pa.ipc.new_file(sink, schema) as writer:
-                    writer.write_batch(batch)
-
-                sink_buf = pa.BufferOutputStream()
-                with pa.ipc.new_file(sink_buf, schema) as writer:
-                    writer.write_batch(batch)
-                buffer = sink_buf.getvalue()
+                doc = build_baton_v1_dict(payload.to_state(), extra=envelope)
             else:
-                from aja.runtime.baton_state import build_baton_buffer, write_baton_v2
-                write_baton_v2(arrow_path, state)
-                buffer = build_baton_buffer(state)
+                doc = build_baton_dict(state, extra=envelope)
+            atomic_write_json(baton_path, doc)
+            buffer = json.dumps(doc, ensure_ascii=False).encode("utf-8")
         except Exception as e:
-            logger.exception("Failed to write baton Arrow state to %s", arrow_path)
-            raise RuntimeError(f"Failed to write baton Arrow state: {arrow_path}") from e
+            logger.exception("Failed to write baton JSON state to %s", baton_path)
+            raise RuntimeError(f"Failed to write baton JSON state: {baton_path}") from e
 
-        # Optimize Baton: store serialized IPC buffer in RAM cache
         try:
             _cache_baton(code, buffer)
         except Exception as cache_err:
-            logger.warning("Failed in-memory Arrow caching: %s", cache_err)
-
-        baton_meta["arrow_ref"] = str(arrow_path)
-
-        with baton_path.open("w", encoding="utf-8") as f:
-            json.dump(baton_meta, f)
+            logger.warning("Failed in-memory baton caching: %s", cache_err)
 
         return code
 
     @durable_activity("baton.pickup")
     def pickup(self, code: str, mutate_global_trace: bool = True, mmap: bool = False) -> Optional[Any]:
         """
-        Picks up a baton and 'thaws' the Arrow Table back into a state.
+        Picks up a baton and restores its state from RAM cache or ``baton_<code>.json``.
 
-        v2 batons return a lazy ColumnarBatonState (dict-index compatible);
-        v1 batons return a LegacyJSONState (a plain dict in the exact legacy
-        pickup shape). Both expose ["objective"], ["metadata"]["trace_id"], etc.
+        v2 batons return a ColumnarBatonState (dict-index compatible);
+        v1 batons return a LegacyJSONState. ``mmap`` is retained for API
+        compatibility and ignored.
         """
+        _ = mmap
         _validate_code(code)
 
-        # Check in-memory baton cache first for sub-millisecond zero-copy retrieval
         buffer = _get_cached_baton(code)
         state_obj = None
 
         if buffer is not None:
             try:
-                from aja.runtime.baton_state import state_from_buffer
                 state_obj = state_from_buffer(buffer)
             except Exception as in_mem_err:
                 logger.warning("Failed in-memory baton read for code %s: %s", code, in_mem_err)
@@ -280,36 +243,59 @@ class BatonManager(HandoverManager):
             if not baton_path.exists():
                 return None
 
-            with baton_path.open("r", encoding="utf-8") as f:
-                meta = json.load(f)
+            try:
+                raw_bytes = baton_path.read_bytes()
+            except OSError as e:
+                raise BatonCorruptionError(f"Corrupt or truncated baton file {baton_path}: {e}") from e
 
-            # ARROW TABLE DESERIALIZATION (memory-mapped pyarrow read)
-            if "arrow_ref" in meta:
-                arrow_path = Path(meta["arrow_ref"]).resolve()
-                try:
-                    arrow_path.relative_to(self.baton_dir.resolve())
-                except ValueError:
-                    logger.error("Rejected baton %s: arrow_ref %s escapes baton directory", code, arrow_path)
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise BatonCorruptionError(f"Corrupt or truncated baton file {baton_path}: {e}") from e
+
+            if not isinstance(parsed, dict):
+                raise BatonCorruptionError(f"Baton file {baton_path} must contain a JSON object")
+
+            # Guard legacy pointer files carrying arrow_ref against directory escape.
+            has_inline_state = any(
+                key in parsed for key in ("objective", "history", "schema_version")
+            )
+            if "arrow_ref" in parsed:
+                raw_arrow_ref = parsed["arrow_ref"]
+                if not isinstance(raw_arrow_ref, str):
+                    logger.error(
+                        "Rejected baton %s: invalid non-string arrow_ref %r",
+                        code,
+                        raw_arrow_ref,
+                    )
                     return None
-                if arrow_path.exists():
-                    from aja.runtime.baton_state import BatonCorruptionError, read_baton
+                ref_str = raw_arrow_ref.strip()
+                arrow_path: Optional[Path] = None
+                if ref_str:
+                    candidate = Path(ref_str)
+                    if not candidate.is_absolute():
+                        candidate = self.baton_dir / candidate
+                    arrow_path = candidate.resolve()
                     try:
-                        state_obj = read_baton(arrow_path, mmap=mmap)
-                    except BatonCorruptionError:
-                        raise
-                    except Exception as mmap_err:
-                        logger.warning(
-                            "Failed zero-copy memory-mapped read, falling back to standard read: %s",
-                            mmap_err,
+                        arrow_path.relative_to(self.baton_dir.resolve())
+                    except ValueError:
+                        logger.error(
+                            "Rejected baton %s: arrow_ref %s escapes baton directory",
+                            code,
+                            arrow_path,
                         )
-                        try:
-                            state_obj = read_baton(arrow_path, mmap=False)
-                        except BatonCorruptionError as e:
-                            logger.exception("Failed to read baton Arrow state from %s", arrow_path)
-                            raise RuntimeError(f"Failed to read baton Arrow state: {arrow_path}") from e
+                        return None
+                if not has_inline_state:
+                    logger.warning(
+                        "Legacy pointer baton %s references removed Arrow format (%s)",
+                        code,
+                        arrow_path,
+                    )
+                    return None
+
+            state_obj = state_from_buffer(raw_bytes)
 
         if state_obj is not None:
-            # Thaw and restore trace_id from the loaded metadata
             trace_id = state_obj.metadata.get("trace_id")
             if trace_id and mutate_global_trace:
                 from aja.observability.telemetry import set_trace_id
@@ -328,12 +314,11 @@ class BatonManager(HandoverManager):
 
     def transmit_baton(self, code: str, endpoint_url: str) -> bool:
         """
-        Transmits a captured baton's metadata and binary Arrow state to a remote worker network endpoint
-        using standard HTTP POST. Follows standard safety and retry rules.
+        Transmits a captured unified JSON baton to a remote worker endpoint
+        using HTTP POST signed with ``AJA_BATON_SECRET`` when configured.
         """
         _validate_code(code)
         baton_path = self.baton_dir / f"baton_{code}.json"
-        arrow_path = self.baton_dir / f"baton_{code}.arrow"
 
         if not endpoint_url.lower().startswith("https://") and not _is_local_endpoint(endpoint_url):
             logger.error(
@@ -342,26 +327,27 @@ class BatonManager(HandoverManager):
             )
             return False
 
-        if not baton_path.exists() or not arrow_path.exists():
-            logger.error(f"Cannot transmit baton: file for code {code} does not exist.")
+        if not baton_path.exists():
+            logger.error("Cannot transmit baton: file for code %s does not exist.", code)
             return False
-            
+
         try:
-            with open(baton_path, "r", encoding="utf-8") as f:
-                meta = json.load(f)
-            with open(arrow_path, "rb") as f:
-                arrow_data = f.read()
-                
-            import base64
+            raw_bytes = baton_path.read_bytes()
+            doc = json.loads(raw_bytes.decode("utf-8"))
+            meta = {
+                "code": doc.get("code", code) if isinstance(doc, dict) else code,
+                "timestamp": doc.get("timestamp", time.time()) if isinstance(doc, dict) else time.time(),
+                "ttl": doc.get("ttl", 3600) if isinstance(doc, dict) else 3600,
+            }
+
             payload = {
                 "code": code,
                 "meta": meta,
-                "arrow_data_b64": base64.b64encode(arrow_data).decode("utf-8")
+                "baton_data_b64": base64.b64encode(raw_bytes).decode("utf-8"),
             }
-            
+
             import urllib.request
-            import urllib.error
-            
+
             req_data = json.dumps(payload).encode("utf-8")
             headers = {"Content-Type": "application/json"}
             if _baton_secret():
@@ -370,18 +356,17 @@ class BatonManager(HandoverManager):
                 endpoint_url,
                 data=req_data,
                 headers=headers,
-                method="POST"
+                method="POST",
             )
-            
+
             with urllib.request.urlopen(req, timeout=10.0) as response:
                 if response.status in (200, 201):
-                    logger.info(f"Baton {code} successfully transmitted to remote worker: {endpoint_url}")
+                    logger.info("Baton %s successfully transmitted to remote worker: %s", code, endpoint_url)
                     return True
-                else:
-                    logger.warning(f"Failed to transmit baton to {endpoint_url}. Status code: {response.status}")
-                    return False
+                logger.warning("Failed to transmit baton to %s. Status code: %s", endpoint_url, response.status)
+                return False
         except Exception as e:
-            logger.error(f"Error transmitting baton {code} to {endpoint_url}: {e}")
+            logger.error("Error transmitting baton %s to %s: %s", code, endpoint_url, e)
             return False
 
     async def transmit_baton_async(self, code: str, endpoint_url: str) -> bool:
@@ -397,14 +382,12 @@ class BatonManager(HandoverManager):
         allow_unsigned: bool = False,
     ) -> str:
         """
-        Receives a remote baton payload, deserializes it, and saves it locally.
+        Receives a remote baton payload, validates and persists it atomically.
         Returns the saved baton code.
 
-        When AJA_BATON_SECRET is configured on the receiving host, a valid
-        HMAC-SHA256 signature over the raw request body must be supplied.
-        When AJA_BATON_SECRET is unset, reception fails closed unless the
-        caller explicitly passes ``allow_unsigned=True`` (e.g. after bearer
-        token authentication at the HTTP layer).
+        Accepts ``baton_data_b64`` (current wire key) and ``arrow_data_b64``
+        (legacy alias). When ``AJA_BATON_SECRET`` is configured, a valid
+        HMAC-SHA256 signature over the exact raw request body is required.
         """
         expected_secret = _baton_secret()
         if expected_secret:
@@ -418,65 +401,92 @@ class BatonManager(HandoverManager):
 
         if not isinstance(payload_dict, dict):
             raise ValueError("Invalid baton payload: expected object")
-        for required_key in ("code", "meta", "arrow_data_b64"):
+        for required_key in ("code", "meta"):
             if required_key not in payload_dict:
                 raise ValueError(f"Invalid baton payload: missing '{required_key}'")
 
+        if "baton_data_b64" in payload_dict:
+            data_key = "baton_data_b64"
+        elif "arrow_data_b64" in payload_dict:
+            data_key = "arrow_data_b64"
+        else:
+            raise ValueError("Invalid baton payload: missing 'baton_data_b64'")
+
         code = _validate_code(payload_dict["code"])
         meta = payload_dict["meta"]
-        arrow_data_b64 = payload_dict["arrow_data_b64"]
+        data_b64 = payload_dict[data_key]
         if not isinstance(meta, dict):
             raise ValueError("Invalid baton payload: 'meta' must be an object")
-        if not isinstance(arrow_data_b64, str):
-            raise ValueError("Invalid baton payload: 'arrow_data_b64' must be a string")
+        if not isinstance(data_b64, str):
+            raise ValueError(f"Invalid baton payload: '{data_key}' must be a string")
 
-        import base64
-        import binascii
-        if len(arrow_data_b64) > (_MAX_RECEIVED_BATON_BYTES // 3) * 4:
+        if len(data_b64) > ((_MAX_RECEIVED_BATON_BYTES + 2) // 3) * 4:
             raise ValueError("Rejected baton: payload exceeds maximum allowed size")
         try:
-            arrow_data = base64.b64decode(arrow_data_b64.encode("utf-8"), validate=True)
+            decoded_bytes = base64.b64decode(data_b64.encode("utf-8"), validate=True)
         except (binascii.Error, ValueError, TypeError) as e:
-            raise ValueError("Invalid baton payload: invalid base64 arrow data") from e
-        if len(arrow_data) > _MAX_RECEIVED_BATON_BYTES:
+            raise ValueError("Invalid baton payload: invalid base64 baton data") from e
+        if len(decoded_bytes) > _MAX_RECEIVED_BATON_BYTES:
             raise ValueError("Rejected baton: decoded payload exceeds maximum allowed size")
-        
-        baton_path = self.baton_dir / f"baton_{code}.json"
-        arrow_path = self.baton_dir / f"baton_{code}.arrow"
-        
-        # Save local files. Rewrite arrow_ref to THIS host's copy: the sender's
-        # absolute path escapes our baton_dir and would be rejected by the
-        # pickup boundary check once the RAM cache entry expires.
-        meta = dict(meta)
-        meta["arrow_ref"] = str(arrow_path)
-        # Atomic ordering: write the .arrow payload first, then the meta that
-        # makes it pickup-able. A crash mid-way can never leave meta pointing
-        # at a missing Arrow file.
-        with open(arrow_path, "wb") as f:
-            f.write(arrow_data)
-        try:
-            with open(baton_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f)
-        except Exception:
-            logger.exception("Failed to write baton metadata for %s", code)
-            arrow_path.unlink(missing_ok=True)
-            raise
 
-        # Cache in memory
-        try:
-            import pyarrow as pa
-            buffer = pa.py_buffer(arrow_data)
-            _cache_baton(code, buffer)
-        except Exception as e:
-            logger.warning("Failed to cache received baton in memory: %s", e)
-            
-        logger.info(f"Baton {code} received and persisted locally in {self.baton_dir}")
+        sanitized_meta = {k: v for k, v in meta.items() if k != "arrow_ref"}
+
+        if decoded_bytes:
+            try:
+                decoded_doc = json.loads(decoded_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise ValueError("Invalid baton payload: baton data must be valid UTF-8 JSON object") from e
+            if not isinstance(decoded_doc, dict):
+                raise ValueError("Invalid baton payload: baton data must be a JSON object")
+            decoded_doc.pop("arrow_ref", None)
+            if any(k in decoded_doc for k in ("schema_version", "history", "metadata")):
+                try:
+                    _state_from_dict(decoded_doc)
+                except BatonCorruptionError as e:
+                    raise ValueError(f"Invalid baton payload: {e}") from e
+            doc: Dict[str, Any] = {
+                **sanitized_meta,
+                **decoded_doc,
+                "code": code,
+            }
+            if doc.get("timestamp") is None or isinstance(doc.get("timestamp"), bool) or not isinstance(doc.get("timestamp"), (int, float)) or not math.isfinite(doc["timestamp"]):
+                meta_ts = sanitized_meta.get("timestamp")
+                doc["timestamp"] = (
+                    meta_ts
+                    if isinstance(meta_ts, (int, float)) and not isinstance(meta_ts, bool) and math.isfinite(meta_ts)
+                    else time.time()
+                )
+            if doc.get("ttl") is None or isinstance(doc.get("ttl"), bool) or not isinstance(doc.get("ttl"), (int, float)) or math.isnan(doc["ttl"]):
+                meta_ttl = sanitized_meta.get("ttl")
+                doc["ttl"] = (
+                    meta_ttl
+                    if isinstance(meta_ttl, (int, float)) and not isinstance(meta_ttl, bool) and not math.isnan(meta_ttl)
+                    else 3600
+                )
+            should_cache = True
+        else:
+            doc = {
+                **sanitized_meta,
+                "code": code,
+            }
+            doc.setdefault("timestamp", time.time())
+            doc.setdefault("ttl", 3600)
+            should_cache = False
+
+        baton_path = self.baton_dir / f"baton_{code}.json"
+        atomic_write_json(baton_path, doc)
+
+        if should_cache:
+            try:
+                _cache_baton(code, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+            except Exception as e:
+                logger.warning("Failed to cache received baton in memory: %s", e)
+
+        logger.info("Baton %s received and persisted locally in %s", code, self.baton_dir)
         return code
 
     def cleanup_expired(self):
-        """Removes batons, associated Arrow Tables, orphaned Arrow files, and cached entries past TTL."""
-        import math
-
+        """Removes expired batons, orphaned legacy ``*.arrow`` files past TTL, and cached entries."""
         now = time.time()
         default_ttl = 3600.0
         baton_dir_resolved = self.baton_dir.resolve()
@@ -550,18 +560,17 @@ class BatonManager(HandoverManager):
                 with contextlib.suppress(OSError):
                     referenced_arrows.add(companion_arrow.resolve())
 
-        # Pass 2: delete expired metadata and any arrow file not referenced by a live baton
         for baton_path, arrow_ref_path, companion_arrow, codes in expired_items:
             try:
                 baton_path.unlink(missing_ok=True)
             except OSError as exc:
-                logger.warning("Failed to delete expired baton metadata %s: %s", baton_path, exc)
+                logger.warning("Failed to delete expired baton %s: %s", baton_path, exc)
 
             if arrow_ref_path is not None and arrow_ref_path not in referenced_arrows:
                 try:
                     arrow_ref_path.unlink(missing_ok=True)
                 except OSError as exc:
-                    logger.warning("Failed to delete expired baton arrow %s: %s", arrow_ref_path, exc)
+                    logger.warning("Failed to delete expired legacy baton arrow %s: %s", arrow_ref_path, exc)
 
             try:
                 companion_resolved = companion_arrow.resolve()
@@ -574,13 +583,13 @@ class BatonManager(HandoverManager):
                 ):
                     companion_resolved.unlink(missing_ok=True)
             except (ValueError, OSError) as exc:
-                logger.warning("Failed to delete companion arrow %s: %s", companion_arrow, exc)
+                logger.warning("Failed to delete legacy companion arrow %s: %s", companion_arrow, exc)
 
             with _BATON_LOCK:
                 for code in codes:
                     _IN_MEMORY_BATONS.pop(code, None)
 
-        # Sweep orphaned *.arrow files past TTL with no pointer .json
+        # Sweep orphaned legacy *.arrow files past TTL with no pointer .json
         for arrow_file in list(self.baton_dir.glob("*.arrow")):
             try:
                 resolved_arrow = arrow_file.resolve()
@@ -597,7 +606,6 @@ class BatonManager(HandoverManager):
             except (ValueError, OSError) as exc:
                 logger.warning("Failed to sweep orphan arrow file %s: %s", arrow_file, exc)
 
-        # Evict expired entries from in-memory baton cache
         with _BATON_LOCK:
             stale_codes = [
                 cached_code
@@ -623,10 +631,10 @@ class BatonManager(HandoverManager):
         trace_id: Optional[str] = None,
     ) -> str:
         """
-        Capture task execution state directly to Columnar v2 Arrow file at baton_path.
-        Maintains write-through disk guarantee and populates RAM cache.
+        Capture task execution state into a single unified atomic JSON v2 file
+        at ``baton_path`` and populate the process-local RAM cache.
         """
-        from aja.runtime.baton_state import build_baton_buffer, write_baton_v2
+        from aja.observability.telemetry import get_trace_id
         from aja.runtime.replay_guards import derive_baton_code
 
         task_id = str(task_data.get("id") or task_data.get("task_id") or "1")
@@ -639,7 +647,6 @@ class BatonManager(HandoverManager):
             if k not in ("objective", "run_id", "history", "metadata") and k not in metadata:
                 metadata[k] = v
 
-        from aja.observability.telemetry import get_trace_id
         metadata["trace_id"] = trace_id or metadata.get("trace_id") or get_trace_id()
         metadata["run_id"] = task_run_id
 
@@ -650,24 +657,14 @@ class BatonManager(HandoverManager):
             "metadata": metadata,
         }
 
-        # Write-through to disk
-        write_baton_v2(baton_path, state)
-        buffer = build_baton_buffer(state)
-
-        # Store in RAM cache
-        _cache_baton(code, buffer)
-
-        # Write JSON descriptor alongside .arrow file
-        desc_path = baton_path.with_suffix(".json")
-        baton_meta = {
+        envelope = {
             "code": code,
             "timestamp": time.time(),
             "ttl": 3600,
-            "arrow_ref": str(baton_path.resolve()),
         }
-        with desc_path.open("w", encoding="utf-8") as f:
-            json.dump(baton_meta, f)
-
+        doc = build_baton_dict(state, extra=envelope)
+        atomic_write_json(baton_path, doc)
+        _cache_baton(code, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
         return code
 
     def update_task(
@@ -676,24 +673,15 @@ class BatonManager(HandoverManager):
         updates: Dict[str, Any],
     ) -> Any:
         """
-        Update an existing Columnar v2 task baton with mmap=False, write-through to disk,
-        and update RAM cache.
+        Update an existing unified JSON v2 task baton atomically and refresh the RAM cache.
         """
-        from aja.runtime.baton_state import read_baton, write_baton_v2, build_baton_buffer
         state_obj = read_baton(baton_path, mmap=False)
         updated_state = state_obj.with_updates(updates)
-        write_baton_v2(baton_path, updated_state.to_state())
+        envelope = updated_state.envelope if hasattr(updated_state, "envelope") else {}
+        doc = build_baton_dict(updated_state.to_state(), extra=envelope)
+        atomic_write_json(baton_path, doc)
 
-        buffer = build_baton_buffer(updated_state.to_state())
-        desc_path = baton_path.with_suffix(".json")
-        if desc_path.exists():
-            try:
-                with desc_path.open("r", encoding="utf-8") as f:
-                    meta = json.load(f)
-                code = meta.get("code")
-                if code:
-                    _cache_baton(code, buffer)
-            except Exception as exc:
-                logger.debug("Failed to refresh baton RAM cache from %s: %s", desc_path, exc)
+        code = doc.get("code")
+        if isinstance(code, str) and code:
+            _cache_baton(code, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
         return updated_state
-

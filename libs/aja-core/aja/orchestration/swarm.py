@@ -34,18 +34,20 @@ def append_baton_history(baton_data, stage, message):
     baton_data["updated_at"] = now_iso()
 
 def write_baton(path: Path, baton_data):
-    from aja.runtime.baton_state import write_baton_v2, build_baton_buffer
-    state = baton_data.to_state() if hasattr(baton_data, "to_state") else dict(baton_data)
-    write_baton_v2(path, state)
-    desc_path = path.with_suffix(".json")
-    if desc_path.exists():
+    from aja.runtime.baton_state import atomic_write_json, build_baton_dict
+
+    if hasattr(baton_data, "to_state"):
+        envelope = baton_data.envelope if hasattr(baton_data, "envelope") else {}
+        doc = build_baton_dict(baton_data.to_state(), extra=envelope)
+    else:
+        doc = build_baton_dict(dict(baton_data))
+    atomic_write_json(path, doc)
+
+    code = doc.get("code")
+    if isinstance(code, str) and code:
         try:
-            with desc_path.open("r", encoding="utf-8") as f:
-                meta = json.load(f)
-            code = meta.get("code")
-            if code:
-                from aja.runtime.handover import _cache_baton
-                _cache_baton(code, build_baton_buffer(state))
+            from aja.runtime.handover import _cache_baton
+            _cache_baton(code, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
         except Exception:
             pass
 
@@ -340,7 +342,7 @@ class SwarmEngine:
             task_id = str(task["id"])
             task_worker_id = f"worker-{task_id}"
             logger.info("Dispatching Worker %s: %s", task_worker_id, redact_secrets(str(task['task'])))
-            baton_id = f"baton_{task_worker_id}_{task_id}.arrow"
+            baton_id = f"baton_{task_worker_id}_{task_id}.json"
             baton_path = self.baton_dir / baton_id
             
             from aja.runtime.replay_guards import derive_session_id, derive_trace_id

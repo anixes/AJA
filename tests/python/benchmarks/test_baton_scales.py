@@ -105,11 +105,11 @@ def test_baton_v1_vs_v2_scale_table(tmp_path, monkeypatch):
     manager = _fresh_manager(tmp_path)
     monkeypatch.delenv("AJA_BATON_SCHEMA", raising=False)
     code = manager.capture("corrupt scale", {"run_id": "cs", "history": _make_history(100), "metadata": {}})
-    arrow_path = manager.baton_dir / f"baton_{code}.arrow"
-    data = arrow_path.read_bytes()
-    arrow_path.write_bytes(data[: len(data) // 2])
+    baton_path = manager.baton_dir / f"baton_{code}.json"
+    data = baton_path.read_bytes()
+    baton_path.write_bytes(data[: len(data) // 2])
     with pytest.raises(BatonCorruptionError):
-        read_baton(arrow_path)
+        read_baton(baton_path)
 
 
 def test_baton_lazy_turn_access_at_scale(tmp_path, monkeypatch):

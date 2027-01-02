@@ -1,6 +1,6 @@
 """
-Columnar Baton Schema v2 tests:
-- lazy per-turn columnar history (no full JSON parse on pickup)
+Unified Atomic JSON Baton Schema v2 tests:
+- per-turn access and exact legacy dict shape equivalence
 - legacy v1 read compatibility
 - AJA_BATON_SCHEMA env gating
 - corruption detection (BatonCorruptionError)
@@ -10,7 +10,6 @@ Columnar Baton Schema v2 tests:
 import json
 import time
 
-import pyarrow as pa
 import pytest
 
 from aja.runtime.baton_state import (
@@ -18,7 +17,6 @@ from aja.runtime.baton_state import (
     BatonCorruptionError,
     ColumnarBatonState,
     LegacyJSONState,
-    baton_v2_schema,
     read_baton,
     write_baton_v2,
 )
@@ -60,7 +58,7 @@ def test_v2_round_trip(manager, monkeypatch):
         assert turn["content"] == expected["content"]
         assert isinstance(turn["ts"], float)
 
-    # Cold disk path (mmap) after cache clear
+    # Cold disk path after cache clear
     manager.clear_memory_cache()
     cold = manager.pickup(code)
     assert isinstance(cold, ColumnarBatonState)
@@ -75,7 +73,6 @@ def test_to_state_legacy_shape_equivalence(manager, monkeypatch):
     code = _capture_default(manager, monkeypatch)
     state = manager.pickup(code)
 
-    # Dict-index compat surface used by consumers
     assert state["objective"] == "Columnar mission objective"
     assert state["run_id"] == "v2-run-1"
     assert state["metadata"]["trace_id"] == "trace-v2-1"
@@ -87,29 +84,24 @@ def test_to_state_legacy_shape_equivalence(manager, monkeypatch):
     assert legacy["metadata"]["trace_id"] == "trace-v2-1"
 
 
-def test_v1_file_still_readable(manager, tmp_path, monkeypatch):
-    """A baton written with the old 4-column schema is pickup-compatible."""
+def test_v1_file_still_readable(manager, monkeypatch):
+    """A baton written without schema_version is pickup-compatible as v1."""
     monkeypatch.delenv("AJA_BATON_SCHEMA", raising=False)
     code = "V1AA01"
-    arrow_path = manager.baton_dir / f"baton_{code}.arrow"
+    baton_path = manager.baton_dir / f"baton_{code}.json"
     history = [{"role": "user", "content": "legacy hello"}]
-    schema = pa.schema([
-        ("objective", pa.string()),
-        ("run_id", pa.string()),
-        ("history_json", pa.string()),
-        ("metadata_json", pa.string()),
-    ])
-    batch = pa.RecordBatch.from_arrays([
-        pa.array(["Legacy objective"], type=pa.string()),
-        pa.array(["v1-run"], type=pa.string()),
-        pa.array([json.dumps(history)], type=pa.string()),
-        pa.array([json.dumps({"trace_id": "trace-v1"})], type=pa.string()),
-    ], schema=schema)
-    with pa.OSFile(str(arrow_path), "wb") as sink:
-        with pa.ipc.new_file(sink, schema) as writer:
-            writer.write_batch(batch)
-    meta_path = manager.baton_dir / f"baton_{code}.json"
-    meta_path.write_text(json.dumps({"code": code, "arrow_ref": str(arrow_path)}))
+    baton_path.write_text(
+        json.dumps(
+            {
+                "code": code,
+                "objective": "Legacy objective",
+                "run_id": "v1-run",
+                "history": history,
+                "metadata": {"trace_id": "trace-v1"},
+            }
+        ),
+        encoding="utf-8",
+    )
 
     state = manager.pickup(code)
     assert isinstance(state, LegacyJSONState)
@@ -127,24 +119,23 @@ def test_env_schema_1_produces_v1_file(manager, monkeypatch):
         {"run_id": "force-v1", "history": [{"role": "user", "content": "x"}], "metadata": {}},
         trace_id="trace-f1",
     )
-    with pa.memory_map(str(manager.baton_dir / f"baton_{code}.arrow"), mode="r") as src:
-        names = pa.ipc.open_file(src).read_all().schema.names
-    assert "schema_version" not in names
-    assert "hist_role" not in names
-    assert "history_json" in names
+    raw = json.loads((manager.baton_dir / f"baton_{code}.json").read_text(encoding="utf-8"))
+    assert raw["schema_version"] == 1
+    assert "created_at" not in raw
+    assert "history" in raw
 
 
-def test_truncated_arrow_raises_corruption(manager, monkeypatch):
+def test_truncated_baton_raises_corruption(manager, monkeypatch):
     code = _capture_default(manager, monkeypatch)
     manager.clear_memory_cache()
-    arrow_path = manager.baton_dir / f"baton_{code}.arrow"
-    data = arrow_path.read_bytes()
-    arrow_path.write_bytes(data[: len(data) // 2])
+    baton_path = manager.baton_dir / f"baton_{code}.json"
+    data = baton_path.read_bytes()
+    baton_path.write_bytes(data[: len(data) // 2])
 
     with pytest.raises(BatonCorruptionError):
         manager.pickup(code)
     with pytest.raises(BatonCorruptionError):
-        read_baton(arrow_path)
+        read_baton(baton_path)
 
 
 def test_large_history_pickup_latency(manager, monkeypatch):
@@ -167,24 +158,21 @@ def test_large_history_pickup_latency(manager, monkeypatch):
     assert isinstance(state, ColumnarBatonState)
     assert len(state) == 5000
     assert state.turn(4999)["content"] == "turn 4999 payload"
-    # Budget is <50ms; generous CI ceiling at 5x to avoid flakiness.
     assert elapsed < 0.25, f"pickup took {elapsed*1000:.1f}ms (budget 250ms)"
 
 
 def test_write_baton_v2_direct(tmp_path):
-    path = tmp_path / "direct.arrow"
-    write_baton_v2(path, {
-        "objective": "direct",
-        "run_id": "d1",
-        "history": [{"role": "user", "content": "hey"}],
-        "metadata": {"trace_id": "t9"},
-    })
+    path = tmp_path / "direct.json"
+    write_baton_v2(
+        path,
+        {
+            "objective": "direct",
+            "run_id": "d1",
+            "history": [{"role": "user", "content": "hey"}],
+            "metadata": {"trace_id": "t9"},
+        },
+    )
     state = read_baton(path)
     assert isinstance(state, ColumnarBatonState)
     assert state.trace_id == "t9"
-    assert tuple(baton_v2_schema().names)[:4] == (
-        "objective",
-        "run_id",
-        "history_json",
-        "metadata_json",
-    )
+    assert state.schema_version == 2
