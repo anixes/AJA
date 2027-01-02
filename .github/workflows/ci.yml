@@ -54,7 +54,7 @@ jobs:
           cache: "pip"
 
       - name: Install minimal dependencies
-        run: pip install pytest pytest-timeout anyio pydantic python-dotenv filelock lancedb pyarrow openai aiohttp platformdirs ruff
+        run: pip install pytest pytest-timeout anyio pydantic python-dotenv filelock numpy openai aiohttp platformdirs ruff
 
       - name: Ruff critical lint gate
         run: ruff check --select F,B,C4,E7,SIM --ignore F401,B008,SIM108 libs/aja-core packages/aja-copilot/src

@@ -254,13 +254,17 @@ class UnifiedGateway:
         ])
         return "\n".join(lines)
 
-    async def initialize(self, semantic_db_path: str = str(DATA_DIR / "memory.lancedb")):
-        """Ensures the LanceDB semantic store directory exists."""
+    async def initialize(self, semantic_db_path: Optional[str] = None):
+        """Ensures the SQLite semantic store parent directory exists."""
+        from aja.memory.sqlite_store import DEFAULT_DB_FILENAME
+
+        target = Path(semantic_db_path) if semantic_db_path else (DATA_DIR / DEFAULT_DB_FILENAME)
         try:
-            await asyncio.to_thread(Path(semantic_db_path).mkdir, parents=True, exist_ok=True)
-            logger.info("AJA: Semantic Memory directory ready at %s", semantic_db_path)
+            parent_dir = target.parent if target.suffix.lower() in (".db", ".sqlite", ".sqlite3") else target
+            await asyncio.to_thread(parent_dir.mkdir, parents=True, exist_ok=True)
+            logger.info("AJA: Semantic Memory ready at %s", target)
         except Exception as e:
-            logger.warning("AJA: Semantic memory directory init skipped (%s).", e)
+            logger.warning("AJA: Semantic memory init skipped (%s).", e)
 
     def capture_state(self) -> Dict[str, Any]:
         """Serializes the current AJA orchestrator state for handover."""

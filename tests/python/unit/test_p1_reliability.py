@@ -218,9 +218,9 @@ def test_maintenance_cycle_order_and_tables(monkeypatch):
     )
 
     class FakeMgr:
-        def compact_table(self, name):
-            compacted_tables.append(name)
-            return True
+        def maintenance(self):
+            compacted_tables.append("sqlite_maintenance")
+            return {"checkpoint": "ok"}
 
     async def fake_run_reflection():
         call_order.append("reflection")
@@ -249,7 +249,7 @@ def test_maintenance_cycle_order_and_tables(monkeypatch):
 
     maint_mod.run_maintenance_cycle(mem=fake_mem)
 
-    assert "aja_territory_knowledge" in compacted_tables
+    assert "sqlite_maintenance" in compacted_tables
     assert call_order.index("reflection") < call_order.index("baton_cleanup")
     assert "handover_cleanup" in call_order
     assert "territory_scan" in call_order
@@ -474,11 +474,9 @@ def test_obsidian_store_populated_vector_search_and_category_parent_dir(tmp_path
     (vdir / "loose.md").write_text("Loose note about zeppelin dirigibles", encoding="utf-8")
     nid = store.record_memory(content="Unrelated baking recipe", tags=["baking"])
 
-    fake_tbl = MagicMock()
-    fake_tbl.count_rows.return_value = 1
     fake_db = MagicMock()
     fake_db.list_tables.return_value = SimpleNamespace(tables=["vault_multimodal_memory"])
-    fake_db.open_table.return_value = fake_tbl
+    fake_db.count_rows.return_value = 1
     monkeypatch.setattr(manager_mod, "get_memory_manager", lambda: SimpleNamespace(db=fake_db))
     fake_emb = MagicMock()
     fake_emb.embed_query.return_value = [0.1] * 1024

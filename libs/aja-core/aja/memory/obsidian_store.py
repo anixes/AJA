@@ -801,8 +801,7 @@ class ObsidianVaultStore:
                 mgr = get_memory_manager()
                 if "vault_multimodal_memory" in list_tables_defensive(mgr.db):
                     mm = MultimodalVectorMemory(db=mgr.db)
-                    tbl = mm.db.open_table(mm.table_name)
-                    row_count = tbl.count_rows() if hasattr(tbl, "count_rows") else len(tbl)
+                    row_count = mgr.db.count_rows(mm.table_name)
                     if row_count > 0:
                         emb_svc = get_embedding_service(model_name="bge-m3")
                         q_vec = emb_svc.embed_query(query_clean)

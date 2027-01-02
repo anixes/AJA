@@ -39,6 +39,21 @@ class _FakeDB:
     def open_table(self, name: str) -> _FakeTable:
         return _FakeTable(self._tables.setdefault(name, []))
 
+    def execute(self, sql: str, params=()) -> None:
+        if "INTO aja_runtime_events" in sql and params and len(params) >= 8:
+            self._tables.setdefault("aja_runtime_events", []).append(
+                {
+                    "event_id": params[0],
+                    "kind": params[1],
+                    "target": params[2],
+                    "status": params[3],
+                    "message": params[4],
+                    "command": params[5],
+                    "metadata_json": params[6],
+                    "timestamp": params[7],
+                }
+            )
+
 
 class FakeMemory:
     """In-memory stand-in for AJAMemory covering Phase 2 contracts."""
@@ -910,9 +925,11 @@ def test_schedule_strict_validation_snooze_and_mission_deny_note(env):
 
 
 def test_phase2_real_lancedb_integration(tmp_path, monkeypatch):
-    """Exercise Phase 2 endpoints against a real LanceDB-backed AJAMemory."""
+    """Exercise Phase 2 endpoints against a real SQLite-backed AJAMemory."""
+    monkeypatch.setattr("aja.runtime.mission_journal.DATA_DIR", tmp_path)
+    monkeypatch.setattr("aja.runtime.scheduler_journal.DATA_DIR", tmp_path)
     monkeypatch.setattr(secretary_mod, "_embedded_vector", lambda text, meta: [0.0] * 384)
-    real_mem = secretary_mod.AJAMemory(db_path=str(tmp_path / "lancedb"))
+    real_mem = secretary_mod.AJAMemory(db_path=str(tmp_path / "aja.db"))
     real_vault = ObsidianVaultStore(vault_path=tmp_path / "real_vault")
     real_sched = CronScheduler(store=real_mem, event_sink=_FakeEventSink(real_mem))
 
@@ -949,21 +966,23 @@ def test_phase2_real_lancedb_integration(tmp_path, monkeypatch):
             "expires_at": future_iso,
         }
     )
-    real_mem.db.open_table("aja_missions").add(
+    real_mem.db.executemany(
+        "INSERT INTO aja_missions (mission_id, goal, status, priority, assigned_worker, result_summary, metadata_json, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            {
-                "mission_id": f"M-{i:02d}",
-                "goal": f"Real mission {i}",
-                "status": "AWAITING_APPROVAL" if i == 0 else "ACTIVE",
-                "priority": i,
-                "assigned_worker": "worker-real",
-                "result_summary": "",
-                "metadata_json": json.dumps({"approval_expires_at": future_iso}),
-                "created_at": now_iso,
-                "updated_at": now_iso,
-            }
+            (
+                f"M-{i:02d}",
+                f"Real mission {i}",
+                "AWAITING_APPROVAL" if i == 0 else "ACTIVE",
+                i,
+                "worker-real",
+                "",
+                json.dumps({"approval_expires_at": future_iso}),
+                now_iso,
+                now_iso,
+            )
             for i in range(12)
-        ]
+        ],
     )
 
     bridge.app.state.vault_store = real_vault

@@ -298,10 +298,10 @@ def test_phase5_conftest_guards(monkeypatch):
     monkeypatch.delitem(sys.modules, "aja.memory.manager", raising=False)
     monkeypatch.delitem(sys.modules, "aja.memory.experience_store", raising=False)
     monkeypatch.delitem(sys.modules, "aja.memory.failure_memory", raising=False)
-    monkeypatch.delitem(sys.modules, "lancedb.background_loop", raising=False)
+    monkeypatch.delitem(sys.modules, "aja.memory.sqlite_store", raising=False)
 
-    # 1. Run teardown with LanceDB modules absent: must not import them.
-    fn = conftest_mod._reset_lancedb_singletons_session.__wrapped__
+    # 1. Run teardown with SQLite modules absent: must not import them.
+    fn = conftest_mod._reset_sqlite_singletons_session.__wrapped__
     gen = fn()
     next(gen)
     with pytest.raises(StopIteration):
@@ -311,30 +311,17 @@ def test_phase5_conftest_guards(monkeypatch):
     assert "aja.memory.manager" not in sys.modules
     assert "aja.memory.experience_store" not in sys.modules
     assert "aja.memory.failure_memory" not in sys.modules
-    assert "lancedb.background_loop" not in sys.modules
+    assert "aja.memory.sqlite_store" not in sys.modules
 
-    # 2. Exercise the real LOOP shutdown branch against a disposable fake loop/thread
-    # so the live pytest session's lancedb.background_loop.LOOP stays open.
-    fake_loop = asyncio.new_event_loop()
-    started = threading.Event()
-
-    def _run_fake_loop():
-        asyncio.set_event_loop(fake_loop)
-        fake_loop.call_soon(started.set)
-        fake_loop.run_forever()
-
-    fake_thread = threading.Thread(target=_run_fake_loop, daemon=True)
-    fake_thread.start()
-    assert started.wait(timeout=2.0)
-
-    fake_bg_mod = types.ModuleType("lancedb.background_loop")
-    fake_bg_mod.LOOP = types.SimpleNamespace(loop=fake_loop, thread=fake_thread)
-    monkeypatch.setitem(sys.modules, "lancedb.background_loop", fake_bg_mod)
+    # 2. When aja.memory.sqlite_store IS loaded, teardown invokes reset_sqlite_connections.
+    called = []
+    fake_store_mod = types.ModuleType("aja.memory.sqlite_store")
+    fake_store_mod.reset_sqlite_connections = lambda: called.append(True)
+    monkeypatch.setitem(sys.modules, "aja.memory.sqlite_store", fake_store_mod)
 
     gen2 = fn()
     next(gen2)
     with pytest.raises(StopIteration):
         next(gen2)
 
-    assert not fake_thread.is_alive()
-    assert fake_loop.is_closed()
+    assert called == [True]

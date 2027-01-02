@@ -174,33 +174,37 @@ def _event_summary(event: dict) -> str:
     return f"{tool} ({status})"
 
 
-def _time_recall_lancedb(cutoff: datetime) -> list[dict]:
-    """Primary path: queries the LanceDB ``aja_runtime_events`` table for
-    recall-relevant events within the window. Raises on any failure so the
-    caller can fall back to the JSONL scan. Blocking; callers offload."""
+def _time_recall_sqlite(cutoff: datetime) -> list[dict]:
+    """Primary path: queries SQLite ``aja_runtime_events`` for recall-relevant
+    events within the window. Raises on any failure so the caller can fall back
+    to the JSONL scan. Blocking; callers offload."""
     from aja.memory.secretary import get_aja_memory
 
     memory = get_aja_memory()
-    table = memory.db.open_table("aja_runtime_events")
-    where_clause = "kind IN ('TOOL_COMPLETED', 'MISSION_COMPLETED')"
     window = 1000
-    total = table.count_rows(filter=where_clause)
-    if total <= 0:
+    raw_rows = memory.db.fetchall(
+        """
+        SELECT kind, target, status, metadata_json, timestamp
+        FROM aja_runtime_events
+        WHERE kind IN ('TOOL_COMPLETED', 'MISSION_COMPLETED')
+        ORDER BY rowid DESC
+        LIMIT ?
+        """,
+        (window,),
+    )
+    if not raw_rows:
         return []
-    query = table.search().where(where_clause)
-    if total > window:
-        query = query.offset(total - window)
-    rows = query.limit(window).to_list()
 
     hits = []
-    for row in rows:
-        if row.get("kind") not in _RECALL_EVENT_TYPES:
+    for row in raw_rows:
+        kind = row["kind"]
+        if kind not in _RECALL_EVENT_TYPES:
             continue
-        ts = _parse_event_timestamp(row.get("timestamp"))
+        ts = _parse_event_timestamp(row["timestamp"])
         if ts is None or ts < cutoff:
             continue
         event = {}
-        raw_meta = row.get("metadata_json")
+        raw_meta = row["metadata_json"]
         if raw_meta:
             try:
                 event = json.loads(raw_meta)
@@ -208,13 +212,13 @@ def _time_recall_lancedb(cutoff: datetime) -> list[dict]:
                 event = {}
         if not isinstance(event, dict) or not event:
             event = {
-                "tool": row.get("target", ""),
-                "success": row.get("status") != "failed",
+                "tool": row["target"] or "",
+                "success": row["status"] != "failed",
             }
-        event.setdefault("event_type", row.get("kind"))
+        event.setdefault("event_type", kind)
         hits.append({
-            "event_type": row.get("kind"),
-            "timestamp": row.get("timestamp", ""),
+            "event_type": kind,
+            "timestamp": row["timestamp"] or "",
             "summary": _event_summary(event),
             "_sort_ts": ts,
         })
@@ -263,24 +267,25 @@ def _time_recall_journal_scan(cutoff: datetime, journal_dir=None) -> list[dict]:
     return hits
 
 
-def _lancedb_events_may_be_fresh(cutoff: datetime) -> bool:
-    """Fast mtime pre-check so stale or missing aja_runtime_events.lance avoids importing/scanning LanceDB."""
+def _sqlite_events_may_be_fresh(cutoff: datetime) -> bool:
+    """Fast mtime pre-check so stale or missing aja.db avoids opening SQLite."""
     sec = sys.modules.get("aja.memory.secretary")
     if sec is not None and getattr(sec, "_instance", None) is not None:
         return True
     try:
         from aja.config import DATA_DIR
+        from aja.memory.sqlite_store import DEFAULT_DB_FILENAME
 
-        table_dir = Path(DATA_DIR) / "lancedb" / "aja_runtime_events.lance"
+        db_file = Path(DATA_DIR) / DEFAULT_DB_FILENAME
     except Exception:
         return False
-    if not table_dir.is_dir():
+    if not db_file.is_file():
         return False
     try:
-        latest_mtime = table_dir.stat().st_mtime
-        versions_dir = table_dir / "_versions"
-        if versions_dir.is_dir():
-            latest_mtime = max(latest_mtime, versions_dir.stat().st_mtime)
+        latest_mtime = db_file.stat().st_mtime
+        wal_file = Path(f"{db_file}-wal")
+        if wal_file.is_file():
+            latest_mtime = max(latest_mtime, wal_file.stat().st_mtime)
         return datetime.fromtimestamp(latest_mtime, tz=timezone.utc) >= (
             cutoff - timedelta(minutes=5)
         )
@@ -291,23 +296,21 @@ def _lancedb_events_may_be_fresh(cutoff: datetime) -> bool:
 def time_recall(hours_back: int = 24, journal_dir=None) -> list[dict]:
     """Returns recall-relevant runtime events (TOOL_COMPLETED/MISSION_COMPLETED
     within the last N hours) as [{event_type, timestamp, summary}] sorted
-    newest-first. Primary source is the LanceDB ``aja_runtime_events`` table;
-    falls back to a JSONL mission-journal scan when the table is missing,
-    empty, stale, or the query fails. Blocking; callers offload.
+    newest-first. Primary source is SQLite ``aja_runtime_events``; falls back
+    to a JSONL mission-journal scan when the DB is missing, empty, stale, or
+    the query fails. Blocking; callers offload.
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours_back)
 
-    # An explicitly-passed journal_dir signals intent to scan that journal
-    # (test harnesses, targeted tooling) — honor it as the primary source.
     if journal_dir is not None:
         hits = _time_recall_journal_scan(cutoff, journal_dir)
     else:
         hits = []
-        if _lancedb_events_may_be_fresh(cutoff):
+        if _sqlite_events_may_be_fresh(cutoff):
             try:
-                hits = _time_recall_lancedb(cutoff)
+                hits = _time_recall_sqlite(cutoff)
             except Exception as e:
-                logger.debug("time_recall LanceDB path unavailable (%s); using JSONL scan", e)
+                logger.debug("time_recall SQLite path unavailable (%s); using JSONL scan", e)
                 hits = []
         if not hits:
             hits = _time_recall_journal_scan(cutoff, journal_dir)

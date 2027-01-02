@@ -45,8 +45,10 @@ AUTH_HEADER = {"Authorization": f"Bearer {TEST_TOKEN}"}
 
 
 @pytest.fixture()
-def memory(tmp_path):
-    return AJAMemory(db_path=str(tmp_path / "lancedb"))
+def memory(tmp_path, monkeypatch):
+    monkeypatch.setattr("aja.runtime.mission_journal.DATA_DIR", tmp_path)
+    monkeypatch.setattr("aja.runtime.scheduler_journal.DATA_DIR", tmp_path)
+    return AJAMemory(db_path=tmp_path / "aja.db")
 
 
 @pytest.fixture()
@@ -367,22 +369,25 @@ def test_malformed_json_and_non_object_return_400(client):
 
 
 def test_get_runtime_events_returns_newest_beyond_window(memory):
-    table = memory.db.open_table("aja_runtime_events")
     base = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
     rows = [
-        {
-            "event_id": f"ev-{i:03d}",
-            "kind": "INFO",
-            "target": "test",
-            "status": "success",
-            "message": f"msg-{i}",
-            "command": "",
-            "metadata_json": json.dumps({"seq": i}),
-            "timestamp": (base + timedelta(seconds=i)).isoformat(),
-        }
+        (
+            f"ev-{i:03d}",
+            "INFO",
+            "test",
+            "success",
+            f"msg-{i}",
+            "",
+            json.dumps({"seq": i}),
+            (base + timedelta(seconds=i)).isoformat(),
+        )
         for i in range(230)
     ]
-    table.add(rows)
+    memory.db.executemany(
+        "INSERT INTO aja_runtime_events (event_id, kind, target, status, message, command, metadata_json, timestamp) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
 
     newest = memory.get_runtime_events(limit=5)
     assert len(newest) == 5
@@ -816,22 +821,23 @@ def test_cloudflare_access_verifier_throttles_unknown_kid_refreshes():
 
 def test_list_approval_audit_returns_newest_beyond_window(memory):
     aid = memory.create_approval({"approval_id": "appr-audit-big", "command": "ls"})
-    table = memory.db.open_table("aja_runtime_events")
     base = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
-    table.add(
+    memory.db.executemany(
+        "INSERT INTO aja_runtime_events (event_id, kind, target, status, message, command, metadata_json, timestamp) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            {
-                "event_id": f"au-{i:03d}",
-                "kind": "approval_audit",
-                "target": aid,
-                "status": "success",
-                "message": "",
-                "command": "",
-                "metadata_json": json.dumps({"seq": i}),
-                "timestamp": (base + timedelta(seconds=i)).isoformat(),
-            }
+            (
+                f"au-{i:03d}",
+                "approval_audit",
+                aid,
+                "success",
+                "",
+                "",
+                json.dumps({"seq": i}),
+                (base + timedelta(seconds=i)).isoformat(),
+            )
             for i in range(250)
-        ]
+        ],
     )
     newest = memory.list_approval_audit(aid, limit=5)
     assert [r["metadata"]["seq"] for r in newest] == [249, 248, 247, 246, 245]

@@ -12,7 +12,7 @@ Import-time purity contract: module scope imports ONLY the standard library
 plus ``aja.core.events`` / ``aja.messaging.envelope`` (both stdlib-pure).
 Every AJA subsystem (recall, scheduler, approvals, direct_loop) is resolved
 lazily inside methods or injected by the caller, so a full mocked turn runs
-without importing lancedb / aja.config / aja.api.bridge.
+without importing sqlite_store / aja.config / aja.api.bridge.
 """
 from __future__ import annotations
 
@@ -1387,12 +1387,6 @@ class ConversationCore:
                 logger.debug("Embedding service unavailable for turn indexing: %s", e)
                 return
 
-            try:
-                table = vm.db.open_table(vm.table_name)
-            except Exception as e:
-                logger.debug("Failed opening vector table '%s': %s", vm.table_name, e)
-                return
-
             now_iso = datetime.now(timezone.utc).isoformat()
             for role, content, turn_id in to_index:
                 if turn_id in self._indexed_turn_ids:
@@ -1400,9 +1394,7 @@ class ConversationCore:
 
                 # Tier 2 persistent deduplication check
                 try:
-                    escaped_tid = str(turn_id).replace("'", "''")
-                    existing = table.search().where(f"metadata LIKE '%\"{escaped_tid}\"%'").limit(1).to_list()
-                    if existing:
+                    if vm.has_metadata_token(str(turn_id)):
                         self._indexed_turn_ids.add(turn_id)
                         continue
                 except Exception:

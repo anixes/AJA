@@ -24,7 +24,7 @@ class RuntimeTaskStore(Protocol):
 
 class LanceRuntimeTaskStore:
     """
-    LanceDB-backed task store adapter.
+    SQLite-backed task store adapter (retains legacy class name for compatibility).
 
     Keeps the scheduler dependency pointed at a runtime contract instead of the
     concrete client memory implementation.

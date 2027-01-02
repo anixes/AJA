@@ -241,13 +241,12 @@ def test_time_recall_skips_stale_lancedb(tmp_path, monkeypatch):
     from aja.gateway import recall as rec
     import aja.config as cfg
 
-    lancedb_dir = tmp_path / "lancedb"
-    table_dir = lancedb_dir / "aja_runtime_events.lance"
-    table_dir.mkdir(parents=True)
+    db_file = tmp_path / "aja.db"
+    db_file.write_bytes(b"")
 
     # Set mtime to 10 days ago
     old_ts = (datetime.now(timezone.utc) - timedelta(days=10)).timestamp()
-    os.utime(table_dir, (old_ts, old_ts))
+    os.utime(db_file, (old_ts, old_ts))
 
     # Write a fresh JSONL journal event
     missions_dir = tmp_path / "missions"
@@ -266,8 +265,8 @@ def test_time_recall_skips_stale_lancedb(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         rec,
-        "_time_recall_lancedb",
-        lambda cutoff: (_ for _ in ()).throw(AssertionError("stale LanceDB should not be opened")),
+        "_time_recall_sqlite",
+        lambda cutoff: (_ for _ in ()).throw(AssertionError("stale SQLite DB should not be opened")),
     )
 
     hits = rec.time_recall(hours_back=24)

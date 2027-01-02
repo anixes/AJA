@@ -334,14 +334,13 @@ class TestCommandGuardHardeningRegressions:
         from unittest.mock import MagicMock, patch
         from aja.persistence import tools as tools_mod
 
-        fake_table = MagicMock()
         fake_mgr = MagicMock()
-        fake_mgr.get_table.return_value = fake_table
         guard = tools_mod.ToolGuard(run_id="r'1", tool_name="t", args={})
         with patch.object(tools_mod, "_manager", fake_mgr):
             guard.fail("boom")
-        where_clause = fake_table.update.call_args.kwargs["where"]
-        assert "r''1" in where_clause
+        sql, params = fake_mgr.db.execute.call_args.args
+        assert "WHERE execution_id = ?" in sql
+        assert params[2].startswith("r'1:")
 
     def test_stream_line_reducers_registered(self):
         from aja.runtime.event_schema import EVENT_SCHEMAS, REDUCERS

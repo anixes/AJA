@@ -100,9 +100,8 @@ def test_mission_projection_rebuild():
     assert row["status"] == "ACTIVE"
     assert row["goal"] == "Rebuild Projection"
     
-    # Delete from LanceDB directly to simulate database loss
-    table = mem.db.open_table("aja_missions")
-    table.delete(f"mission_id = '{mission_id}'")
+    # Delete from SQLite directly to simulate database loss
+    mem.db.execute("DELETE FROM aja_missions WHERE mission_id = ?", (mission_id,))
     assert mem.get_mission(mission_id) is None
     
     # Rebuild from journal!
@@ -115,8 +114,7 @@ def test_mission_projection_rebuild():
     assert rebuilt_row["goal"] == "Rebuild Projection"
     
     # Rebuild all
-    table = mem.db.open_table("aja_missions")
-    table.delete(f"mission_id = '{mission_id}'")
+    mem.db.execute("DELETE FROM aja_missions WHERE mission_id = ?", (mission_id,))
     assert mem.get_mission(mission_id) is None
     rebuild_all_mission_projections()
     assert mem.get_mission(mission_id) is not None
@@ -124,8 +122,7 @@ def test_mission_projection_rebuild():
     # Clean up
     if journal.journal_path.exists():
         journal.journal_path.unlink()
-    table = mem.db.open_table("aja_missions")
-    table.delete(f"mission_id = '{mission_id}'")
+    mem.db.execute("DELETE FROM aja_missions WHERE mission_id = ?", (mission_id,))
 
 def test_scheduler_journal_and_reducer():
     """
@@ -211,8 +208,7 @@ def test_scheduler_projection_rebuild():
     job_id = "TEST-JOB-888"
     
     # Ensure any leftovers are purged from database and journal
-    table = mem.db.open_table("aja_tasks")
-    table.delete(f"task_id = '{job_id}'")
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
     
     journal = SchedulerJournal()
     filtered = [e for e in journal.read_events() if e.get("job_id") != job_id]
@@ -237,9 +233,8 @@ def test_scheduler_projection_rebuild():
     assert row["status"] == "scheduled_paused"
     assert row["owner"] == "scheduler"
     
-    # Delete from LanceDB directly
-    table = mem.db.open_table("aja_tasks")
-    table.delete(f"task_id = '{job_id}'")
+    # Delete from SQLite directly
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
     assert mem.get_task(job_id) is None
     
     # Rebuild from journal!
@@ -259,7 +254,7 @@ def test_scheduler_projection_rebuild():
             f.write(json.dumps(ev) + "\n")
             
     # Remove from table
-    table.delete(f"task_id = '{job_id}'")
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
 
 def test_exploration_state_serialization():
     """

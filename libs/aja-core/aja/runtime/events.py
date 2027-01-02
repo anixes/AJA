@@ -103,7 +103,7 @@ class NullRuntimeEventSink:
 
 class LanceRuntimeEventSink:
     """
-    LanceDB-backed event sink.
+    SQLite-backed runtime event sink (retains legacy class name for compatibility).
 
     The import is lazy so runtime schedulers can depend on this contract without
     importing the client memory store at module import time.

@@ -1,8 +1,8 @@
 """
-System invariant checker for AJA's LanceDB projections.
+System invariant checker for AJA's SQLite projections.
 
 Validates structural correctness and business-rule constraints across all
-LanceDB tables. Run directly (`python invariants.py`) or call
+SQLite tables. Run directly (`python invariants.py`) or call
 `check_invariants()` from tests.
 
 Returns a list of violation strings. An empty list means all checks passed.
@@ -11,34 +11,17 @@ Returns a list of violation strings. An empty list means all checks passed.
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-import lancedb
-
-try:
-    from aja.memory.manager import list_tables_defensive
-except ImportError:
-    def list_tables_defensive(db: Any) -> list[str]:
-        try:
-            if hasattr(db, "list_tables"):
-                tables = db.list_tables()
-            elif hasattr(db, "table_names"):
-                tables = db.table_names()
-            else:
-                return []
-            if hasattr(tables, "tables"):
-                return list(tables.tables)
-            if isinstance(tables, (list, tuple, set)):
-                return list(tables)
-            return list(tables)
-        except Exception:
-            return []
+from aja.memory.manager import list_tables_defensive
+from aja.memory.sqlite_store import SQLiteStore
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-DB_PATH = os.path.join(".aja", "lancedb")
+DB_PATH = os.path.join(".aja", "aja.db")
 
 # Valid status values per table/column (mirrors the application constants).
 VALID_TASK_STATUSES = {
@@ -95,9 +78,20 @@ VALID_EVENT_STATUSES = {"success", "failed", "info", "INFO", "SUCCESS", "FAILED"
 # ---------------------------------------------------------------------------
 
 
-def _to_records(table) -> list[dict[str, Any]]:
-    """Convert a LanceDB table to a list of plain dicts."""
-    return table.to_arrow().to_pylist()
+def _to_records(conn, table_name: str | None = None) -> list[dict[str, Any]]:
+    """Convert a SQLite table to a list of plain dicts."""
+    if table_name is not None:
+        return [dict(r) for r in conn.fetchall(f"SELECT * FROM {table_name}")]
+    # Legacy callers passing a table object directly
+    if hasattr(conn, "to_arrow"):
+        return conn.to_arrow().to_pylist()
+    return []
+
+
+def _load_table_records(conn, table_name: str) -> list[dict[str, Any]]:
+    if hasattr(conn, "fetchall"):
+        return [dict(r) for r in conn.fetchall(f"SELECT * FROM {table_name}")]
+    return conn.open_table(table_name).to_arrow().to_pylist()
 
 
 def _check_status_column(
@@ -210,7 +204,7 @@ def _check_aja_tasks(conn, violations: list[str]) -> None:
     table_name = "aja_tasks"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -246,7 +240,7 @@ def _check_aja_missions(conn, violations: list[str]) -> None:
     table_name = "aja_missions"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -277,7 +271,7 @@ def _check_aja_approvals(conn, violations: list[str]) -> None:
     table_name = "aja_approvals"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -314,7 +308,7 @@ def _check_aja_workers(conn, violations: list[str]) -> None:
     table_name = "aja_workers"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -353,7 +347,7 @@ def _check_aja_communications(conn, violations: list[str]) -> None:
     table_name = "aja_communications"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -399,7 +393,7 @@ def _check_aja_runtime_events(conn, violations: list[str]) -> None:
     table_name = "aja_runtime_events"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -420,7 +414,7 @@ def _check_aja_territory_knowledge(conn, violations: list[str]) -> None:
     table_name = "aja_territory_knowledge"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records, "id", ["id", "path", "content"], table_name, violations
@@ -433,7 +427,7 @@ def _check_decision_logs(conn, violations: list[str]) -> None:
     table_name = "decision_logs"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -463,7 +457,7 @@ def _check_decision_rules(conn, violations: list[str]) -> None:
     table_name = "decision_rules"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -496,7 +490,7 @@ def _check_golden_tasks(conn, violations: list[str]) -> None:
     table_name = "golden_tasks"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -531,7 +525,7 @@ def _check_task_failures(conn, violations: list[str]) -> None:
     table_name = "task_failures"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -556,7 +550,7 @@ def _check_aja_skills(conn, violations: list[str]) -> None:
     table_name = "aja_skills"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -604,7 +598,7 @@ def _check_worker_registry(conn, violations: list[str]) -> None:
     table_name = "worker_registry"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -628,7 +622,7 @@ def _check_skill_step_checkpoints(conn, violations: list[str]) -> None:
     table_name = "skill_step_checkpoints"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -651,7 +645,7 @@ def _check_core_tasks(conn, violations: list[str]) -> None:
     table_name = "core_tasks"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -680,7 +674,7 @@ def _check_core_tool_executions(conn, violations: list[str]) -> None:
     table_name = "core_tool_executions"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -698,7 +692,7 @@ def _check_core_plans(conn, violations: list[str]) -> None:
     table_name = "core_plans"
     if table_name not in list_tables_defensive(conn):
         return
-    records = _to_records(conn.open_table(table_name))
+    records = _load_table_records(conn, table_name)
 
     _check_required_fields(
         records,
@@ -719,22 +713,25 @@ def _check_core_plans(conn, violations: list[str]) -> None:
 
 def check_invariants(db_path: Any = DB_PATH) -> list[str]:
     """
-    Connect to the AJA LanceDB store and run all invariant checks.
+    Connect to the AJA SQLite store and run all invariant checks.
 
     Returns a list of violation strings. An empty list means all checks passed.
     If the database does not exist yet, returns a single informational entry
     rather than raising an exception.
     """
     violations: list[str] = []
+    owns_conn = False
 
-    if isinstance(db_path, str):
-        if not os.path.exists(db_path):
-            return [f"Database path does not exist: {db_path!r} -- skipping checks."]
+    if isinstance(db_path, (str, Path)):
+        db_str = str(db_path)
+        if not os.path.exists(db_str):
+            return [f"Database path does not exist: {db_str!r} -- skipping checks."]
         try:
-            conn = lancedb.connect(db_path)
+            conn = SQLiteStore(db_str)
+            owns_conn = True
         except Exception as exc:
-            return [f"Failed to connect to LanceDB at {db_path!r}: {exc}"]
-    elif hasattr(db_path, "open_table") or hasattr(db_path, "list_tables"):
+            return [f"Failed to connect to SQLite at {db_str!r}: {exc}"]
+    elif hasattr(db_path, "fetchall") or hasattr(db_path, "open_table") or hasattr(db_path, "list_tables"):
         conn = db_path
     else:
         return [f"Invalid database argument: {type(db_path).__name__}"]
@@ -759,11 +756,15 @@ def check_invariants(db_path: Any = DB_PATH) -> list[str]:
         _check_core_plans,
     ]
 
-    for checker in checkers:
-        try:
-            checker(conn, violations)
-        except Exception as exc:
-            violations.append(f"[{checker.__name__}] unexpected error: {exc}")
+    try:
+        for checker in checkers:
+            try:
+                checker(conn, violations)
+            except Exception as exc:
+                violations.append(f"[{checker.__name__}] unexpected error: {exc}")
+    finally:
+        if owns_conn:
+            conn.close()
 
     return violations
 

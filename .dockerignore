@@ -16,6 +16,10 @@ logs/
 scratch/
 reports/
 *.lancedb/
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
 __pycache__/
 *.py[cod]
 dist/

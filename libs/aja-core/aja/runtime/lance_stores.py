@@ -1,4 +1,4 @@
-"""Lance-backed compatibility adapters for runtime persistence contracts."""
+"""SQLite-backed compatibility adapters for runtime persistence contracts."""
 
 from typing import Any, Dict, List, Optional
 
@@ -6,7 +6,7 @@ LEGACY_AJA_TABLE_PREFIX = "aja_"
 
 
 class LanceRuntimeStore:
-    """Adapter around the current Lance memory implementation."""
+    """Compatibility adapter around ``AJAMemory`` (now SQLite-backed)."""
 
     def __init__(self, memory: Any = None):
         if memory is None:

@@ -1,7 +1,7 @@
 """
 libs/aja-core/aja/memory/experience_store.py
 ============================================
-CoALA Episodic Experience Store backed by persistent LanceDB tables (core_experiences).
+CoALA Episodic Experience Store backed by persistent SQLite table (core_experiences).
 Preserves goal trajectories, action sequences, outcomes, rewards, and reflections
 with temporal decay scoring and embedding model verification.
 """
@@ -17,8 +17,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import pyarrow as pa
-from aja.memory.manager import get_lancedb_connection, list_tables_defensive
+from aja.memory.manager import list_tables_defensive
+from aja.memory.sqlite_store import (
+    DEFAULT_VECTOR_DIM,
+    SQLiteStore,
+    encode_vector,
+    get_sqlite_store,
+    row_to_dict,
+    vector_length,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,7 @@ except ImportError:
 
 class Experience:
     """Represents a discrete task execution experience."""
+
     def __init__(self, goal: str, plan: Any, result: Any, metrics: Any, timestamp: float):
         self.goal = goal
         self.plan = plan
@@ -49,16 +57,12 @@ class Experience:
 
 
 class ExperienceStore:
-    """
-    Persistent CoALA Experience Store.
-    Maintains an active in-memory cache for fast lookups and unit test safety,
-    while write-through persisting all records to LanceDB table 'core_experiences'.
-    """
+    """Persistent CoALA Experience Store backed by SQLite table ``core_experiences``."""
 
     def __init__(
         self,
         db_path: Optional[Union[str, Path]] = None,
-        db: Optional[Any] = None,
+        db: Optional[SQLiteStore] = None,
     ):
         self.store: List[Dict[str, Any]] = []
         self.learning_enabled: bool = True
@@ -66,7 +70,7 @@ class ExperienceStore:
         if db is not None:
             self.db = db
         else:
-            self.db = get_lancedb_connection(db_path)
+            self.db = get_sqlite_store(db_path)
 
         self.table_name = "core_experiences"
         self._embedding_service_instance = None
@@ -102,29 +106,10 @@ class ExperienceStore:
                 return int(self.embedding_service.get_dimension())
             except Exception:
                 pass
-        return 384
+        return DEFAULT_VECTOR_DIM
 
-    def _init_table(self):
-        existing = list_tables_defensive(self.db)
-        if self.table_name not in existing:
-            dim = self._get_dimension()
-            schema = pa.schema(
-                [
-                    ("experience_id", pa.string()),
-                    ("goal", pa.string()),
-                    ("action_sequence", pa.string()),
-                    ("outcome", pa.string()),
-                    ("success", pa.bool_()),
-                    ("reward", pa.float64()),
-                    ("reflection", pa.string()),
-                    ("timestamp", pa.float64()),
-                    ("created_at", pa.string()),
-                    ("embedding_model", pa.string()),
-                    ("metadata_json", pa.string()),
-                    ("vector", pa.list_(pa.float32(), dim)),
-                ]
-            )
-            self.db.create_table(self.table_name, schema=schema)
+    def _init_table(self) -> None:
+        self.db.ensure_table(self.table_name)
 
     def save(
         self,
@@ -139,9 +124,21 @@ class ExperienceStore:
             return ""
 
         exp_timestamp = time.time()
-        success = getattr(result, "success", False) if not isinstance(result, dict) else result.get("success", False)
-        error = getattr(result, "error", "") if not isinstance(result, dict) else result.get("error", "")
-        latency = getattr(metrics, "latency", 0.0) if not isinstance(metrics, dict) else metrics.get("latency", 0.0)
+        success = (
+            getattr(result, "success", False)
+            if not isinstance(result, dict)
+            else result.get("success", False)
+        )
+        error = (
+            getattr(result, "error", "")
+            if not isinstance(result, dict)
+            else result.get("error", "")
+        )
+        latency = (
+            getattr(metrics, "latency", 0.0)
+            if not isinstance(metrics, dict)
+            else metrics.get("latency", 0.0)
+        )
 
         if hasattr(plan, "to_dict"):
             try:
@@ -170,7 +167,9 @@ class ExperienceStore:
             if latency > 10.0:
                 reward = max(0.0, reward - 0.2)
 
-        eff_reflection = reflection or error or ("Task completed successfully" if success else "Task failed")
+        eff_reflection = reflection or error or (
+            "Task completed successfully" if success else "Task failed"
+        )
         outcome = "SUCCESS" if success else "FAILED"
         now_iso = datetime.now(timezone.utc).isoformat()
         exp_id = f"exp_{uuid.uuid4().hex[:12]}"
@@ -196,7 +195,6 @@ class ExperienceStore:
 
         try:
             self._init_table()
-            table = self.db.open_table(self.table_name)
             meta_json = json.dumps(
                 {
                     "latency": latency,
@@ -205,25 +203,33 @@ class ExperienceStore:
                     "metrics": metrics if isinstance(metrics, dict) else {},
                 }
             )
-            arrow_row = [
-                {
-                    "experience_id": exp_id,
-                    "goal": goal,
-                    "action_sequence": plan_str,
-                    "outcome": outcome,
-                    "success": bool(success),
-                    "reward": float(reward),
-                    "reflection": eff_reflection,
-                    "timestamp": float(exp_timestamp),
-                    "created_at": now_iso,
-                    "embedding_model": active_model,
-                    "metadata_json": meta_json,
-                    "vector": vector,
-                }
-            ]
-            table.add(arrow_row)
+            self.db.execute(
+                """
+                INSERT INTO core_experiences (
+                    experience_id, goal, action_sequence, outcome, success,
+                    reward, reflection, timestamp, created_at, embedding_model,
+                    metadata_json, vector, vector_dim
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    exp_id,
+                    goal,
+                    plan_str,
+                    outcome,
+                    int(bool(success)),
+                    float(reward),
+                    eff_reflection,
+                    float(exp_timestamp),
+                    now_iso,
+                    active_model,
+                    meta_json,
+                    encode_vector(vector),
+                    vector_length(vector),
+                ),
+            )
         except Exception as exc:
-            logger.warning("[ExperienceStore] Failed persisting to LanceDB: %s", exc)
+            logger.warning("[ExperienceStore] Failed persisting to SQLite: %s", exc)
 
         self._check_stability()
         return exp_id
@@ -251,7 +257,9 @@ class ExperienceStore:
             return False
 
     @classmethod
-    def _row_to_record(cls, row: Dict[str, Any], score: Optional[float] = None) -> Dict[str, Any]:
+    def _row_to_record(
+        cls, row: Dict[str, Any], score: Optional[float] = None
+    ) -> Dict[str, Any]:
         meta = cls._parse_metadata_json(row.get("metadata_json"))
         raw_latency = meta.get("latency", 0.0)
         try:
@@ -281,13 +289,15 @@ class ExperienceStore:
             rec["score"] = float(score)
         return rec
 
-    def _check_stability(self):
+    def _check_stability(self) -> None:
         if len(self.store) < 10:
             return
         recent = self.store[-10:]
         success_rate = sum(1 for r in recent if r.get("success", False)) / len(recent)
         if success_rate < 0.4:
-            logger.warning("[ExperienceStore] [STABILITY GUARD] Success rate dropped significantly. Disabling learning.")
+            logger.warning(
+                "[ExperienceStore] [STABILITY GUARD] Success rate dropped significantly. Disabling learning."
+            )
             self.learning_enabled = False
 
     def retrieve_similar(self, goal: str, top_k: int = 3) -> List[Dict]:
@@ -336,7 +346,9 @@ class ExperienceStore:
                     continue
 
                 sim = cosine_similarity(goal_emb, rec_emb)
-                elapsed_hours = max(0.0, (time.time() - record.get("timestamp", time.time())) / 3600.0)
+                elapsed_hours = max(
+                    0.0, (time.time() - record.get("timestamp", time.time())) / 3600.0
+                )
                 decay_factor = math.exp(-0.01 * elapsed_hours)
                 decayed_sim = sim * decay_factor
                 scored.append((decayed_sim, record))
@@ -357,14 +369,11 @@ class ExperienceStore:
         if not self.learning_enabled:
             return []
 
-        existing = list_tables_defensive(self.db)
-        if self.table_name not in existing:
+        if self.table_name not in list_tables_defensive(self.db):
             return []
 
         try:
-            table = self.db.open_table(self.table_name)
-            count = table.count_rows() if hasattr(table, "count_rows") else len(table)
-            if count == 0:
+            if self.db.count_rows(self.table_name) == 0:
                 return []
         except Exception:
             return []
@@ -380,23 +389,37 @@ class ExperienceStore:
 
         dim = self._get_dimension()
         try:
-            if self._has_embedding(goal_emb) and len(goal_emb) == dim:
-                search_builder = table.search(goal_emb)
-            else:
-                search_builder = table.search()
-
-            filters = []
+            clauses: List[str] = []
+            params: List[Any] = []
             if filter_str:
-                filters.append(f"({filter_str})")
+                clauses.append(f"({filter_str})")
             if min_reward is not None:
-                filters.append(f"reward >= {float(min_reward)}")
+                clauses.append("reward >= ?")
+                params.append(float(min_reward))
+            where_sql = " AND ".join(clauses)
 
-            if filters:
-                search_builder = search_builder.where(" AND ".join(filters))
-
-            candidates = search_builder.limit(limit * 3).to_arrow().to_pylist()
+            if self._has_embedding(goal_emb) and len(goal_emb) == dim:
+                candidates = self.db.vector_search(
+                    self.table_name,
+                    goal_emb,
+                    vector_col="vector",
+                    where_sql=where_sql,
+                    params=params,
+                    limit=limit * 3,
+                    bool_cols=("success",),
+                )
+            else:
+                sql = f"SELECT * FROM {self.table_name}"
+                if where_sql:
+                    sql += f" WHERE {where_sql}"
+                sql += " LIMIT ?"
+                rows = self.db.fetchall(sql, params + [int(limit * 3)])
+                candidates = [
+                    row_to_dict(r, vector_cols=("vector",), bool_cols=("success",))
+                    for r in rows
+                ]
         except Exception as exc:
-            logger.debug("[ExperienceStore] LanceDB query failed: %s", exc)
+            logger.debug("[ExperienceStore] SQLite query failed: %s", exc)
             return []
 
         scored = []
@@ -410,7 +433,11 @@ class ExperienceStore:
 
             sim = 1.0
             row_vec = row.get("vector")
-            if self._has_embedding(goal_emb) and self._has_embedding(row_vec) and len(row_vec) == len(goal_emb):
+            if (
+                self._has_embedding(goal_emb)
+                and self._has_embedding(row_vec)
+                and len(row_vec) == len(goal_emb)
+            ):
                 sim = cosine_similarity(goal_emb, row_vec)
             elif "_distance" in row:
                 sim = max(0.0, 1.0 - (row["_distance"] / 2.0))
@@ -424,18 +451,19 @@ class ExperienceStore:
             scored.append((decayed_sim, rec))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [r for s, r in scored[:limit]]
+        return [r for _s, r in scored[:limit]]
 
     def search(
         self, query: str, limit: int = 3, filter_str: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        return self.retrieve_similar_experiences(goal=query, limit=limit, filter_str=filter_str)
+        return self.retrieve_similar_experiences(
+            goal=query, limit=limit, filter_str=filter_str
+        )
 
     def count(self) -> int:
         try:
             if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                return int(table.count_rows() if hasattr(table, "count_rows") else len(table))
+                return self.db.count_rows(self.table_name)
         except Exception:
             pass
         return len(self.store)
@@ -443,14 +471,14 @@ class ExperienceStore:
     def sync_from_db(self) -> int:
         try:
             if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                rows = table.to_arrow().to_pylist()
+                raw_rows = self.db.fetchall(f"SELECT * FROM {self.table_name}")
                 existing_ids = {
                     r.get("experience_id")
                     for r in self.store
                     if r.get("experience_id")
                 }
-                for r in rows:
+                for raw in raw_rows:
+                    r = row_to_dict(raw, vector_cols=("vector",), bool_cols=("success",))
                     exp_id = r.get("experience_id")
                     if exp_id and exp_id in existing_ids:
                         continue
@@ -465,15 +493,16 @@ class ExperienceStore:
     def clear(self) -> None:
         self.store.clear()
         try:
-            if self.table_name in list_tables_defensive(self.db):
-                self.db.drop_table(self.table_name)
+            if self.db.table_exists(self.table_name):
+                self.db.execute(f"DELETE FROM {self.table_name}")
+            else:
                 self._init_table()
         except Exception as exc:
             logger.debug("[ExperienceStore] Clear table failed: %s", exc)
 
 
 class _LazyExperienceStore:
-    """Defer LanceDB connection/table creation until first attribute access."""
+    """Defer SQLite connection/table creation until first attribute access."""
 
     def __init__(self) -> None:
         object.__setattr__(self, "_instance", None)

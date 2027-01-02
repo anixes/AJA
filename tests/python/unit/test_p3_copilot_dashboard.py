@@ -350,14 +350,15 @@ def test_build_status_payload_reports_real_metrics_without_synthetic_load(tmp_pa
     import platform
     import aja.api.bridge as bridge
 
-    monkeypatch.setattr(bridge, "AJA_MEMORY_DIR", tmp_path / "missing_lancedb")
+    monkeypatch.setattr(bridge, "AJA_DB_PATH", tmp_path / "missing_aja.db")
     monkeypatch.setattr(bridge, "load_baton_state", lambda: [])
 
     payload = bridge.build_status_payload(runtime_state={"pendingApproval": None, "tokenStats": None})
     assert payload["os"] == f"{platform.system()} {platform.release()}".strip()
     assert payload["python"] == platform.python_version()
     assert isinstance(payload["cores"], int) and payload["cores"] >= 1
-    assert payload["lancedb_fragments"] is None
+    assert payload["db_size_bytes"] is None
+    assert payload["sqlite_wal_pages"] is None
     assert payload["territories"]
     for t in payload["territories"]:
         assert t["name"] not in ("src/prod", "src/vault", "src/tools")
@@ -378,7 +379,7 @@ def test_build_status_payload_reports_recursive_territory_file_counts_without_do
     (ignored / "a.cpython-312.pyc").write_bytes(b"")
 
     monkeypatch.setattr(bridge, "_status_monitored_paths", lambda: [tmp_path / "pkg", tmp_path / "pkg"])
-    monkeypatch.setattr(bridge, "AJA_MEMORY_DIR", tmp_path / "missing_lancedb")
+    monkeypatch.setattr(bridge, "AJA_DB_PATH", tmp_path / "missing_aja.db")
     monkeypatch.setattr(bridge, "load_baton_state", lambda: [])
 
     payload = bridge.build_status_payload(runtime_state={})
@@ -399,7 +400,7 @@ def test_build_status_payload_handles_missing_psutil(tmp_path, monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    monkeypatch.setattr(bridge, "AJA_MEMORY_DIR", tmp_path / "missing_lancedb")
+    monkeypatch.setattr(bridge, "AJA_DB_PATH", tmp_path / "missing_aja.db")
     monkeypatch.setattr(bridge, "load_baton_state", lambda: [])
 
     payload = bridge.build_status_payload(runtime_state={})
@@ -408,30 +409,22 @@ def test_build_status_payload_handles_missing_psutil(tmp_path, monkeypatch):
     assert all(t["load"] == "N/A" for t in payload["territories"])
 
 
-def test_count_lancedb_fragments_handles_dict_and_object_stats(tmp_path, monkeypatch):
+def test_get_sqlite_storage_metrics_reports_db_size_and_wal_pages(tmp_path, monkeypatch):
     import aja.api.bridge as bridge
-    import aja.memory.manager as mem_mgr
+    from aja.memory.sqlite_store import SQLiteStore, reset_sqlite_connections
 
-    db_dir = tmp_path / "lancedb"
-    db_dir.mkdir()
-    monkeypatch.setattr(bridge, "AJA_MEMORY_DIR", db_dir)
+    db_file = tmp_path / "aja.db"
+    store = SQLiteStore(db_file)
+    store.ensure_table("aja_tasks")
+    monkeypatch.setattr(bridge, "AJA_DB_PATH", db_file)
 
-    class DictTable:
-        def stats(self):
-            return {"fragment_stats": {"num_fragments": 3}}
-
-    class ObjTable:
-        def stats(self):
-            return SimpleNamespace(fragment_stats=SimpleNamespace(num_fragments=4))
-
-    class FakeDB:
-        def open_table(self, name):
-            return DictTable() if name == "t1" else ObjTable()
-
-    monkeypatch.setattr(mem_mgr, "get_lancedb_connection", lambda _p: FakeDB())
-    monkeypatch.setattr(mem_mgr, "list_tables_defensive", lambda _db: ["t1", "t2"])
-
-    assert bridge._count_lancedb_fragments() == 7
+    try:
+        metrics = bridge._get_sqlite_storage_metrics()
+        assert isinstance(metrics["db_size_bytes"], int) and metrics["db_size_bytes"] > 0
+        assert metrics["sqlite_wal_pages"] is None or isinstance(metrics["sqlite_wal_pages"], int)
+    finally:
+        store.close()
+        reset_sqlite_connections()
 
 
 def test_app_js_uses_null_checks_and_na_fallbacks():

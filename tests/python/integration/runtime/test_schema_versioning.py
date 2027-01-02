@@ -185,23 +185,19 @@ def test_cli_projection_rebuilding_command():
     assert mem.get_mission(mission_id) is not None
     assert mem.get_task(job_id) is not None
     
-    # 3. Simulate total DB data loss by deleting from LanceDB
-    mission_table = mem.db.open_table("aja_missions")
-    task_table = mem.db.open_table("aja_tasks")
-    
-    mission_table.delete(f"mission_id = '{mission_id}'")
-    task_table.delete(f"task_id = '{job_id}'")
-    
-    # Re-open table reference to ensure caching doesn't mask deletion
-    assert mem.db.open_table("aja_missions").search().where(f"mission_id = '{mission_id}'").to_list() == []
-    assert mem.db.open_table("aja_tasks").search().where(f"task_id = '{job_id}'").to_list() == []
+    # 3. Simulate total DB data loss by deleting from SQLite
+    mem.db.execute("DELETE FROM aja_missions WHERE mission_id = ?", (mission_id,))
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
+
+    assert mem.db.fetchall("SELECT * FROM aja_missions WHERE mission_id = ?", (mission_id,)) == []
+    assert mem.db.fetchall("SELECT * FROM aja_tasks WHERE task_id = ?", (job_id,)) == []
     
     # 4. Trigger CLI rebuild projections!
     cmd_rebuild_projections()
     
     # 5. Assert derived read projections are fully restored
-    rebuilt_mission = mem.db.open_table("aja_missions").search().where(f"mission_id = '{mission_id}'").to_list()
-    rebuilt_task = mem.db.open_table("aja_tasks").search().where(f"task_id = '{job_id}'").to_list()
+    rebuilt_mission = mem.db.fetchall("SELECT * FROM aja_missions WHERE mission_id = ?", (mission_id,))
+    rebuilt_task = mem.db.fetchall("SELECT * FROM aja_tasks WHERE task_id = ?", (job_id,))
     
     assert rebuilt_mission != []
     assert rebuilt_mission[0]["status"] == "ACTIVE"
@@ -221,5 +217,5 @@ def test_cli_projection_rebuilding_command():
             f.write(json.dumps(ev) + "\n")
             
     # Clean up DB
-    mem.db.open_table("aja_missions").delete(f"mission_id = '{mission_id}'")
-    mem.db.open_table("aja_tasks").delete(f"task_id = '{job_id}'")
+    mem.db.execute("DELETE FROM aja_missions WHERE mission_id = ?", (mission_id,))
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))

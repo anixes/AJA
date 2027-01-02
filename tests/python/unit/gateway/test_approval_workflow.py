@@ -42,7 +42,27 @@ class FakeMemory:
 
     @property
     def db(self):
-        return SimpleNamespace(open_table=lambda name: SimpleNamespace(add=self._add))
+        return SimpleNamespace(
+            execute=self._execute,
+            open_table=lambda name: SimpleNamespace(add=self._add),
+        )
+
+    def _execute(self, sql, params=()):
+        if self.fail_table_add:
+            raise RuntimeError("journal write exploded")
+        if params and len(params) >= 8:
+            self.journal_events.append(
+                {
+                    "event_id": params[0],
+                    "kind": params[1],
+                    "target": params[2],
+                    "status": params[3],
+                    "message": params[4],
+                    "command": params[5],
+                    "metadata_json": params[6],
+                    "timestamp": params[7],
+                }
+            )
 
     def get_mission(self, mission_id):
         return dict(self.mission)

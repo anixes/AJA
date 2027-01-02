@@ -26,40 +26,53 @@ def test_duration_parsing():
     assert parse_duration_to_seconds("invalid express") is None
     assert parse_duration_to_seconds("every hourly") is None
 
-def test_scheduler_jobs_management():
-    sched = CronScheduler()
-    
-    # Clean any old mock scheduled jobs
-    jobs = sched.list_jobs()
-    for job in jobs:
-        sched.delete_job(job["job_id"])
-        
-    # Add new jobs
-    job1 = sched.add_job("Perform daily security scan", "0 0 * * *")
-    job2 = sched.add_job("Check system health status", "every 30m")
-    
-    jobs = sched.list_jobs()
-    assert len(jobs) == 2
-    
-    goals = [j["goal"] for j in jobs]
-    assert "Perform daily security scan" in goals
-    assert "Check system health status" in goals
-    
-    job1_id = [j["job_id"] for j in jobs if j["goal"] == "Perform daily security scan"][0]
-    
-    # Pause job
-    assert sched.pause_job(job1_id) is True
-    jobs = sched.list_jobs()
-    job1_state = [j for j in jobs if j["job_id"] == job1_id][0]
-    assert job1_state["paused"] is True
-    
-    # Resume job
-    assert sched.resume_job(job1_id) is True
-    jobs = sched.list_jobs()
-    job1_state = [j for j in jobs if j["job_id"] == job1_id][0]
-    assert job1_state["paused"] is False
-    
-    # Cleanup
-    assert sched.delete_job(job1_id) is True
-    jobs = sched.list_jobs()
-    assert len([j for j in jobs if j["job_id"] == job1_id]) == 0
+def test_scheduler_jobs_management(tmp_path, monkeypatch):
+    from aja.memory.secretary import AJAMemory
+    from aja.memory.sqlite_store import reset_sqlite_connections
+    from aja.runtime.events import LanceRuntimeEventSink
+    from aja.runtime.task_store import LanceRuntimeTaskStore
+
+    monkeypatch.setattr("aja.runtime.scheduler_journal.DATA_DIR", tmp_path)
+    mem = AJAMemory(db_path=tmp_path / "aja.db")
+    sched = CronScheduler(
+        store=LanceRuntimeTaskStore(memory=mem),
+        event_sink=LanceRuntimeEventSink(memory=mem),
+    )
+
+    try:
+        # Clean any old mock scheduled jobs
+        jobs = sched.list_jobs()
+        for job in jobs:
+            sched.delete_job(job["job_id"])
+
+        # Add new jobs
+        job1 = sched.add_job("Perform daily security scan", "0 0 * * *")
+        job2 = sched.add_job("Check system health status", "every 30m")
+
+        jobs = sched.list_jobs()
+        assert len(jobs) == 2
+
+        goals = [j["goal"] for j in jobs]
+        assert "Perform daily security scan" in goals
+        assert "Check system health status" in goals
+
+        job1_id = [j["job_id"] for j in jobs if j["goal"] == "Perform daily security scan"][0]
+
+        # Pause job
+        assert sched.pause_job(job1_id) is True
+        jobs = sched.list_jobs()
+        job1_state = [j for j in jobs if j["job_id"] == job1_id][0]
+        assert job1_state["paused"] is True
+
+        # Resume job
+        assert sched.resume_job(job1_id) is True
+        jobs = sched.list_jobs()
+        job1_state = [j for j in jobs if j["job_id"] == job1_id][0]
+        assert job1_state["paused"] is False
+
+        # Cleanup
+        assert sched.delete_job(job1_id) is True
+        jobs = sched.list_jobs()
+        assert len([j for j in jobs if j["job_id"] == job1_id]) == 0
+    finally:
+        reset_sqlite_connections()

@@ -562,109 +562,89 @@ def test_metrics_system_latency_increase_bounded_logs_and_separate_failures():
 
 def test_feedback_sorts_before_slice_forwards_error_and_ranks_vectors():
     from aja.decision import feedback
+    from aja.memory.sqlite_store import SQLiteStore, encode_vector
 
-    rows = [
-        {"objective_hash": "h1", "decision_type": "direct", "outcome": "SUCCESS", "created_at": "2026-01-01T00:00:00+00:00", "tags": "deploy,app", "vector": [1.0, 0.0] + [0.0] * 382},
-        {"objective_hash": "h2", "decision_type": "direct", "outcome": "FAILURE", "created_at": "2026-01-03T00:00:00+00:00", "tags": "deploy,app", "vector": [0.9, 0.1] + [0.0] * 382},
-        {"objective_hash": "h3", "decision_type": "direct", "outcome": "FAILURE", "created_at": "2026-01-02T00:00:00+00:00", "tags": "deploy,app", "vector": [0.0, 1.0] + [0.0] * 382},
-    ]
+    store = SQLiteStore(":memory:")
+    try:
+        store.ensure_table("decision_logs")
+        obj_hash = feedback.get_objective_hash("deploy app")
+        seed = [
+            (obj_hash, "direct", 0.9, "SUCCESS", "t0", "deploy,app", "deploy app", "2026-01-01T00:00:00+00:00", encode_vector([1.0, 0.0] + [0.0] * 382), 384),
+            (obj_hash, "direct", 0.3, "FAILURE", "t1", "deploy,app", "deploy app", "2026-01-03T00:00:00+00:00", encode_vector([0.9, 0.1] + [0.0] * 382), 384),
+            (obj_hash, "direct", 0.2, "FAILURE", "t2", "deploy,app", "deploy app", "2026-01-02T00:00:00+00:00", encode_vector([0.0, 1.0] + [0.0] * 382), 384),
+        ]
+        store.executemany(
+            "INSERT INTO decision_logs (objective_hash, decision_type, confidence, outcome, task_id, tags, original_objective, created_at, vector, vector_dim) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            seed,
+        )
 
-    class FakeQuery:
-        def __init__(self, data):
-            self._data = list(data)
-            self._limit = None
+        with patch.object(feedback, "_manager", SimpleNamespace(db=store)):
+            recent = feedback.get_recent_decisions("deploy app", limit=1)
+            assert len(recent) == 1
+            assert recent[0]["created_at"] == "2026-01-03T00:00:00+00:00"
+            assert recent[0]["task_id"] == "t1"
 
-        def where(self, _expr):
-            return self
+            with patch("aja.memory.territory.get_text_embedding", return_value=[1.0, 0.0] + [0.0] * 382):
+                # Distinct objective_hash values for deduped cosine ranking check
+                store.execute("DELETE FROM decision_logs")
+                store.executemany(
+                    "INSERT INTO decision_logs (objective_hash, decision_type, confidence, outcome, task_id, tags, original_objective, created_at, vector, vector_dim) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        ("h1", "direct", 0.9, "SUCCESS", "t0", "deploy,app", "deploy app", "2026-01-01T00:00:00+00:00", encode_vector([1.0, 0.0] + [0.0] * 382), 384),
+                        ("h2", "direct", 0.3, "FAILURE", "t1", "deploy,app", "deploy app", "2026-01-03T00:00:00+00:00", encode_vector([0.9, 0.1] + [0.0] * 382), 384),
+                        ("h3", "direct", 0.2, "FAILURE", "t2", "deploy,app", "deploy app", "2026-01-02T00:00:00+00:00", encode_vector([0.0, 1.0] + [0.0] * 382), 384),
+                    ],
+                )
+                similar = feedback.get_similar_decisions("deploy app", limit=2)
+            assert [r["objective_hash"] for r in similar] == ["h1", "h2"]
 
-        def limit(self, n):
-            self._limit = n
-            return self
+            with patch("aja.memory.territory.get_text_embedding", return_value=[0.0] * 384), \
+                 patch("aja.decision.feedback.get_feedback_stats", return_value={"direct": {"FAILURE": 3}}), \
+                 patch("aja.decision.rules.extract_rule_from_failures") as mock_extract:
+                feedback.log_decision_outcome(
+                    "deploy app", "direct", 0.2, "FAILURE", task_id="t3", error="401 unauthorized", result="denied"
+                )
+            mock_extract.assert_called_once()
+            args, kwargs = mock_extract.call_args
+            assert args[1] == {"error": "401 unauthorized", "result": "denied"}
+            assert kwargs["error"] == "401 unauthorized"
+            assert kwargs["result"] == "denied"
 
-        def to_list(self):
-            return self._data[: self._limit] if self._limit is not None else list(self._data)
-
-    class FakeTable:
-        def search(self):
-            return FakeQuery(rows)
-
-        def add(self, _items):
-            pass
-
-    fake_db = MagicMock()
-    fake_db.open_table.return_value = FakeTable()
-
-    with patch.object(feedback, "_ensure_feedback_table"), \
-         patch.object(feedback, "_manager", SimpleNamespace(db=fake_db)):
-        recent = feedback.get_recent_decisions("deploy app", limit=1)
-        assert len(recent) == 1
-        assert recent[0]["objective_hash"] == "h2"
-
-        with patch("aja.memory.territory.get_text_embedding", return_value=[1.0, 0.0] + [0.0] * 382):
-            similar = feedback.get_similar_decisions("deploy app", limit=2)
-        assert [r["objective_hash"] for r in similar] == ["h1", "h2"]
-
-        with patch("aja.memory.territory.get_text_embedding", return_value=[0.0] * 384), \
-             patch("aja.decision.feedback.get_feedback_stats", return_value={"direct": {"FAILURE": 3}}), \
-             patch("aja.decision.rules.extract_rule_from_failures") as mock_extract:
-            feedback.log_decision_outcome(
-                "deploy app", "direct", 0.2, "FAILURE", task_id="t1", error="401 unauthorized", result="denied"
-            )
-        mock_extract.assert_called_once()
-        args, kwargs = mock_extract.call_args
-        assert args[1] == {"error": "401 unauthorized", "result": "denied"}
-        assert kwargs["error"] == "401 unauthorized"
-        assert kwargs["result"] == "denied"
-
-        # Empty error/result must NOT pollute rule condition_payload with empty strings
-        with patch("aja.memory.territory.get_text_embedding", return_value=[0.0] * 384), \
-             patch("aja.decision.feedback.get_feedback_stats", return_value={"direct": {"FAILURE": 3}}), \
-             patch("aja.decision.rules.extract_rule_from_failures") as mock_extract_empty:
-            feedback.log_decision_outcome("deploy app", "direct", 0.2, "FAILURE", task_id="t2")
-        mock_extract_empty.assert_called_once()
-        assert mock_extract_empty.call_args[0][1] == {}
+            # Empty error/result must NOT pollute rule condition_payload with empty strings
+            with patch("aja.memory.territory.get_text_embedding", return_value=[0.0] * 384), \
+                 patch("aja.decision.feedback.get_feedback_stats", return_value={"direct": {"FAILURE": 3}}), \
+                 patch("aja.decision.rules.extract_rule_from_failures") as mock_extract_empty:
+                feedback.log_decision_outcome("deploy app", "direct", 0.2, "FAILURE", task_id="t4")
+            mock_extract_empty.assert_called_once()
+            assert mock_extract_empty.call_args[0][1] == {}
+    finally:
+        store.close()
 
 
 def test_tool_guard_writes_valid_args_json_and_handles_merge_race():
     from aja.persistence.tools import ToolGuard
 
-    inserted_rows = []
-    search_calls = {"count": 0}
+    from aja.memory.sqlite_store import SQLiteStore
 
-    class FakeMergeResult:
-        num_inserted_rows = 0
+    store = SQLiteStore(":memory:")
+    try:
+        store.ensure_table("core_tool_executions")
+        guard_winner = ToolGuard("run1", "shell", {"cmd": "ls"}, task_id="task-42")
+        with patch("aja.persistence.tools._manager.db", store):
+            assert guard_winner.reserve() is None
+            guard_winner.complete("winner")
 
-    class FakeMerge:
-        def when_not_matched_insert_all(self):
-            return self
+            # Second reserve on same idempotency key coalesces and returns cached result.
+            guard_dup = ToolGuard("run1", "shell", {"cmd": "ls"}, task_id="task-42")
+            res = guard_dup.reserve()
 
-        def execute(self, rows):
-            inserted_rows.extend(rows)
-            return FakeMergeResult()
-
-    class FakeSearch:
-        def where(self, _expr):
-            return self
-
-        def limit(self, _n):
-            return self
-
-        def to_list(self):
-            search_calls["count"] += 1
-            if search_calls["count"] == 1:
-                return []
-            return [{"status": "COMPLETED", "output_summary": "winner"}]
-
-    fake_table = MagicMock()
-    fake_table.search.return_value = FakeSearch()
-    fake_table.merge_insert.return_value = FakeMerge()
-
-    with patch("aja.persistence.tools._manager.get_table", return_value=fake_table):
-        guard = ToolGuard("run1", "shell", {"cmd": "ls"}, task_id="task-42")
-        res = guard.reserve()
-
-    assert res == {"result": "winner"}
-    assert len(inserted_rows) == 1
-    assert inserted_rows[0]["task_id"] == "task-42"
-    parsed = json.loads(inserted_rows[0]["args_json"])
-    assert parsed == {"args_hash": guard.args_hash}
+        assert res == {"result": "winner"}
+        rows = store.fetchall("SELECT task_id, args_json FROM core_tool_executions")
+        assert len(rows) == 1
+        assert rows[0]["task_id"] == "task-42"
+        parsed = json.loads(rows[0]["args_json"])
+        assert parsed == {"args_hash": guard_winner.args_hash}
+    finally:
+        store.close()

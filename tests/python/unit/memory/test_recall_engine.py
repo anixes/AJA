@@ -175,40 +175,44 @@ class TestTimeRecallLanceDB:
     def _make_memory(self, tmp_path):
         from aja.memory.secretary import AJAMemory
 
-        return AJAMemory(db_path=str(tmp_path / "lancedb"))
+        return AJAMemory(db_path=tmp_path / "aja.db")
 
     def test_finds_mission_completed_past_row_1000(self, tmp_path, monkeypatch):
         from aja.gateway import recall as recall_mod
         from aja.memory import secretary as sec_mod
 
         mem = self._make_memory(tmp_path)
-        table = mem.db.open_table("aja_runtime_events")
         now = datetime.now(timezone.utc)
-        noise = [
-            {
-                "event_id": f"ev_{i}",
-                "kind": "HEARTBEAT",
-                "target": "loop",
-                "status": "ok",
-                "timestamp": (now - timedelta(minutes=20)).isoformat(),
-                "metadata_json": "{}",
-            }
+        rows = [
+            (
+                f"ev_{i}",
+                "HEARTBEAT",
+                "loop",
+                "ok",
+                (now - timedelta(minutes=20)).isoformat(),
+                "{}",
+            )
             for i in range(1050)
         ]
-        noise.append(
-            {
-                "event_id": "mission_late",
-                "kind": "MISSION_COMPLETED",
-                "target": "m-late",
-                "status": "ok",
-                "timestamp": (now - timedelta(minutes=5)).isoformat(),
-                "metadata_json": json.dumps({"result_summary": "Past row 1000 mission"}),
-            }
+        rows.append(
+            (
+                "mission_late",
+                "MISSION_COMPLETED",
+                "m-late",
+                "ok",
+                (now - timedelta(minutes=5)).isoformat(),
+                json.dumps({"result_summary": "Past row 1000 mission"}),
+            )
         )
-        table.add(noise)
+        with mem.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO aja_runtime_events (event_id, kind, target, status, timestamp, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
         monkeypatch.setattr(sec_mod, "get_aja_memory", lambda: mem)
 
-        hits = recall_mod._time_recall_lancedb(now - timedelta(hours=1))
+        hits = recall_mod._time_recall_sqlite(now - timedelta(hours=1))
         assert len(hits) == 1
         assert hits[0]["event_type"] == "MISSION_COMPLETED"
         assert "Past row 1000 mission" in hits[0]["summary"]
@@ -222,28 +226,31 @@ class TestTimeRecallLanceDB:
         now = datetime.now(timezone.utc)
 
         # Empty table
-        assert recall_mod._time_recall_lancedb(now - timedelta(hours=1)) == []
+        assert recall_mod._time_recall_sqlite(now - timedelta(hours=1)) == []
 
         # Out-of-order rows (< window)
-        table = mem.db.open_table("aja_runtime_events")
-        table.add([
-            {
-                "event_id": "new_first",
-                "kind": "TOOL_COMPLETED",
-                "target": "tool_a",
-                "status": "ok",
-                "timestamp": (now - timedelta(minutes=1)).isoformat(),
-                "metadata_json": json.dumps({"tool": "tool_a", "success": True}),
-            },
-            {
-                "event_id": "old_second",
-                "kind": "TOOL_COMPLETED",
-                "target": "tool_b",
-                "status": "ok",
-                "timestamp": (now - timedelta(days=3)).isoformat(),
-                "metadata_json": json.dumps({"tool": "tool_b", "success": True}),
-            },
-        ])
-        hits = recall_mod._time_recall_lancedb(now - timedelta(hours=1))
+        mem.db.executemany(
+            "INSERT INTO aja_runtime_events (event_id, kind, target, status, timestamp, metadata_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "new_first",
+                    "TOOL_COMPLETED",
+                    "tool_a",
+                    "ok",
+                    (now - timedelta(minutes=1)).isoformat(),
+                    json.dumps({"tool": "tool_a", "success": True}),
+                ),
+                (
+                    "old_second",
+                    "TOOL_COMPLETED",
+                    "tool_b",
+                    "ok",
+                    (now - timedelta(days=3)).isoformat(),
+                    json.dumps({"tool": "tool_b", "success": True}),
+                ),
+            ],
+        )
+        hits = recall_mod._time_recall_sqlite(now - timedelta(hours=1))
         assert len(hits) == 1
         assert "tool_a" in hits[0]["summary"]

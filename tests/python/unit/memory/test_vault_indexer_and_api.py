@@ -38,9 +38,7 @@ def test_vault_indexer_incremental(tmp_path):
     mock_mm.DEFAULT_GEMMA_DIM = 768
     
     mock_db = MagicMock()
-    mock_tbl = MagicMock()
-    mock_db.open_table.return_value = mock_tbl
-    mock_db.create_table.return_value = mock_tbl
+    mock_db.fetchall.return_value = []
     mock_mm.db = mock_db
     
     mock_emb = MagicMock()
@@ -52,7 +50,7 @@ def test_vault_indexer_incremental(tmp_path):
     assert stats["total_vault_notes"] == 1
     assert stats["indexed_files"] == 1
     assert stats["indexed_chunks"] >= 1
-    assert mock_tbl.add.called
+    assert mock_db.execute.called or mock_mm.add.called
 
 
 def test_v1_embeddings_schema(monkeypatch):

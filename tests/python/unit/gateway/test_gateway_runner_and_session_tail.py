@@ -64,7 +64,13 @@ class _FakeTable:
 class _FakeMemory:
     def __init__(self, rows):
         self._table = _FakeTable(rows)
-        self.db = SimpleNamespace(open_table=lambda name: self._table)
+        self.calls = 0
+
+        def _fetchall(sql, params=()):
+            self.calls += 1
+            return [] if self.calls == 1 else list(rows)
+
+        self.db = SimpleNamespace(open_table=lambda name: self._table, fetchall=_fetchall)
 
 
 class FlakyQueue(asyncio.Queue):
@@ -351,6 +357,9 @@ def test_get_session_returns_default_for_non_dict_json(monkeypatch, tmp_path):
     captured = {"raw": None}
 
     class StubDB:
+        def fetchone(self, sql, params=()):
+            return {"chat_id": "c1", "session_json": captured["raw"], "last_updated": 0}
+
         def open_table(self, name):
             return self
 
@@ -370,9 +379,6 @@ def test_get_session_returns_default_for_non_dict_json(monkeypatch, tmp_path):
         db = StubDB()
 
     monkeypatch.setattr(persistence, "get_memory_manager", lambda: StubManager())
-    monkeypatch.setattr(
-        persistence, "list_tables_defensive", lambda db: ["gateway_sessions"]
-    )
 
     state = GatewayState.__new__(GatewayState)
     state.db = StubDB()
@@ -395,6 +401,9 @@ def test_get_session_accepts_valid_dict_and_fills_defaults(monkeypatch):
     captured = {"raw": None}
 
     class StubDB:
+        def fetchone(self, sql, params=()):
+            return {"chat_id": "c1", "session_json": captured["raw"], "last_updated": 0}
+
         def open_table(self, name):
             return self
 
@@ -411,9 +420,6 @@ def test_get_session_accepts_valid_dict_and_fills_defaults(monkeypatch):
             return [{"chat_id": "c1", "session_json": captured["raw"], "last_updated": 0}]
 
     monkeypatch.setattr(persistence, "get_memory_manager", lambda: SimpleNamespace(db=StubDB()))
-    monkeypatch.setattr(
-        persistence, "list_tables_defensive", lambda db: ["gateway_sessions"]
-    )
 
     state = GatewayState.__new__(GatewayState)
     state.db = StubDB()
@@ -463,21 +469,22 @@ async def test_tg_poller_retries_failed_event_without_skipping_watermark(monkeyp
         def to_list(self):
             return list(self._data)
 
-    class _RecordingTable:
+    class _RecordingDB:
         def __init__(self):
             self.calls = 0
 
-        def search(self):
+        def fetchall(self, sql, params=()):
             self.calls += 1
-            return _RecordingQuery([] if self.calls == 1 else rows)
+            where_exprs.append(sql)
+            return [] if self.calls == 1 else list(rows)
 
     import aja.memory.secretary as secretary
 
-    table = _RecordingTable()
+    rec_db = _RecordingDB()
     monkeypatch.setattr(
         secretary,
         "get_aja_memory",
-        lambda: SimpleNamespace(db=SimpleNamespace(open_table=lambda _n: table)),
+        lambda: SimpleNamespace(db=rec_db),
     )
 
     adapter = adapter_class({"token": "test-token"})
@@ -545,27 +552,28 @@ async def test_tg_poller_fetches_newest_tail_past_500_rows(monkeypatch):
             sliced = self._data[self._start:]
             return sliced[: self._limit] if self._limit is not None else sliced
 
-    class _TailTable:
+    queries = []
+
+    class _TailDB:
         def __init__(self):
             self.rows = list(all_rows)
             self.calls = 0
 
-        def count_rows(self):
-            return len(self.rows)
-
-        def search(self):
+        def fetchall(self, sql, params=()):
             self.calls += 1
+            queries.append((sql, params))
             if self.calls == 2 and new_row not in self.rows:
                 self.rows.append(new_row)
-            return _TailQuery(self.rows)
+            limit = int(params[0]) if params else 500
+            return list(reversed(self.rows))[:limit]
 
     import aja.memory.secretary as secretary
 
-    table = _TailTable()
+    tail_db = _TailDB()
     monkeypatch.setattr(
         secretary,
         "get_aja_memory",
-        lambda: SimpleNamespace(db=SimpleNamespace(open_table=lambda _n: table)),
+        lambda: SimpleNamespace(db=tail_db),
     )
 
     adapter = adapter_class({"token": "test-token"})
@@ -581,4 +589,4 @@ async def test_tg_poller_fetches_newest_tail_past_500_rows(monkeypatch):
             await task
 
     assert ev["event_id"] == "evt-new-offset"
-    assert offsets and offsets[0] == 100
+    assert queries and "ORDER BY rowid DESC LIMIT ?" in queries[0][0]

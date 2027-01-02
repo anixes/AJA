@@ -7,13 +7,19 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-import lancedb
-import pyarrow as pa
 from aja.embeddings.service import get_embedding_service
 from aja.memory.manager import (
-    get_lancedb_connection,
     get_memory_manager,
     list_tables_defensive,
+)
+from aja.memory.sqlite_store import (
+    DEFAULT_BGE_DIM,
+    DEFAULT_GEMMA_DIM,
+    SQLiteStore,
+    encode_vector,
+    get_sqlite_store,
+    validate_ident,
+    vector_length,
 )
 
 logger = logging.getLogger(__name__)
@@ -23,155 +29,171 @@ _WARNED_TABLES: set[str] = set()
 
 
 class VectorMemory:
-    """
-    High-performance Semantic Memory powered by LanceDB and Apache Arrow.
-    Provides O(1) retrieval and zero-copy data handling to keep hardware costs low.
-    """
+    """Semantic vector memory backed by SQLite BLOB storage and numpy cosine search."""
 
     def __init__(
         self,
         table_name: str,
         db_path: Optional[Union[str, Path]] = None,
-        db: Optional[Any] = None,
+        db: Optional[SQLiteStore] = None,
     ):
         if db is not None:
             self.db = db
         elif db_path is not None:
-            self.db = get_lancedb_connection(db_path)
+            self.db = get_sqlite_store(db_path)
         else:
             mgr = get_memory_manager()
             self.db = mgr.db
-        self.table_name = table_name
+        self.table_name = validate_ident(table_name)
         self.init_table()
 
     def get_dimension(self) -> int:
-        """Returns the vector dimension of the table, or the active model dimension."""
+        """Return the vector dimension of the table, or the active model dimension."""
         try:
-            if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                vec_type = table.schema.field("vector").type
-                dim = getattr(vec_type, "list_size", getattr(vec_type, "value_length", None))
-                if dim is not None:
-                    return int(dim)
+            dim = self.db.get_table_vector_dim(self.table_name, "vector")
+            if dim is not None:
+                return int(dim)
         except Exception:
             pass
         return get_embedding_service().get_dimension()
 
     def count(self) -> int:
-        """Returns the number of rows stored in the memory table."""
+        """Return the number of rows stored in the memory table."""
         try:
             if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                if hasattr(table, "count_rows"):
-                    return int(table.count_rows())
-                return len(table)
+                return self.db.count_rows(self.table_name)
         except Exception:
             pass
         return 0
 
-    def init_table(self):
-        """Ensures the memory table exists with the correct schema."""
-        existing = list_tables_defensive(self.db)
+    def _table_ddl(self, table_name: str, default_dim: int) -> str:
+        tbl = validate_ident(table_name)
+        return (
+            f"CREATE TABLE IF NOT EXISTS {tbl} ("
+            f"vector BLOB, "
+            f"vector_dim INTEGER DEFAULT {int(default_dim)}, "
+            f"text TEXT DEFAULT '', "
+            f"metadata TEXT DEFAULT '{{}}', "
+            f"timestamp REAL DEFAULT 0.0)"
+        )
+
+    def init_table(self) -> None:
+        """Ensure the memory table exists and migrate dimensions without data loss."""
         dim = get_embedding_service().get_dimension()
+        existed = self.db.table_exists(self.table_name)
 
-        if self.table_name not in existing:
-            # Define schema using Arrow
-            schema = pa.schema([
-                pa.field("vector", pa.list_(pa.float32(), dim)),
-                pa.field("text", pa.string()),
-                pa.field("metadata", pa.string()),  # JSON-encoded metadata
-                pa.field("timestamp", pa.float64()),
-            ])
-            self.db.create_table(self.table_name, schema=schema)
-        else:
-            # Validate schema dimension for compatibility without data loss
-            try:
-                table = self.db.open_table(self.table_name)
-                current_schema = table.schema
-                vec_type = current_schema.field("vector").type
-                current_dim = getattr(vec_type, "list_size", getattr(vec_type, "value_length", None))
-
-                is_versioned_archive = bool(re.search(r"_v\d+$", self.table_name))
-
-                if not is_versioned_archive and current_dim is not None and current_dim != dim:
-                    logger.warning(
-                        "[VectorMemory] Table '%s' dimension mismatch: expected %d, found %d. "
-                        "Executing zero-data-loss schema migration...",
-                        self.table_name,
-                        dim,
-                        current_dim,
-                    )
-                    self._migrate_dimension(table, current_dim, dim)
-            except Exception as e:
-                logger.debug("[VectorMemory] Schema dimension check for '%s': %s", self.table_name, e)
-
-    def _migrate_dimension(self, table, old_dim: int, new_dim: int) -> None:
-        """
-        Migrates a vector table to a new dimension without data loss:
-        1. Archives existing table data into `{table_name}_v{old_dim}` (preserving original vectors).
-        2. Transfers all existing records (text, metadata, timestamp) into the table with new_dim.
-        3. Computes new embeddings if service is available, or sets provisional zero vectors
-           tagged with `needs_reindex=True` so search remains safe until reindexing.
-        """
-        try:
-            old_rows = table.to_arrow().to_pylist()
-        except Exception as e:
-            logger.error("[VectorMemory] Failed reading rows for migration on '%s': %s", self.table_name, e)
+        if not existed:
+            self.db.ensure_table(
+                self.table_name,
+                ddl=self._table_ddl(self.table_name, dim),
+                indexes=(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_ts "
+                    f"ON {self.table_name}(timestamp)",
+                ),
+            )
+            if self.table_name == "mission_semantic":
+                self.db.ensure_fts(self.table_name, "mission_semantic_fts", ("text",))
             return
 
-        schema_new = pa.schema([
-            pa.field("vector", pa.list_(pa.float32(), new_dim)),
-            pa.field("text", pa.string()),
-            pa.field("metadata", pa.string()),
-            pa.field("timestamp", pa.float64()),
-        ])
+        if self.table_name == "mission_semantic":
+            self.db.ensure_fts(self.table_name, "mission_semantic_fts", ("text",))
+
+        # Validate vector dimension for compatibility without data loss
+        try:
+            current_dim = self.db.get_table_vector_dim(self.table_name, "vector")
+            is_versioned_archive = bool(re.search(r"_v\d+$", self.table_name))
+            if not is_versioned_archive and current_dim is not None and current_dim != dim:
+                logger.warning(
+                    "[VectorMemory] Table '%s' dimension mismatch: expected %d, found %d. "
+                    "Executing zero-data-loss schema migration...",
+                    self.table_name,
+                    dim,
+                    current_dim,
+                )
+                self._migrate_dimension(current_dim, dim)
+        except Exception as exc:
+            logger.debug("[VectorMemory] Schema dimension check for '%s': %s", self.table_name, exc)
+
+    def _migrate_dimension(self, old_dim: int, new_dim: int) -> None:
+        """Migrate a vector table to a new dimension without data loss.
+
+        1. Archives existing rows into ``{table_name}_v{old_dim}`` with original BLOBs.
+        2. Re-embeds texts with the active embedding service, or stores zero-vector
+           placeholders tagged ``needs_reindex=True`` when unavailable.
+        """
+        tbl = self.table_name
+        try:
+            old_rows = self.db.fetchall(
+                f"SELECT vector, vector_dim, text, metadata, timestamp FROM {tbl}"
+            )
+        except Exception as exc:
+            logger.error("[VectorMemory] Failed reading rows for migration on '%s': %s", tbl, exc)
+            return
 
         if not old_rows:
-            self.db.drop_table(self.table_name)
-            self.db.create_table(self.table_name, schema=schema_new)
-            logger.info("[VectorMemory] Recreated empty table '%s' with dimension %d.", self.table_name, new_dim)
+            self.db.drop_table(tbl)
+            self.db.ensure_table(
+                tbl,
+                ddl=self._table_ddl(tbl, new_dim),
+                indexes=(f"CREATE INDEX IF NOT EXISTS idx_{tbl}_ts ON {tbl}(timestamp)",),
+            )
+            if tbl == "mission_semantic":
+                self.db.ensure_fts(tbl, "mission_semantic_fts", ("text",))
+            logger.info("[VectorMemory] Recreated empty table '%s' with dimension %d.", tbl, new_dim)
             return
 
         # 1. Archive original table to {table_name}_v{old_dim}
-        archive_name = f"{self.table_name}_v{old_dim}"
-        existing = list_tables_defensive(self.db)
-        if archive_name not in existing:
+        archive_name = validate_ident(f"{tbl}_v{old_dim}")
+        if not self.db.table_exists(archive_name):
             try:
-                self.db.create_table(archive_name, schema=table.schema)
-                archive_table = self.db.open_table(archive_name)
-                batch_size = 500
-                for start in range(0, len(old_rows), batch_size):
-                    archive_table.add(old_rows[start : start + batch_size])
+                self.db.ensure_table(archive_name, ddl=self._table_ddl(archive_name, old_dim))
+                archive_params = [
+                    (
+                        r["vector"],
+                        int(r["vector_dim"] or old_dim),
+                        r["text"] or "",
+                        r["metadata"] or "{}",
+                        float(r["timestamp"] or 0.0),
+                    )
+                    for r in old_rows
+                ]
+                with self.db.transaction() as conn:
+                    conn.executemany(
+                        f"INSERT INTO {archive_name} (vector, vector_dim, text, metadata, timestamp) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        archive_params,
+                    )
                 logger.info(
                     "[VectorMemory] Archived %d records from '%s' to '%s'.",
                     len(old_rows),
-                    self.table_name,
+                    tbl,
                     archive_name,
                 )
-            except Exception as e:
-                logger.error("[VectorMemory] Failed creating archive table '%s': %s", archive_name, e)
+            except Exception as exc:
+                logger.error("[VectorMemory] Failed creating archive table '%s': %s", archive_name, exc)
                 return
 
         # 2. Attempt batch embedding with active service
         service = get_embedding_service()
         model_name = service.get_model_name()
-        texts = [r.get("text") or "" for r in old_rows]
-        computed_vectors = None
+        texts = [r["text"] or "" for r in old_rows]
+        computed_vectors: Optional[List[List[float]]] = None
         try:
             new_vecs = service.embed_many(texts)
-            if len(new_vecs) == len(old_rows) and len(new_vecs[0]) == new_dim:
+            if new_vecs and len(new_vecs) == len(old_rows) and len(new_vecs[0]) == new_dim:
                 computed_vectors = new_vecs
-        except Exception as e:
+        except Exception as exc:
             logger.info(
                 "[VectorMemory] Embedding service unavailable during migration (%s). "
                 "Writing placeholder vectors tagged for reindexing.",
-                e,
+                exc,
             )
 
         # 3. Construct migrated rows
-        migrated_rows = []
+        now_ts = time.time()
+        migrated_params = []
         for idx, row in enumerate(old_rows):
-            raw_meta = row.get("metadata")
+            raw_meta = row["metadata"]
             try:
                 meta = json.loads(raw_meta) if isinstance(raw_meta, str) and raw_meta.strip() else {}
                 if not isinstance(meta, dict):
@@ -181,7 +203,7 @@ class VectorMemory:
 
             meta["migrated_from_dim"] = old_dim
             meta["migrated_to_dim"] = new_dim
-            meta["migrated_at"] = time.time()
+            meta["migrated_at"] = now_ts
 
             if computed_vectors is not None:
                 vec = computed_vectors[idx]
@@ -191,46 +213,64 @@ class VectorMemory:
                 meta["embedding_model"] = f"migrated_v{old_dim}_pending_reindex"
                 meta["needs_reindex"] = True
 
-            migrated_rows.append({
-                "vector": vec,
-                "text": row.get("text", ""),
-                "metadata": json.dumps(meta),
-                "timestamp": row.get("timestamp") or 0.0,
-            })
+            migrated_params.append((
+                encode_vector(vec),
+                int(new_dim),
+                row["text"] or "",
+                json.dumps(meta),
+                float(row["timestamp"] or 0.0),
+            ))
 
-        # 4. Recreate canonical table and populate with migrated data
-        self.db.drop_table(self.table_name)
-        self.db.create_table(self.table_name, schema=schema_new)
-        target = self.db.open_table(self.table_name)
-        batch_size = 500
-        for start in range(0, len(migrated_rows), batch_size):
-            target.add(migrated_rows[start : start + batch_size])
+        # 4. Atomically replace table rows with migrated data
+        with self.db.transaction() as conn:
+            conn.execute(f"DELETE FROM {tbl}")
+            conn.executemany(
+                f"INSERT INTO {tbl} (vector, vector_dim, text, metadata, timestamp) "
+                "VALUES (?, ?, ?, ?, ?)",
+                migrated_params,
+            )
 
         logger.info(
             "[VectorMemory] Zero data loss migration complete for '%s': "
             "%d records preserved with %d-dim schema (archive: '%s').",
-            self.table_name,
-            len(migrated_rows),
+            tbl,
+            len(migrated_params),
             new_dim,
             archive_name,
         )
 
-    def add(self, text: str, vector: List[float], metadata: Dict[str, Any] = None):
-        """Adds a new semantic record to the memory."""
+    def add(self, text: str, vector: List[float], metadata: Optional[Dict[str, Any]] = None) -> None:
+        """Add a new semantic record to the memory."""
         model_name = get_embedding_service().get_model_name()
 
-        full_metadata = metadata or {}
+        full_metadata = dict(metadata or {})
         full_metadata["embedding_model"] = model_name
 
-        table = self.db.open_table(self.table_name)
-        data = [{
-            "vector": vector,
-            "text": text,
-            "metadata": json.dumps(full_metadata),
-            "timestamp": time.time(),
-        }]
-        # LanceDB uses Arrow internally for high-speed insertion
-        table.add(data)
+        self.db.execute(
+            f"INSERT INTO {self.table_name} (vector, vector_dim, text, metadata, timestamp) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                encode_vector(vector),
+                vector_length(vector),
+                text,
+                json.dumps(full_metadata),
+                time.time(),
+            ),
+        )
+
+    def has_metadata_token(self, token: str) -> bool:
+        """Parameterized check whether a JSON-encoded string token appears in metadata."""
+        json_needle = json.dumps(str(token))
+        escaped = (
+            json_needle.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        row = self.db.fetchone(
+            f"SELECT 1 FROM {self.table_name} WHERE metadata LIKE ? ESCAPE '\\' LIMIT 1",
+            (f"%{escaped}%",),
+        )
+        return row is not None
 
     def search(
         self,
@@ -238,25 +278,22 @@ class VectorMemory:
         limit: int = 5,
         filter_str: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Performs a semantic search using vector similarity and optional metadata pre-filtering."""
+        """Perform semantic search using numpy float32 cosine distance."""
         if not query_vector or len(query_vector) != self.get_dimension():
             return []
 
-        table = self.db.open_table(self.table_name)
-
-        query = table.search(query_vector)
-        if filter_str:
-            query = query.where(filter_str)
-
-        results = query.limit(limit).to_arrow()
+        rows = self.db.vector_search(
+            self.table_name,
+            query_vector,
+            vector_col="vector",
+            where_sql=filter_str or "",
+            limit=limit,
+        )
 
         model_name = get_embedding_service().get_model_name()
-
         mismatched_models: set[str] = set()
-        processed = []
-        for row in results.to_pylist():
-            # Legacy/pre-stamped rows can carry null or malformed metadata
-            # cells — one bad row must not kill the whole search.
+        processed: List[Dict[str, Any]] = []
+        for row in rows:
             raw_metadata = row.get("metadata")
             try:
                 rec_metadata = (
@@ -268,10 +305,8 @@ class VectorMemory:
                     rec_metadata = {}
             except (ValueError, TypeError):
                 rec_metadata = {}
+
             rec_model = rec_metadata.get("embedding_model")
-            # Rows indexed under a different embedding model live in a
-            # different vector space — their distances are meaningless, so
-            # they are filtered out (reindex with 'aja reindex-embeddings').
             if rec_model:
                 clean_rec = rec_model.replace("fastembed/", "")
                 clean_curr = model_name.replace("fastembed/", "")
@@ -279,13 +314,12 @@ class VectorMemory:
                     mismatched_models.add(rec_model)
                     continue
             if not rec_model:
-                # Legacy rows written before model stamping existed.
                 rec_metadata["embedding_model"] = "unknown"
 
             processed.append({
                 "text": row["text"],
                 "metadata": rec_metadata,
-                "score": row.get("_distance", 0),
+                "score": row.get("_distance", 0.0),
             })
 
         if mismatched_models and self.table_name not in _WARNED_TABLES:
@@ -299,62 +333,66 @@ class VectorMemory:
             _WARNED_TABLES.add(self.table_name)
         return processed
 
-    def clear(self):
-        """Wipes the memory table."""
-        existing = list_tables_defensive(self.db)
-
-        if self.table_name in existing:
+    def clear(self) -> None:
+        """Wipe the memory table."""
+        if self.db.table_exists(self.table_name):
             self.db.drop_table(self.table_name)
             self.init_table()
 
 
 class MultimodalVectorMemory:
-    """
-    Multimodal Semantic Memory implementing Pattern A+ with RRF Fallback on LanceDB.
+    """Multimodal Semantic Memory implementing Pattern A+ with RRF fallback on SQLite.
 
-    Architecture (Triad-Validated):
-    - bge_vector: 1024-dim dense representation (BGE-M3) for deep text, code, exact entities.
-    - gemma_vector: 768-dim multimodal representation (EmbeddingGemma 2) for images/audio.
-    - Pattern A+ Retrieval:
-      1. Primary Path (Fast): Targeted modality routing (text -> bge_vector, media -> gemma_vector).
-      2. Confidence Guard: If primary path yields < min_confidence_hits or low confidence,
-         triggers Reciprocal Rank Fusion (RRF with k=60) across both vector columns.
+    - ``bge_vector``: 1024-dim dense representation (BGE-M3) for text/code.
+    - ``gemma_vector``: 768-dim multimodal representation (EmbeddingGemma 2) for media.
     """
 
-    DEFAULT_BGE_DIM = 1024
-    DEFAULT_GEMMA_DIM = 768
+    DEFAULT_BGE_DIM = DEFAULT_BGE_DIM
+    DEFAULT_GEMMA_DIM = DEFAULT_GEMMA_DIM
     RRF_K = 60
 
     def __init__(
         self,
         table_name: str = "vault_multimodal_memory",
         db_path: Optional[Union[str, Path]] = None,
-        db: Optional[Any] = None,
+        db: Optional[SQLiteStore] = None,
     ):
         if db is not None:
             self.db = db
         elif db_path is not None:
-            self.db = get_lancedb_connection(db_path)
+            self.db = get_sqlite_store(db_path)
         else:
             mgr = get_memory_manager()
             self.db = mgr.db
-        self.table_name = table_name
+        self.table_name = validate_ident(table_name)
         self.init_table()
 
-    def init_table(self):
-        """Ensures the multimodal table exists with dual vector columns."""
-        existing = list_tables_defensive(self.db)
-        if self.table_name not in existing:
-            schema = pa.schema([
-                pa.field("bge_vector", pa.list_(pa.float32(), self.DEFAULT_BGE_DIM)),
-                pa.field("gemma_vector", pa.list_(pa.float32(), self.DEFAULT_GEMMA_DIM)),
-                pa.field("content", pa.string()),
-                pa.field("content_type", pa.string()),  # 'note' | 'code' | 'screenshot' | 'photo' | 'audio'
-                pa.field("file_path", pa.string()),
-                pa.field("metadata", pa.string()),  # JSON-encoded metadata
-                pa.field("timestamp", pa.float64()),
-            ])
-            self.db.create_table(self.table_name, schema=schema)
+    def init_table(self) -> None:
+        """Ensure the multimodal table exists with dual vector BLOB columns."""
+        if self.table_name == "vault_multimodal_memory":
+            self.db.ensure_table(self.table_name)
+        else:
+            tbl = self.table_name
+            self.db.ensure_table(
+                tbl,
+                ddl=(
+                    f"CREATE TABLE IF NOT EXISTS {tbl} ("
+                    f"bge_vector BLOB, "
+                    f"bge_vector_dim INTEGER DEFAULT {self.DEFAULT_BGE_DIM}, "
+                    f"gemma_vector BLOB, "
+                    f"gemma_vector_dim INTEGER DEFAULT {self.DEFAULT_GEMMA_DIM}, "
+                    f"content TEXT DEFAULT '', "
+                    f"content_type TEXT DEFAULT 'note', "
+                    f"file_path TEXT DEFAULT '', "
+                    f"metadata TEXT DEFAULT '{{}}', "
+                    f"timestamp REAL DEFAULT 0.0)"
+                ),
+                indexes=(
+                    f"CREATE INDEX IF NOT EXISTS idx_{tbl}_path ON {tbl}(file_path)",
+                    f"CREATE INDEX IF NOT EXISTS idx_{tbl}_type ON {tbl}(content_type)",
+                    f"CREATE INDEX IF NOT EXISTS idx_{tbl}_ts ON {tbl}(timestamp)",
+                ),
+            )
 
     def add(
         self,
@@ -364,22 +402,27 @@ class MultimodalVectorMemory:
         content_type: str = "note",
         file_path: str = "",
         metadata: Optional[Dict[str, Any]] = None,
-    ):
-        """Adds a multimodal semantic record with dual vectors."""
-        table = self.db.open_table(self.table_name)
+    ) -> None:
+        """Add a multimodal semantic record with dual float32 BLOB vectors."""
         bge_vec = bge_vector if bge_vector is not None else [0.0] * self.DEFAULT_BGE_DIM
         gemma_vec = gemma_vector if gemma_vector is not None else [0.0] * self.DEFAULT_GEMMA_DIM
-
-        row = {
-            "bge_vector": bge_vec,
-            "gemma_vector": gemma_vec,
-            "content": content,
-            "content_type": content_type,
-            "file_path": file_path,
-            "metadata": json.dumps(metadata or {}),
-            "timestamp": time.time(),
-        }
-        table.add([row])
+        self.db.execute(
+            f"INSERT INTO {self.table_name} "
+            "(bge_vector, bge_vector_dim, gemma_vector, gemma_vector_dim, "
+            "content, content_type, file_path, metadata, timestamp) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                encode_vector(bge_vec),
+                vector_length(bge_vec),
+                encode_vector(gemma_vec),
+                vector_length(gemma_vec),
+                content,
+                content_type,
+                file_path,
+                json.dumps(metadata or {}),
+                time.time(),
+            ),
+        )
 
     def search_column(
         self,
@@ -388,15 +431,16 @@ class MultimodalVectorMemory:
         limit: int = 5,
         filter_str: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Searches a specific vector column (bge_vector or gemma_vector)."""
-        table = self.db.open_table(self.table_name)
-        query = table.search(query_vector, vector_column_name=vector_column_name)
-        if filter_str:
-            query = query.where(filter_str)
-
-        arrow_res = query.limit(limit).to_arrow()
-        results = []
-        for row in arrow_res.to_pylist():
+        """Search a specific vector column (``bge_vector`` or ``gemma_vector``)."""
+        rows = self.db.vector_search(
+            self.table_name,
+            query_vector,
+            vector_col=validate_ident(vector_column_name),
+            where_sql=filter_str or "",
+            limit=limit,
+        )
+        results: List[Dict[str, Any]] = []
+        for row in rows:
             raw_meta = row.get("metadata")
             try:
                 meta = json.loads(raw_meta) if isinstance(raw_meta, str) and raw_meta.strip() else {}
@@ -421,13 +465,7 @@ class MultimodalVectorMemory:
         min_confidence_hits: int = 3,
         filter_str: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        Pattern A+ Search:
-        1. Fast Path (Pattern A): Query primary_column (e.g. bge_vector for text).
-        2. Confidence Check: If >= min_confidence_hits return immediately.
-        3. Fallback (Pattern B / RRF): If results are sparse/ambiguous and secondary_vector is
-           provided, query secondary_column and fuse rankings using Reciprocal Rank Fusion.
-        """
+        """Pattern A+ search with Reciprocal Rank Fusion fallback across dual columns."""
         primary_results = self.search_column(
             query_vector=primary_vector,
             vector_column_name=primary_column,
@@ -435,11 +473,9 @@ class MultimodalVectorMemory:
             filter_str=filter_str,
         )
 
-        # Fast-path exit if primary results are strong
         if len(primary_results) >= min_confidence_hits or secondary_vector is None:
             return primary_results
 
-        # Fallback to secondary column & RRF fusion
         secondary_results = self.search_column(
             query_vector=secondary_vector,
             vector_column_name=secondary_column,
@@ -447,7 +483,6 @@ class MultimodalVectorMemory:
             filter_str=filter_str,
         )
 
-        # Apply Reciprocal Rank Fusion (k=60)
         rrf_scores: Dict[str, float] = {}
         items_map: Dict[str, Dict[str, Any]] = {}
 
@@ -472,9 +507,8 @@ class MultimodalVectorMemory:
                 items_map[key] = item
             rrf_scores[key] = rrf_scores.get(key, 0.0) + (1.0 / (self.RRF_K + rank + 1))
 
-        # Sort by highest fused RRF score
         sorted_keys = sorted(rrf_scores.keys(), key=lambda k: rrf_scores[k], reverse=True)
-        fused_results = []
+        fused_results: List[Dict[str, Any]] = []
         for key in sorted_keys[:limit]:
             item = items_map[key]
             item["rrf_score"] = rrf_scores[key]

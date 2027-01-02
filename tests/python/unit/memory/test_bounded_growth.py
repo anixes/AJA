@@ -17,7 +17,7 @@ from aja.memory.secretary import AJAMemory
 
 @pytest.fixture()
 def memory(tmp_path):
-    return AJAMemory(db_path=str(tmp_path / "lancedb"))
+    return AJAMemory(db_path=tmp_path / "aja.db")
 
 
 def test_get_chat_history_returns_newest_n_ascending(memory, monkeypatch):
@@ -52,24 +52,20 @@ def test_chat_ttl_prune_deletes_stale_keeps_fresh(memory):
     for i in range(3):
         memory.mirror_chat_message("user", f"stale-{i}")
 
-    # Backdate the stale half via direct table.update.
-    table = memory.db.open_table("aja_chat_history")
-    stale_ids = [
-        r["message_id"] for r in table.search().to_list()
-        if r["content"].startswith("stale-")
-    ]
+    # Backdate the stale half via direct SQL update.
+    rows = memory.db.fetchall("SELECT message_id, content FROM aja_chat_history")
+    stale_ids = [r["message_id"] for r in rows if r["content"].startswith("stale-")]
     assert len(stale_ids) == 3
     for mid in stale_ids:
-        table.update(
-            where=f"message_id = '{mid}'",
-            values={"timestamp": float(now - 40 * 24 * 3600)},
+        memory.db.execute(
+            "UPDATE aja_chat_history SET timestamp = ? WHERE message_id = ?",
+            (float(now - 40 * 24 * 3600), mid),
         )
 
     removed = memory._prune_chat_history(ttl_days=30)
     assert removed == len(stale_ids)
 
-    # Re-open: the old handle is pinned to the pre-delete table version.
-    fresh_rows = memory.db.open_table("aja_chat_history").search().to_list()
+    fresh_rows = memory.db.fetchall("SELECT message_id, content FROM aja_chat_history")
     remaining = {r["message_id"] for r in fresh_rows}
     for mid in stale_ids:
         assert mid not in remaining

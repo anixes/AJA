@@ -28,8 +28,8 @@ def test_memory_pool_per_workspace_isolation(temp_pool_dir):
     mgr_b = pool.get_manager("ws_b", memory_dir=dir_b)
 
     assert mgr_a is not mgr_b
-    assert Path(mgr_a.db_path).resolve() == (dir_a / "lancedb").resolve()
-    assert Path(mgr_b.db_path).resolve() == (dir_b / "lancedb").resolve()
+    assert Path(mgr_a.db_path).resolve() == (dir_a / "aja.db").resolve()
+    assert Path(mgr_b.db_path).resolve() == (dir_b / "aja.db").resolve()
 
     # Verify cached retrieval
     mgr_a_cached = pool.get_manager("ws_a", memory_dir=dir_a)
@@ -50,7 +50,7 @@ def test_memory_pool_contextvar_integration(temp_pool_dir):
 
     try:
         mgr = pool.get_manager()
-        assert Path(mgr.db_path).resolve() == (storage / "memory" / "lancedb").resolve()
+        assert Path(mgr.db_path).resolve() == (storage / "memory" / "aja.db").resolve()
     finally:
         reset_current_workspace(token)
         pool.close_all()

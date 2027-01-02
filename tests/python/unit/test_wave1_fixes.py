@@ -125,14 +125,13 @@ def test_scheduler_journal_full_metadata_round_trip_lancedb(tmp_path, monkeypatc
     assert completed_events[1]["success"] is False
 
     # Simulate stale active_run_id lingering in DB row, then rebuild
-    table = mem.db.open_table("aja_tasks")
     stale_row = mem.get_task(job_id)
     stale_meta = json.loads(stale_row["metadata_json"])
     stale_meta["active_run_id"] = "stale-run"
     stale_meta["active_trace_id"] = "stale-trace"
-    table.update(
-        where=f"task_id = '{job_id}'",
-        values={"metadata_json": json.dumps(stale_meta)},
+    mem.db.execute(
+        "UPDATE aja_tasks SET metadata_json = ? WHERE task_id = ?",
+        (json.dumps(stale_meta), job_id),
     )
     sj_mod.rebuild_scheduler_projections(job_id)
     after_stale = json.loads(mem.get_task(job_id)["metadata_json"])
@@ -140,7 +139,7 @@ def test_scheduler_journal_full_metadata_round_trip_lancedb(tmp_path, monkeypatc
     assert "active_trace_id" not in after_stale
 
     # Simulate total DB row loss and rebuild purely from journal
-    table.delete(f"task_id = '{job_id}'")
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
     assert mem.get_task(job_id) is None
 
     sj_mod.rebuild_scheduler_projections(job_id)
@@ -200,8 +199,7 @@ def test_scheduler_journal_edge_cases_reg_last_run_and_null_clear(tmp_path, monk
             },
         }
     )
-    table = mem.db.open_table("aja_tasks")
-    table.delete(f"task_id = '{job_id}'")
+    mem.db.execute("DELETE FROM aja_tasks WHERE task_id = ?", (job_id,))
     sj_mod.rebuild_scheduler_projections(job_id)
     rebuilt_reg = json.loads(mem.get_task(job_id)["metadata_json"])
     assert rebuilt_reg["last_run"] == 1700000000.0

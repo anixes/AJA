@@ -1,75 +1,54 @@
-"""Regression tests for crash-corruption self-healing in AJAMemory.
+"""Regression tests for SQLite schema initialization & journal rebuild in AJAMemory.
 
-A hard power-cut during a table write can leave a LanceDB table with an
-empty (zero-field) schema; every query then fails with
-``LanceError(Schema): No field named ...`` and the autonomous worker
-error-loops. These tests pin the empty-schema repair pass:
-
-- empty-schema known tables are dropped + recreated with canonical schemas
-- aja_missions projections are rebuilt from the JSONL journals (source of truth)
-- non-empty-schema tables and unknown tables are never touched
-- a per-table repair failure never blocks startup
-
-API note (lancedb 0.30.2, verified live): ``db.create_table(name)`` with no
-args raises ValueError; an empty-schema table is produced by
-``db.create_table(name, schema=pa.schema([]))`` — that is the corruption
-signature reproduced here.
+Previously tested LanceDB empty-schema crash repair; under SQLite (WAL),
+``AJAMemory._init_tables()`` ensures all canonical tables exist idempotently,
+rebuilds ``aja_missions`` projections from the JSONL journals (source of truth)
+when the table is absent, and leaves unrelated/unknown tables untouched.
 """
 
 import json
-import logging
 
-import lancedb
-import pyarrow as pa
 import pytest
 
 from aja.memory import secretary as sec_module
-from aja.memory.secretary import AJAMemory, MISSIONS_SCHEMA, list_tables_defensive
+from aja.memory.manager import list_tables_defensive
+from aja.memory.secretary import AJAMemory
+from aja.memory.sqlite_store import (
+    SCHEMA_DEFINITIONS,
+    SQLiteStore,
+    reset_sqlite_connections,
+)
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
-    """Hermetic DATA_DIR redirect for both module globals the repair path
+    """Hermetic DATA_DIR redirect for both module globals the init path
     resolves through (secretary constants + mission journal replay target)."""
     monkeypatch.setattr(sec_module, "DATA_DIR", tmp_path)
     monkeypatch.setattr("aja.runtime.mission_journal.DATA_DIR", tmp_path)
     monkeypatch.setattr(sec_module, "_instance", None)
-    return tmp_path
+    yield tmp_path
+    reset_sqlite_connections()
 
 
-def _connect(env):
-    return lancedb.connect(str(env / "lancedb"))
+def _db_path(env):
+    return env / "aja.db"
 
 
-def _corrupt(db, name):
-    """Reproduces the crash signature observed on this machine: a listed
-    table whose schema has zero fields."""
-    db.create_table(name, schema=pa.schema([]))
+class TestMissionsInitAndRebuild:
+    def test_missing_missions_table_is_created_with_canonical_columns(self, env):
+        mem = AJAMemory(db_path=_db_path(env))
+        store = SQLiteStore(_db_path(env))
+        try:
+            assert store.table_exists("aja_missions")
+            actual_cols = set(store.table_columns("aja_missions"))
+            assert actual_cols.issuperset({"mission_id", "goal", "status", "priority", "metadata_json"})
+            assert mem.list_missions(status="PENDING") == []
+            assert "aja_missions" in SCHEMA_DEFINITIONS
+        finally:
+            store.close()
 
-
-def _field_names(db, name):
-    return list(db.open_table(name).schema.names)
-
-
-class TestMissionsRepair:
-    def test_empty_schema_missions_table_is_repaired(self, env, caplog):
-        db = _connect(env)
-        _corrupt(db, "aja_missions")
-        assert _field_names(db, "aja_missions") == []
-
-        with caplog.at_level(logging.WARNING, logger="aja.memory.secretary"):
-            mem = AJAMemory(db_path=str(env / "lancedb"))
-
-        repaired = db.open_table("aja_missions")
-        assert repaired.schema.equals(MISSIONS_SCHEMA)
-        # The incident signature: filtered queries on the repaired table work.
-        assert mem.list_missions(status="PENDING") == []
-        assert any(
-            "repaired crash-corrupted empty-schema table 'aja_missions'" in r.message
-            for r in caplog.records
-        )
-
-    def test_repair_rebuilds_projections_from_journal(self, env):
+    def test_init_rebuilds_projections_from_journal_when_table_absent(self, env):
         journal_dir = env / "missions"
         journal_dir.mkdir(parents=True)
         events = [
@@ -97,10 +76,7 @@ class TestMissionsRepair:
             "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
         )
 
-        db = _connect(env)
-        _corrupt(db, "aja_missions")
-
-        mem = AJAMemory(db_path=str(env / "lancedb"))
+        mem = AJAMemory(db_path=_db_path(env))
 
         restored = mem.get_mission("wave3test")
         assert restored is not None
@@ -109,72 +85,74 @@ class TestMissionsRepair:
         assert restored["priority"] == 2
 
 
-class TestRepairBoundaries:
-    def test_nonempty_and_unknown_tables_never_touched(self, env):
-        db = _connect(env)
-        # Healthy-known table carrying a NON-canonical but non-empty schema:
-        # must survive init untouched (repair only keys on zero-field count).
-        db.create_table(
-            "aja_tasks", schema=pa.schema([("legacy_col", pa.string())])
-        )
-        # Unknown table even with the corruption signature: out of scope.
-        _corrupt(db, "aja_unknown")
+class TestInitBoundaries:
+    def test_existing_and_unknown_tables_never_dropped(self, env):
+        store = SQLiteStore(_db_path(env))
+        store.execute("CREATE TABLE aja_unknown (legacy_col TEXT)")
+        store.execute("INSERT INTO aja_unknown (legacy_col) VALUES ('keep-me')")
+        store.close()
 
-        AJAMemory(db_path=str(env / "lancedb"))
+        AJAMemory(db_path=_db_path(env))
 
-        assert _field_names(db, "aja_tasks") == ["legacy_col"]
-        assert "aja_unknown" in set(list_tables_defensive(db))
-        assert _field_names(db, "aja_unknown") == []  # still corrupt, untouched
+        check_store = SQLiteStore(_db_path(env))
+        try:
+            assert "aja_unknown" in set(list_tables_defensive(check_store))
+            assert check_store.table_columns("aja_unknown") == ["legacy_col"]
+            row = check_store.fetchone("SELECT legacy_col FROM aja_unknown")
+            assert row is not None and row[0] == "keep-me"
+        finally:
+            check_store.close()
 
-    def test_multiple_known_tables_all_repaired(self, env):
-        db = _connect(env)
-        for name in ("aja_workers", "aja_missions", "aja_chat_history"):
-            _corrupt(db, name)
-
-        AJAMemory(db_path=str(env / "lancedb"))
-
-        from aja.memory.secretary import (
-            CHAT_HISTORY_SCHEMA,
-            WORKERS_SCHEMA,
-        )
-
-        assert db.open_table("aja_workers").schema.equals(WORKERS_SCHEMA)
-        assert db.open_table("aja_missions").schema.equals(MISSIONS_SCHEMA)
-        assert db.open_table("aja_chat_history").schema.equals(CHAT_HISTORY_SCHEMA)
+    def test_all_canonical_secretary_tables_created(self, env):
+        AJAMemory(db_path=_db_path(env))
+        store = SQLiteStore(_db_path(env))
+        try:
+            tables = set(list_tables_defensive(store))
+            for name in ("aja_workers", "aja_missions", "aja_chat_history", "aja_tasks", "aja_approvals"):
+                assert name in tables
+        finally:
+            store.close()
 
 
-class TestRepairIsolation:
-    def test_single_table_failure_does_not_block_startup(self, env, monkeypatch):
-        db = _connect(env)
-        _corrupt(db, "aja_missions")
-        _corrupt(db, "aja_chat_history")
+class TestRebuildIsolation:
+    def test_journal_rebuild_failure_does_not_block_startup(self, env, monkeypatch):
+        called = False
 
-        real_connect = lancedb.connect
-
-        class _FailingDropDB:
-            """Proxy that makes drop_table fail for exactly one table."""
-
-            def __init__(self, inner):
-                self._inner = inner
-
-            def __getattr__(self, item):
-                return getattr(self._inner, item)
-
-            def drop_table(self, name, *args, **kwargs):
-                if name == "aja_chat_history":
-                    raise RuntimeError("simulated IO failure during drop")
-                return self._inner.drop_table(name, *args, **kwargs)
+        def _boom(memory=None):
+            nonlocal called
+            called = True
+            raise RuntimeError("simulated journal replay failure")
 
         monkeypatch.setattr(
-            sec_module.lancedb,
-            "connect",
-            lambda path: _FailingDropDB(real_connect(path)),
+            "aja.runtime.mission_journal.rebuild_all_mission_projections",
+            _boom,
         )
 
-        # Must not raise despite chat_history repair blowing up.
-        mem = AJAMemory(db_path=str(env / "lancedb"))
+        # Must not raise despite journal replay blowing up.
+        mem = AJAMemory(db_path=_db_path(env))
+        assert called is True
+        assert mem.list_missions(status="PENDING") == []
+        assert mem.db.table_exists("aja_missions")
 
-        # Missions was still repaired; broken chat_history left as-is but
-        # startup survived.
-        assert db.open_table("aja_missions").schema.equals(MISSIONS_SCHEMA)
-        assert _field_names(real_connect(str(env / "lancedb")), "aja_chat_history") == []
+    def test_isolated_mission_create_and_update_target_own_db(self, env):
+        db_a = env / "a.db"
+        db_b = env / "b.db"
+        mem_a = AJAMemory(db_path=db_a)
+        mem_b = AJAMemory(db_path=db_b)
+
+        created = mem_a.create_mission("isolated goal", priority=3)
+        mid = created["mission_id"]
+
+        row_a = mem_a.get_mission(mid)
+        assert row_a is not None
+        assert row_a["goal"] == "isolated goal"
+        assert row_a["priority"] == 3
+        assert row_a["status"] == "PENDING"
+        assert mem_b.get_mission(mid) is None
+
+        mem_a.update_mission(mid, {"status": "DONE", "result_summary": "ok"})
+        updated_a = mem_a.get_mission(mid)
+        assert updated_a is not None
+        assert updated_a["status"] == "DONE"
+        assert updated_a["result_summary"] == "ok"
+        assert mem_b.get_mission(mid) is None

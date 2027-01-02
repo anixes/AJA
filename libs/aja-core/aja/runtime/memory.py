@@ -1,96 +1,109 @@
-import lancedb
-import pyarrow as pa
 import json
 import time
-from datetime import datetime
-from typing import List, Dict, Any, Optional
-from pathlib import Path
-from aja.config import PROJECT_ROOT, DATA_DIR
-from aja.memory.manager import list_tables_defensive
+import uuid
+from typing import Any, Dict, List, Optional
+
+from aja.memory.sqlite_store import get_sqlite_store, validate_ident
+
 
 class MemoryTree:
-    """
-    High-performance Unified Memory for Agent powered by Apache Arrow and LanceDB.
-    Replaces legacy LanceDB/Arrow with a columnar data store for maximum hardware efficiency.
-    """
+    """Unified agent activity memory backed by SQLite + FTS5."""
+
     def __init__(self, table_name: str = "agent_activity"):
-        self.db_path = DATA_DIR / "lancedb"
-        self.db_path.mkdir(parents=True, exist_ok=True)
-        self.uri = str(self.db_path)
-        self.db = lancedb.connect(self.uri)
-        self.table_name = table_name
+        self.db = get_sqlite_store()
+        self.db_path = self.db.db_path
+        self.uri = self.db.uri
+        self.table_name = validate_ident(table_name)
         self._ensure_table()
 
-    def _ensure_table(self):
-        """Ensures the activity table exists with an Arrow-optimized schema."""
-        existing_tables = list_tables_defensive(self.db)
-        
-        if self.table_name not in existing_tables:
-            # Schema design for maximum performance
-            schema = pa.schema([
-                pa.field("id", pa.string()),
-                pa.field("type", pa.string()), # 'activity', 'fact', 'summary'
-                pa.field("content", pa.string()),
-                pa.field("timestamp", pa.float64()),
-                pa.field("metadata", pa.string()), # JSON-encoded
-                pa.field("parent_id", pa.string())
-            ])
-            self.db.create_table(self.table_name, schema=schema)
+    def _ensure_table(self) -> None:
+        if self.table_name == "agent_activity":
+            self.db.ensure_table(self.table_name)
+        else:
+            tbl = self.table_name
+            self.db.ensure_table(
+                tbl,
+                ddl=(
+                    f"CREATE TABLE IF NOT EXISTS {tbl} ("
+                    "id TEXT PRIMARY KEY, "
+                    "type TEXT DEFAULT 'activity', "
+                    "content TEXT DEFAULT '', "
+                    "timestamp REAL DEFAULT 0.0, "
+                    "metadata TEXT DEFAULT '{}', "
+                    "parent_id TEXT DEFAULT '')"
+                ),
+                indexes=(
+                    f"CREATE INDEX IF NOT EXISTS idx_{tbl}_ts ON {tbl}(timestamp)",
+                ),
+            )
 
-    def add_activity(self, content: str, metadata: Optional[Dict[str, Any]] = None, parent_id: str = ""):
-        """Adds a new activity record using Apache Arrow zero-copy insertion."""
-        table = self.db.open_table(self.table_name)
-        node_id = f"node_{int(time.time() * 1000)}"
-        
-        data = [{
-            "id": node_id,
-            "type": "activity",
-            "content": content,
-            "timestamp": time.time(),
-            "metadata": json.dumps(metadata or {}),
-            "parent_id": parent_id
-        }]
-        # LanceDB/Arrow high-speed ingestion
-        table.add(data)
+    def add_activity(
+        self,
+        content: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        parent_id: str = "",
+    ) -> str:
+        """Add a new activity record with collision-free ID."""
+        node_id = f"node_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        self.db.execute(
+            f"""
+            INSERT INTO {self.table_name} (id, type, content, timestamp, metadata, parent_id)
+            VALUES (?, 'activity', ?, ?, ?, ?)
+            """,
+            (node_id, content, time.time(), json.dumps(metadata or {}), parent_id),
+        )
+        return node_id
 
     def search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """
-        Full-text search on columnar data.
-        Note: This is now backed by Arrow's SIMD-accelerated filtering.
-        """
-        table = self.db.open_table(self.table_name)
-        # Standard LanceDB SQL filtering with single-quote escaping
-        escaped = query.replace("'", "''")
-        rows = table.search().where(f"content LIKE '%{escaped}%'").limit(limit).to_list()
+        """Full-text search using FTS5 when available, with parameterized LIKE fallback."""
+        rows: List[Dict[str, Any]] = []
+        if self.table_name == "agent_activity":
+            rows = self.db.fts_search(
+                "agent_activity_fts",
+                query,
+                base_table=self.table_name,
+                limit=limit,
+                vector_cols=(),
+            )
+        if not rows:
+            escaped = (
+                str(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            raw = self.db.fetchall(
+                f"SELECT content, metadata, timestamp FROM {self.table_name} "
+                "WHERE content LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT ?",
+                (f"%{escaped}%", int(limit)),
+            )
+            rows = [dict(r) for r in raw]
 
         return [
             {
                 "content": row["content"],
-                "metadata": json.loads(row["metadata"]),
+                "metadata": json.loads(row["metadata"]) if row.get("metadata") else {},
                 "timestamp": row["timestamp"],
             }
             for row in rows
         ]
 
     def get_recent_history(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Retrieves recent history sorted by descending timestamp."""
-        table = self.db.open_table(self.table_name)
-        rows = table.search().limit(limit).to_list()
-        rows.sort(key=lambda row: row.get("timestamp", 0.0), reverse=True)
-
+        """Retrieve recent history sorted strictly by descending timestamp."""
+        rows = self.db.fetchall(
+            f"SELECT type, content, timestamp FROM {self.table_name} "
+            "ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+            (int(limit),),
+        )
         return [
             {
                 "type": row["type"],
                 "content": row["content"],
                 "timestamp": row["timestamp"],
             }
-            for row in rows[:limit]
+            for row in rows
         ]
 
-    def clear(self):
-        """Wipes the memory table."""
-        existing = list_tables_defensive(self.db)
-            
-        if self.table_name in existing:
-            self.db.drop_table(self.table_name)
+    def clear(self) -> None:
+        """Wipe the activity table."""
+        if self.db.table_exists(self.table_name):
+            self.db.execute(f"DELETE FROM {self.table_name}")
+        else:
             self._ensure_table()

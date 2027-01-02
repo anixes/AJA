@@ -1,7 +1,7 @@
 """
 libs/aja-core/aja/memory/failure_memory.py
 =========================================
-CoALA Failure Memory backed by persistent LanceDB tables (core_failures).
+CoALA Failure Memory backed by persistent SQLite table (core_failures).
 Tracks failure patterns, error signatures, root causes, and suggested mitigations
 to prevent repetitive failure cycles and bias plan generation away from broken paths.
 """
@@ -19,8 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-import pyarrow as pa
-from aja.memory.manager import get_lancedb_connection, list_tables_defensive
+from aja.memory.manager import list_tables_defensive
+from aja.memory.sqlite_store import (
+    DEFAULT_VECTOR_DIM,
+    SQLiteStore,
+    encode_vector,
+    get_sqlite_store,
+    row_to_dict,
+    vector_length,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,23 +74,19 @@ def _derive_suggested_mitigation(error_type: str, error_message: str) -> str:
 
 
 class FailureMemory:
-    """
-    Persistent CoALA Failure Memory.
-    Captures failure patterns, computes error signatures, and allows semantic search
-    and plan penalty evaluation over persistent LanceDB table 'core_failures'.
-    """
+    """Persistent CoALA Failure Memory backed by SQLite table ``core_failures``."""
 
     def __init__(
         self,
         db_path: Optional[Union[str, Path]] = None,
-        db: Optional[Any] = None,
+        db: Optional[SQLiteStore] = None,
     ):
         self.records: List[Dict[str, Any]] = []
 
         if db is not None:
             self.db = db
         else:
-            self.db = get_lancedb_connection(db_path)
+            self.db = get_sqlite_store(db_path)
 
         self.table_name = "core_failures"
         self._embedding_service_instance = None
@@ -119,31 +122,10 @@ class FailureMemory:
                 return int(self.embedding_service.get_dimension())
             except Exception:
                 pass
-        return 384
+        return DEFAULT_VECTOR_DIM
 
-    def _init_table(self):
-        existing = list_tables_defensive(self.db)
-        if self.table_name not in existing:
-            dim = self._get_dimension()
-            schema = pa.schema(
-                [
-                    ("failure_id", pa.string()),
-                    ("failure_pattern", pa.string()),
-                    ("error_signature", pa.string()),
-                    ("root_cause", pa.string()),
-                    ("suggested_mitigation", pa.string()),
-                    ("timestamp", pa.float64()),
-                    ("created_at", pa.string()),
-                    ("goal", pa.string()),
-                    ("failed_node", pa.string()),
-                    ("error_type", pa.string()),
-                    ("error_message", pa.string()),
-                    ("state_json", pa.string()),
-                    ("plan_json", pa.string()),
-                    ("vector", pa.list_(pa.float32(), dim)),
-                ]
-            )
-            self.db.create_table(self.table_name, schema=schema)
+    def _init_table(self) -> None:
+        self.db.ensure_table(self.table_name)
 
     def _classify(self, error: Any) -> str:
         error_lower = str(error).lower()
@@ -214,28 +196,36 @@ class FailureMemory:
 
         try:
             self._init_table()
-            table = self.db.open_table(self.table_name)
-            arrow_row = [
-                {
-                    "failure_id": fail_id,
-                    "failure_pattern": goal,
-                    "error_signature": sig,
-                    "root_cause": error_type,
-                    "suggested_mitigation": mitigation,
-                    "timestamp": float(now_ts),
-                    "created_at": now_iso,
-                    "goal": goal,
-                    "failed_node": str(failed_node),
-                    "error_type": error_type,
-                    "error_message": error_msg,
-                    "state_json": json.dumps(system_state if isinstance(system_state, dict) else {}),
-                    "plan_json": plan_str,
-                    "vector": vector,
-                }
-            ]
-            table.add(arrow_row)
+            self.db.execute(
+                """
+                INSERT INTO core_failures (
+                    failure_id, failure_pattern, error_signature, root_cause,
+                    suggested_mitigation, timestamp, created_at, goal, failed_node,
+                    error_type, error_message, state_json, plan_json,
+                    vector, vector_dim
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fail_id,
+                    goal,
+                    sig,
+                    error_type,
+                    mitigation,
+                    float(now_ts),
+                    now_iso,
+                    goal,
+                    str(failed_node),
+                    error_type,
+                    error_msg,
+                    json.dumps(system_state if isinstance(system_state, dict) else {}),
+                    plan_str,
+                    encode_vector(vector),
+                    vector_length(vector),
+                ),
+            )
         except Exception as exc:
-            logger.debug("[FailureMemory] Failed writing failure to LanceDB: %s", exc)
+            logger.debug("[FailureMemory] Failed writing failure to SQLite: %s", exc)
 
         return fail_id
 
@@ -246,14 +236,11 @@ class FailureMemory:
         error_type: Optional[str] = None,
         filter_str: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        existing = list_tables_defensive(self.db)
-        if self.table_name not in existing:
+        if self.table_name not in list_tables_defensive(self.db):
             return self._find_in_memory(query, limit, error_type)
 
         try:
-            table = self.db.open_table(self.table_name)
-            count = table.count_rows() if hasattr(table, "count_rows") else len(table)
-            if count == 0:
+            if self.db.count_rows(self.table_name) == 0:
                 return self._find_in_memory(query, limit, error_type)
         except Exception:
             return self._find_in_memory(query, limit, error_type)
@@ -267,21 +254,32 @@ class FailureMemory:
                 query_emb = None
 
         try:
-            if query_emb and len(query_emb) == dim:
-                search_builder = table.search(query_emb)
-            else:
-                search_builder = table.search()
-
-            filters = []
+            clauses: List[str] = []
+            params: List[Any] = []
             if error_type:
-                filters.append(f"error_type = '{error_type}'")
+                clauses.append("error_type = ?")
+                params.append(error_type)
             if filter_str:
-                filters.append(f"({filter_str})")
+                clauses.append(f"({filter_str})")
+            where_sql = " AND ".join(clauses)
 
-            if filters:
-                search_builder = search_builder.where(" AND ".join(filters))
+            if query_emb and len(query_emb) == dim:
+                candidates = self.db.vector_search(
+                    self.table_name,
+                    query_emb,
+                    vector_col="vector",
+                    where_sql=where_sql,
+                    params=params,
+                    limit=limit,
+                )
+            else:
+                sql = f"SELECT * FROM {self.table_name}"
+                if where_sql:
+                    sql += f" WHERE {where_sql}"
+                sql += " LIMIT ?"
+                rows = self.db.fetchall(sql, params + [int(limit)])
+                candidates = [row_to_dict(r, vector_cols=("vector",)) for r in rows]
 
-            candidates = search_builder.limit(limit).to_arrow().to_pylist()
             results = []
             for row in candidates:
                 results.append(
@@ -303,7 +301,7 @@ class FailureMemory:
                 )
             return results
         except Exception as exc:
-            logger.debug("[FailureMemory] LanceDB search failed: %s", exc)
+            logger.debug("[FailureMemory] SQLite search failed: %s", exc)
             return self._find_in_memory(query, limit, error_type)
 
     def _find_in_memory(
@@ -325,7 +323,9 @@ class FailureMemory:
     def search(
         self, query: str, limit: int = 3, filter_str: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        return self.find_matching_failures(query=query, limit=limit, filter_str=filter_str)
+        return self.find_matching_failures(
+            query=query, limit=limit, filter_str=filter_str
+        )
 
     def similarity_to_failed_plans(self, plan: Any) -> float:
         if self.records:
@@ -344,21 +344,27 @@ class FailureMemory:
                 pass
 
         try:
-            if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                count = table.count_rows() if hasattr(table, "count_rows") else len(table)
-                if count > 0 and self.embedding_service:
-                    plan_str = json.dumps(plan.to_dict() if hasattr(plan, "to_dict") else str(plan))
-                    plan_emb = self.embedding_service.embed(plan_str)
-                    if plan_emb:
-                        hits = table.search(plan_emb).limit(5).to_arrow().to_pylist()
-                        sims = []
-                        for h in hits:
-                            h_vec = h.get("vector")
-                            if h_vec and len(h_vec) == len(plan_emb):
-                                sims.append(cosine_similarity(plan_emb, h_vec))
-                        if sims:
-                            return max(sims)
+            if (
+                self.table_name in list_tables_defensive(self.db)
+                and self.db.count_rows(self.table_name) > 0
+                and self.embedding_service
+            ):
+                plan_str = json.dumps(plan.to_dict() if hasattr(plan, "to_dict") else str(plan))
+                plan_emb = self.embedding_service.embed(plan_str)
+                if plan_emb:
+                    hits = self.db.vector_search(
+                        self.table_name,
+                        plan_emb,
+                        vector_col="vector",
+                        limit=5,
+                    )
+                    sims = []
+                    for h in hits:
+                        h_vec = h.get("vector")
+                        if h_vec and len(h_vec) == len(plan_emb):
+                            sims.append(cosine_similarity(plan_emb, h_vec))
+                    if sims:
+                        return max(sims)
         except Exception:
             pass
 
@@ -369,7 +375,7 @@ class FailureMemory:
         if not records and self.table_name in list_tables_defensive(self.db):
             self.sync_from_db()
             records = self.records
-        clusters = {}
+        clusters: Dict[str, List[int]] = {}
         for idx, rec in enumerate(records):
             if rec.get("plan_embedding"):
                 clusters.setdefault(rec.get("error_type", "UNKNOWN"), []).append(idx)
@@ -380,7 +386,7 @@ class FailureMemory:
         if not records and self.table_name in list_tables_defensive(self.db):
             self.sync_from_db()
             records = self.records
-        types = {}
+        types: Dict[str, int] = {}
         for r in records:
             t = r.get("error_type") or r.get("root_cause") or "UNKNOWN_ERROR"
             types[t] = types.get(t, 0) + 1
@@ -393,8 +399,7 @@ class FailureMemory:
     def count(self) -> int:
         try:
             if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                return int(table.count_rows() if hasattr(table, "count_rows") else len(table))
+                return self.db.count_rows(self.table_name)
         except Exception:
             pass
         return len(self.records)
@@ -402,24 +407,25 @@ class FailureMemory:
     def sync_from_db(self) -> int:
         try:
             if self.table_name in list_tables_defensive(self.db):
-                table = self.db.open_table(self.table_name)
-                rows = table.to_arrow().to_pylist()
-                self.records = [
-                    {
-                        "failure_id": r.get("failure_id"),
-                        "failure_pattern": r.get("failure_pattern"),
-                        "goal": r.get("goal"),
-                        "failed_node": r.get("failed_node"),
-                        "error_type": r.get("error_type"),
-                        "root_cause": r.get("root_cause"),
-                        "suggested_mitigation": r.get("suggested_mitigation"),
-                        "state": json.loads(r.get("state_json") or "{}"),
-                        "plan_embedding": r.get("vector"),
-                        "timestamp": float(r.get("timestamp") or 0.0),
-                        "created_at": r.get("created_at") or "",
-                    }
-                    for r in rows
-                ]
+                raw_rows = self.db.fetchall(f"SELECT * FROM {self.table_name}")
+                self.records = []
+                for raw in raw_rows:
+                    r = row_to_dict(raw, vector_cols=("vector",))
+                    self.records.append(
+                        {
+                            "failure_id": r.get("failure_id"),
+                            "failure_pattern": r.get("failure_pattern"),
+                            "goal": r.get("goal"),
+                            "failed_node": r.get("failed_node"),
+                            "error_type": r.get("error_type"),
+                            "root_cause": r.get("root_cause"),
+                            "suggested_mitigation": r.get("suggested_mitigation"),
+                            "state": json.loads(r.get("state_json") or "{}"),
+                            "plan_embedding": r.get("vector"),
+                            "timestamp": float(r.get("timestamp") or 0.0),
+                            "created_at": r.get("created_at") or "",
+                        }
+                    )
                 return len(self.records)
         except Exception as exc:
             logger.debug("[FailureMemory] Sync failed: %s", exc)
@@ -428,15 +434,16 @@ class FailureMemory:
     def clear(self) -> None:
         self.records.clear()
         try:
-            if self.table_name in list_tables_defensive(self.db):
-                self.db.drop_table(self.table_name)
+            if self.db.table_exists(self.table_name):
+                self.db.execute(f"DELETE FROM {self.table_name}")
+            else:
                 self._init_table()
         except Exception as exc:
             logger.debug("[FailureMemory] Clear table failed: %s", exc)
 
 
 class _LazyFailureMemory:
-    """Defer LanceDB connection/table creation until first attribute access."""
+    """Defer SQLite connection/table creation until first attribute access."""
 
     def __init__(self) -> None:
         object.__setattr__(self, "_instance", None)

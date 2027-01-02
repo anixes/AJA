@@ -1,7 +1,7 @@
 """
 AJA CLI Command: reindex-embeddings
 ===================================
-Rebuilds persisted vector stores with the currently configured embedding
+Rebuilds persisted SQLite vector stores with the currently configured embedding
 model. Run this after changing SwarmSettings.embedding_model — vectors from
 different models live in incompatible spaces and are filtered out at search
 time until reindexed.
@@ -16,20 +16,20 @@ _REINDEX_BATCH = 64
 
 
 def _reindex_vector_memory_tables(db) -> dict[str, int]:
-    """Re-embeds text rows in VectorMemory-style tables (vector/text/metadata/timestamp)."""
+    """Re-embed text rows in VectorMemory-style tables (vector/text/metadata/timestamp)."""
     from aja.embeddings.service import get_embedding_service
-    from aja.memory.manager import list_tables_defensive
+    from aja.memory.sqlite_store import encode_vector, vector_length
     from aja.memory.vector import VectorMemory
 
     service = get_embedding_service()
     counts: dict[str, int] = {}
-    existing = list_tables_defensive(db)
     for table_name in ("mission_semantic", "aja_episodes"):
-        if table_name not in existing:
-            counts[table_name] = -1  # not present, skipped
+        if not db.table_exists(table_name):
+            counts[table_name] = -1
             continue
-        table = db.open_table(table_name)
-        rows = table.to_arrow().to_pylist()
+        rows = db.fetchall(
+            f"SELECT rowid, text, metadata, timestamp FROM {table_name}"
+        )
         if not rows:
             counts[table_name] = 0
             continue
@@ -39,88 +39,98 @@ def _reindex_vector_memory_tables(db) -> dict[str, int]:
         for start in range(0, len(texts), _REINDEX_BATCH):
             vectors.extend(service.embed_many(texts[start : start + _REINDEX_BATCH]))
 
-        memory = VectorMemory(table_name=table_name)
-        memory.clear()
-        target = db.open_table(table_name)
-        payload = []
+        memory = VectorMemory(table_name=table_name, db=db)
+        model_name = service.get_model_name()
+        params = []
         for row, vec in zip(rows, vectors, strict=True):
             metadata = {}
             try:
-                metadata = json.loads(row.get("metadata") or "{}")
+                metadata = json.loads(row["metadata"] or "{}")
+                if not isinstance(metadata, dict):
+                    metadata = {}
             except (TypeError, ValueError):
                 metadata = {}
-            metadata["embedding_model"] = service.get_model_name()
-            payload.append(
-                {
-                    "vector": vec,
-                    "text": row["text"],
-                    "metadata": json.dumps(metadata),
-                    "timestamp": row.get("timestamp") or 0.0,
-                }
+            metadata["embedding_model"] = model_name
+            params.append(
+                (
+                    encode_vector(vec),
+                    vector_length(vec),
+                    row["text"],
+                    json.dumps(metadata),
+                    float(row["timestamp"] or 0.0),
+                )
             )
-        for start in range(0, len(payload), _REINDEX_BATCH):
-            target.add(payload[start : start + _REINDEX_BATCH])
-        counts[table_name] = len(payload)
+        with memory.db.transaction() as conn:
+            conn.execute(f"DELETE FROM {table_name}")
+            conn.executemany(
+                f"INSERT INTO {table_name} (vector, vector_dim, text, metadata, timestamp) "
+                "VALUES (?, ?, ?, ?, ?)",
+                params,
+            )
+        counts[table_name] = len(params)
     return counts
 
 
 def _reindex_territory_knowledge() -> dict[str, int]:
-    """Re-embeds the secretary-owned RAG table (id/path/content/metadata_json/updated_at/vector)."""
+    """Re-embed the secretary-owned RAG table ``aja_territory_knowledge``."""
     from aja.embeddings.service import get_embedding_service
-    from aja.memory.secretary import (
-        TERRITORY_KNOWLEDGE_SCHEMA,
-        get_aja_memory,
-    )
+    from aja.memory.secretary import get_aja_memory
+    from aja.memory.sqlite_store import encode_vector, vector_length
 
     memory = get_aja_memory()
     db = memory.db
-    from aja.memory.manager import list_tables_defensive
 
-    if "aja_territory_knowledge" not in list_tables_defensive(db):
+    if not db.table_exists("aja_territory_knowledge"):
         return {"aja_territory_knowledge": -1}
 
-    table = db.open_table("aja_territory_knowledge")
-    rows = table.to_arrow().to_pylist()
+    rows = db.fetchall(
+        "SELECT id, path, content, metadata_json, updated_at FROM aja_territory_knowledge"
+    )
     if not rows:
         return {"aja_territory_knowledge": 0}
 
     service = get_embedding_service()
-    texts = [r.get("content") or "" for r in rows]
+    texts = [r["content"] or "" for r in rows]
     vectors: list[list[float]] = []
     for start in range(0, len(texts), _REINDEX_BATCH):
         vectors.extend(service.embed_many(texts[start : start + _REINDEX_BATCH]))
 
-    db.drop_table("aja_territory_knowledge")
-    db.create_table("aja_territory_knowledge", schema=TERRITORY_KNOWLEDGE_SCHEMA)
-    target = db.open_table("aja_territory_knowledge")
-    payload = []
+    model_name = service.get_model_name()
+    params = []
     for row, vec in zip(rows, vectors, strict=True):
         metadata = {}
         try:
-            metadata = json.loads(row.get("metadata_json") or "{}")
+            metadata = json.loads(row["metadata_json"] or "{}")
+            if not isinstance(metadata, dict):
+                metadata = {}
         except (TypeError, ValueError):
             metadata = {}
-        metadata["embedding_model"] = service.get_model_name()
-        norm_path = str(row.get("path") or "").replace("\\", "/")
+        metadata["embedding_model"] = model_name
+        norm_path = str(row["path"] or "").replace("\\", "/")
         if isinstance(metadata.get("rel_path"), str):
             metadata["rel_path"] = metadata["rel_path"].replace("\\", "/")
-        payload.append(
-            {
-                "id": row.get("id"),
-                "path": norm_path,
-                "content": row.get("content"),
-                "metadata_json": json.dumps(metadata),
-                "updated_at": row.get("updated_at"),
-                "vector": vec,
-            }
+        params.append(
+            (
+                encode_vector(vec),
+                vector_length(vec),
+                norm_path,
+                json.dumps(metadata),
+                row["id"],
+            )
         )
-    for start in range(0, len(payload), _REINDEX_BATCH):
-        target.add(payload[start : start + _REINDEX_BATCH])
-    return {"aja_territory_knowledge": len(payload)}
+
+    with db.transaction() as conn:
+        conn.executemany(
+            "UPDATE aja_territory_knowledge "
+            "SET vector = ?, vector_dim = ?, path = ?, metadata_json = ? "
+            "WHERE id = ?",
+            params,
+        )
+    return {"aja_territory_knowledge": len(params)}
 
 
-def cmd_reindex_embeddings():
-    """Rebuilds all persisted vector stores with the current embedding model."""
+def cmd_reindex_embeddings() -> None:
+    """Rebuild all persisted vector stores with the current embedding model."""
     from rich.console import Console
     from rich.panel import Panel
 
@@ -140,15 +150,15 @@ def cmd_reindex_embeddings():
     db = get_memory_manager().db
     try:
         counts = _reindex_vector_memory_tables(db)
-    except Exception as e:
+    except Exception as exc:
         logger.exception("VectorMemory reindex failed")
-        console.print(f"[red]VectorMemory reindex failed:[/] {type(e).__name__}: {e}")
+        console.print(f"[red]VectorMemory reindex failed:[/] {type(exc).__name__}: {exc}")
         counts = {}
     try:
         counts.update(_reindex_territory_knowledge())
-    except Exception as e:
+    except Exception as exc:
         logger.exception("Territory knowledge reindex failed")
-        console.print(f"[red]Territory knowledge reindex failed:[/] {type(e).__name__}: {e}")
+        console.print(f"[red]Territory knowledge reindex failed:[/] {type(exc).__name__}: {exc}")
 
     any_done = False
     for table_name, count in counts.items():

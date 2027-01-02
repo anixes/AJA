@@ -16,7 +16,7 @@ from aja.memory.secretary import AJAMemory
 
 @pytest.fixture()
 def memory(tmp_path):
-    return AJAMemory(db_path=str(tmp_path / "lancedb"))
+    return AJAMemory(db_path=tmp_path / "aja.db")
 
 
 def test_heartbeat_preserves_worker_profile(memory):
@@ -117,10 +117,9 @@ def test_cleanup_old_approvals_terminal_status_normalized_ts(memory):
     """Terminal-status staleness also uses fromisoformat normalization,
     so Z-suffixed updated_at rows are cleaned instead of string-mismatched."""
     aid = memory.create_approval({"kind": "manual", "description": "old resolved"})
-    table = memory.db.open_table("aja_approvals")
-    table.update(
-        where=f"approval_id = '{aid}'",
-        values={"status": "resolved", "updated_at": "2020-06-01T12:00:00Z"},
+    memory.db.execute(
+        "UPDATE aja_approvals SET status = 'resolved', updated_at = ? WHERE approval_id = ?",
+        ("2020-06-01T12:00:00Z", aid),
     )
 
     assert memory.cleanup_old_approvals(ttl_days=30) == 1
@@ -154,13 +153,9 @@ def test_log_worker_execution_integer_counters_no_drift(memory):
     assert w["historical_success_rate"] == pytest.approx(70.0)
     assert len(w["recent_failures"]) == 3
 
-    # Counters persist as int32-typed schema columns.
-    raw = (
-        memory.db.open_table("aja_workers")
-        .search()
-        .where("worker_id = 'w-stats'")
-        .limit(1)
-        .to_list()[0]
+    # Counters persist as INTEGER schema columns.
+    raw = memory.db.fetchone(
+        "SELECT success_count, fail_count FROM aja_workers WHERE worker_id = 'w-stats' LIMIT 1"
     )
     assert isinstance(raw["success_count"], int)
     assert isinstance(raw["fail_count"], int)
@@ -171,82 +166,39 @@ async def test_territory_clear_and_posix_paths_with_embedding_model(memory, monk
     """clear_territory_knowledge wipes both POSIX '/' and legacy '\\' prefixes;
     TerritoryScanner stores POSIX '/' paths and stamps metadata['embedding_model']."""
     import aja.memory.territory as territory_mod
+    from aja.memory.sqlite_store import encode_vector
 
     vec = [0.1] * 384
-    table = memory.db.open_table("aja_territory_knowledge")
-    # Insert legacy backslash row directly to simulate pre-fix Windows data
-    table.add([
-        {
-            "id": "legacy1",
-            "path": r"libs\aja-core\aja\old.py",
-            "content": "legacy",
-            "metadata_json": json.dumps({"rel_path": r"libs\aja-core\aja\old.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "posix1",
-            "path": "libs/aja-core/aja/new.py",
-            "content": "posix",
-            "metadata_json": json.dumps({"rel_path": "libs/aja-core/aja/new.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "mixed1",
-            "path": r"libs\aja-core/aja/mixed.py",
-            "content": "mixed",
-            "metadata_json": json.dumps({"rel_path": r"libs\aja-core/aja/mixed.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "wild_target",
-            "path": "libs/aja_core/d.py",
-            "content": "underscore dir",
-            "metadata_json": json.dumps({"rel_path": "libs/aja_core/d.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "wild_keep",
-            "path": "libs/ajaxcore/keep.py",
-            "content": "must not match underscore wildcard",
-            "metadata_json": json.dumps({"rel_path": "libs/ajaxcore/keep.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "other1",
-            "path": "docs/keep.md",
-            "content": "keep",
-            "metadata_json": json.dumps({"rel_path": "docs/keep.md"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-        {
-            "id": "sibling1",
-            "path": "libs/aja-core-extra/keep.py",
-            "content": "keep sibling",
-            "metadata_json": json.dumps({"rel_path": "libs/aja-core-extra/keep.py"}),
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "vector": vec,
-        },
-    ])
+    vec_blob = encode_vector(vec)
+    seed_rows = [
+        ("legacy1", r"libs\aja-core\aja\old.py", "legacy", json.dumps({"rel_path": r"libs\aja-core\aja\old.py"})),
+        ("posix1", "libs/aja-core/aja/new.py", "posix", json.dumps({"rel_path": "libs/aja-core/aja/new.py"})),
+        ("mixed1", r"libs\aja-core/aja/mixed.py", "mixed", json.dumps({"rel_path": r"libs\aja-core/aja/mixed.py"})),
+        ("wild_target", "libs/aja_core/d.py", "underscore dir", json.dumps({"rel_path": "libs/aja_core/d.py"})),
+        ("wild_keep", "libs/ajaxcore/keep.py", "must not match underscore wildcard", json.dumps({"rel_path": "libs/ajaxcore/keep.py"})),
+        ("other1", "docs/keep.md", "keep", json.dumps({"rel_path": "docs/keep.md"})),
+        ("sibling1", "libs/aja-core-extra/keep.py", "keep sibling", json.dumps({"rel_path": "libs/aja-core-extra/keep.py"})),
+    ]
+    for rid, path, content, meta_json in seed_rows:
+        memory.db.execute(
+            "INSERT INTO aja_territory_knowledge (id, path, content, metadata_json, updated_at, vector, vector_dim) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (rid, path, content, meta_json, "2026-01-01T00:00:00+00:00", vec_blob, len(vec)),
+        )
 
     memory.clear_territory_knowledge("libs/aja-core")
-    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    remaining = memory.db.fetchall("SELECT id FROM aja_territory_knowledge")
     assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep", "wild_target"]
 
     # Underscore must be treated literally (not as SQL LIKE wildcard)
     memory.clear_territory_knowledge("libs/aja_core")
-    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    remaining = memory.db.fetchall("SELECT id FROM aja_territory_knowledge")
     assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep"]
 
     # Slash-only prefix must be a safe no-op
     memory.clear_territory_knowledge("/")
     memory.clear_territory_knowledge("\\")
-    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    remaining = memory.db.fetchall("SELECT id FROM aja_territory_knowledge")
     assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep"]
 
     # TerritoryScanner writes POSIX paths + embedding_model stamp
@@ -264,8 +216,8 @@ async def test_territory_clear_and_posix_paths_with_embedding_model(memory, monk
     await scanner.scan_all()
 
     rows = [
-        r
-        for r in memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+        dict(r)
+        for r in memory.db.fetchall("SELECT * FROM aja_territory_knowledge")
         if r["id"] not in ("other1", "sibling1", "wild_keep")
     ]
     assert len(rows) == 1

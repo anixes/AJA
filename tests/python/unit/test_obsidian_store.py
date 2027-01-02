@@ -981,20 +981,21 @@ class TestAutonomousScribe:
             def embed_many(self, texts):
                 return [[0.0] * 1024 for _ in texts]
 
-        import lancedb
+        from aja.memory.sqlite_store import SQLiteStore
         from aja.memory.vector import MultimodalVectorMemory
 
-        mm = MultimodalVectorMemory(db=lancedb.connect(str(tmp_path / "lancedb")))
+        mm = MultimodalVectorMemory(db=SQLiteStore(tmp_path / "vault.db"))
         indexer = VaultIndexer(vault_path=vault_path, multimodal_memory=mm, embedding_service=FakeEmbed())
         scanned = [p.name for p in indexer.scan_vault_files()]
         assert "legacy_secret.md" in scanned
         assert not any(n.endswith("_leak.md") for n in scanned)
 
         indexer.index_vault(force=True)
-        tbl_rows = mm.db.open_table(mm.table_name).to_arrow().to_pylist()
+        tbl_rows = [dict(r) for r in mm.db.fetchall(f"SELECT content, metadata FROM {mm.table_name}")]
         assert tbl_rows
         assert all(fake_key not in (r["content"] or "") for r in tbl_rows)
         assert all(fake_key not in (r["metadata"] or "") for r in tbl_rows)
+        mm.db.close()
 
         # 4. ObsidianCapability excludes secret dirs and redacts read/write
         cap = ObsidianCapability(vault_path=str(vault_path))

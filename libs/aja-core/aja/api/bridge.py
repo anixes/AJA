@@ -326,7 +326,8 @@ TELEGRAM_BOT_TOKEN = _ctx.telegram_bot_token
 TELEGRAM_ALLOWED_USER_ID = _ctx.telegram_allowed_user_id
 TELEGRAM_WEBHOOK_SECRET = _ctx.telegram_webhook_secret
 TELEGRAM_COMMAND_TIMEOUT = _ctx.telegram_command_timeout
-AJA_MEMORY_DIR = DATA_DIR / "lancedb"
+AJA_DB_PATH = DATA_DIR / "aja.db"
+AJA_MEMORY_DIR = AJA_DB_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -1127,39 +1128,20 @@ def _status_monitored_paths() -> List[Path]:
     return [p for p in defaults if p.exists()] or defaults
 
 
-def _count_lancedb_fragments() -> Optional[int]:
-    """Sum fragment counts defensively across existing LanceDB tables."""
-    if not AJA_MEMORY_DIR.exists():
-        return None
+def _get_sqlite_storage_metrics() -> dict:
+    """Return SQLite db size and WAL page count defensively."""
+    if not AJA_DB_PATH.exists():
+        return {"db_size_bytes": None, "sqlite_wal_pages": None}
     try:
-        from aja.memory.manager import get_lancedb_connection, list_tables_defensive
+        from aja.memory.sqlite_store import get_sqlite_store
 
-        db = get_lancedb_connection(AJA_MEMORY_DIR)
-        table_names = list_tables_defensive(db)
-        total = 0
-        saw_stats = False
-        for name in table_names:
-            try:
-                table = db.open_table(name)
-                stats = table.stats()
-                frag_stats = (
-                    stats.get("fragment_stats")
-                    if isinstance(stats, dict)
-                    else getattr(stats, "fragment_stats", None)
-                )
-                num_frags = (
-                    frag_stats.get("num_fragments")
-                    if isinstance(frag_stats, dict)
-                    else getattr(frag_stats, "num_fragments", None)
-                )
-                if num_frags is not None:
-                    total += int(num_frags)
-                    saw_stats = True
-            except Exception:
-                continue
-        return total if saw_stats else None
+        metrics = get_sqlite_store(AJA_DB_PATH).get_metrics()
+        return {
+            "db_size_bytes": metrics.get("db_size_bytes"),
+            "sqlite_wal_pages": metrics.get("sqlite_wal_pages"),
+        }
     except Exception:
-        return None
+        return {"db_size_bytes": None, "sqlite_wal_pages": None}
 
 
 def build_status_payload(runtime_state=None):
@@ -1217,6 +1199,7 @@ def build_status_payload(runtime_state=None):
 
     pending = runtime_state.get("pendingApproval")
     os_label = f"{platform.system()} {platform.release()}".strip() or None
+    storage_metrics = _get_sqlite_storage_metrics()
     return {
         "territories": territories,
         "total_files": total_files,
@@ -1230,7 +1213,8 @@ def build_status_payload(runtime_state=None):
         "cores": os.cpu_count(),
         "cpu_percent": cpu_percent,
         "memory_mb": memory_mb,
-        "lancedb_fragments": _count_lancedb_fragments(),
+        "db_size_bytes": storage_metrics["db_size_bytes"],
+        "sqlite_wal_pages": storage_metrics["sqlite_wal_pages"],
     }
 
 

@@ -1,9 +1,8 @@
+import re
 import time
 import uuid
-import re
-import pyarrow as pa
-import pyarrow.compute as pc
-from typing import Optional
+from typing import Any, Dict, List
+
 from aja.memory.manager import get_memory_manager
 
 # AJA Canonical Statuses
@@ -17,71 +16,71 @@ _TASK_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 
 def _validate_task_id(task_id: str) -> str:
-    """Guards against injection via malformed task_id."""
+    """Guard against malformed task_id inputs."""
     if not _TASK_ID_RE.match(task_id):
         raise ValueError(f"Invalid task_id format: '{task_id}'. Expected 12 hex chars.")
     return task_id
 
 
 class TaskManager:
+    """SQLite-backed task manager for TUI and Kanban views."""
+
     def __init__(self):
-        self.manager = get_memory_manager()  # singleton — no extra LanceDB connection
+        self.manager = get_memory_manager()
         self.table_name = "core_tasks"
 
     def add_task(self, title: str, node_id: str = "") -> str:
-        """Adds a new mission objective to the core_tasks table."""
+        """Add a new mission objective to ``core_tasks``."""
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        task_id = str(uuid.uuid4()).replace("-", "")[
-            :12
-        ]  # 12 chars — lower collision risk
-
-        data = [
-            {
-                "task_id": task_id,
-                "run_id": "",
-                "node_id": node_id,
-                "objective": title,
-                "status": STATUS_PENDING,
-                "retry_count": 0,
-                "created_at": now,
-                "updated_at": now,
-                "metadata_json": "{}",
-            }
-        ]
-
-        table = self.manager.get_table(self.table_name)
-        table.add(data)
+        task_id = uuid.uuid4().hex[:12]
+        self.manager.db.execute(
+            """
+            INSERT INTO core_tasks (
+                task_id, run_id, node_id, objective, status,
+                retry_count, created_at, updated_at, metadata_json
+            )
+            VALUES (?, '', ?, ?, ?, 0, ?, ?, '{}')
+            """,
+            (task_id, node_id, title, STATUS_PENDING, now, now),
+        )
         return task_id
 
-    def get_tasks_by_status(self, status: str) -> pa.Table:
-        """Returns tasks as an Arrow Table for zero-copy efficiency."""
-        table = self.manager.get_table(self.table_name)
-        return table.search().where(f"status = '{status}'").to_arrow()
+    def get_tasks_by_status(self, status: str) -> List[Dict[str, Any]]:
+        """Return tasks matching ``status`` as a list of row dicts."""
+        rows = self.manager.db.fetchall(
+            "SELECT * FROM core_tasks WHERE status = ?",
+            (status,),
+        )
+        return [dict(r) for r in rows]
 
-    def update_status(self, task_id: str, status: str):
-        """Transactional state update in LanceDB. Validates task_id first."""
+    def update_status(self, task_id: str, status: str) -> None:
+        """Update task status in SQLite. Validates ``task_id`` first."""
         _validate_task_id(task_id)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        table = self.manager.get_table(self.table_name)
-        table.update(
-            where=f"task_id = '{task_id}'", values={"status": status, "updated_at": now}
+        self.manager.db.execute(
+            "UPDATE core_tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+            (status, now, task_id),
         )
 
-    def delete_task(self, task_id: str):
-        """Removes task from the columnar store. Validates task_id first."""
+    def delete_task(self, task_id: str) -> None:
+        """Remove task from SQLite. Validates ``task_id`` first."""
         _validate_task_id(task_id)
-        table = self.manager.get_table(self.table_name)
-        table.delete(f"task_id = '{task_id}'")
+        self.manager.db.execute(
+            "DELETE FROM core_tasks WHERE task_id = ?",
+            (task_id,),
+        )
 
     def get_counts(self) -> tuple[int, int]:
-        """
-        Returns (pending, running) counts using Arrow compute — no Python-level iteration.
-        Fixes BUG-01: was using pa.compute.equal (NameError); now uses pc.sum(pc.equal(...)).
-        """
-        arrow_table = self.manager.get_table(self.table_name).to_arrow()
-        if len(arrow_table) == 0:
+        """Return ``(pending, running)`` counts via SQL aggregate query."""
+        row = self.manager.db.fetchone(
+            """
+            SELECT
+                SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS running
+            FROM core_tasks
+            """,
+            (STATUS_PENDING, STATUS_RUNNING),
+        )
+        if not row:
             return 0, 0
-        status_col = arrow_table["status"]
-        pending = pc.sum(pc.cast(pc.equal(status_col, STATUS_PENDING), pa.int64())).as_py() or 0
-        running = pc.sum(pc.cast(pc.equal(status_col, STATUS_RUNNING), pa.int64())).as_py() or 0
-        return pending, running
+        return int(row["pending"] or 0), int(row["running"] or 0)

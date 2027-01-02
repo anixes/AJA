@@ -12,15 +12,6 @@ logger = logging.getLogger(__name__)
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-def _sql_quote(value: Any) -> str:
-    """Escapes a value for safe interpolation into a LanceDB SQL predicate
-    (single-quoted literal, embedded single quotes doubled)."""
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, (list, tuple)):
-        return "(" + ", ".join(_sql_quote(v) for v in value) + ")"
-    safe = str(value).replace("'", "''")
-    return f"'{safe}'"
 
 class MissionState:
     def __init__(self, mission_id: str):
@@ -134,7 +125,12 @@ class MissionJournal:
                 self.journal_dir / f"mission_{self.mission_id}_shard_{shard_n}.jsonl"
             )
 
-    def emit(self, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def emit(
+        self,
+        event_type: str,
+        payload: Dict[str, Any],
+        memory: Any = None,
+    ) -> Dict[str, Any]:
         self._shard_if_needed()
 
         # 1. Compute the next sequence from the journal tail (O(1) per file)
@@ -155,9 +151,9 @@ class MissionJournal:
         with self.journal_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event) + "\n")
 
-        # 4. Write-through projection to LanceDB
+        # 4. Write-through projection to SQLite
         try:
-            rebuild_mission_projections(self.mission_id)
+            rebuild_mission_projections(self.mission_id, memory=memory)
         except Exception as e:
             # Tolerant write-through failure: secondary write failure should not block primary journal emission
             logger.warning(
@@ -224,7 +220,7 @@ class MissionJournal:
                     )
         return events
 
-def rebuild_mission_projections(mission_id: str) -> None:
+def rebuild_mission_projections(mission_id: str, memory: Any = None) -> None:
     journal = MissionJournal(mission_id)
     events = journal.read_events()
     if not events:
@@ -232,31 +228,48 @@ def rebuild_mission_projections(mission_id: str) -> None:
 
     reducer = MissionReducer()
     state = reducer.reduce(events)
+    if not state.mission_id:
+        state.mission_id = mission_id
+    if not state.mission_id:
+        return
 
-    from aja.runtime.lance_stores import LanceRuntimeStore
-    mem = LanceRuntimeStore().memory
-    table = mem.db.open_table("aja_missions")
-
-    existing = table.search().where(f"mission_id = {_sql_quote(mission_id)}").limit(2).to_list()
-
-    row = {
-        "mission_id": state.mission_id,
-        "goal": state.goal,
-        "status": state.status,
-        "priority": state.priority,
-        "assigned_worker": state.assigned_worker or "",
-        "result_summary": state.result_summary or "",
-        "metadata_json": json.dumps(state.metadata),
-        "created_at": state.created_at,
-        "updated_at": state.updated_at,
-    }
-
-    if existing:
-        table.update(where=f"mission_id = {_sql_quote(mission_id)}", values=row)
+    if memory is not None:
+        mem = memory
     else:
-        table.add([row])
+        from aja.runtime.lance_stores import LanceRuntimeStore
 
-def rebuild_all_mission_projections() -> None:
+        mem = LanceRuntimeStore().memory
+    mem.db.execute(
+        """
+        INSERT INTO aja_missions (
+            mission_id, goal, status, priority, assigned_worker,
+            result_summary, metadata_json, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(mission_id) DO UPDATE SET
+            goal = excluded.goal,
+            status = excluded.status,
+            priority = excluded.priority,
+            assigned_worker = excluded.assigned_worker,
+            result_summary = excluded.result_summary,
+            metadata_json = excluded.metadata_json,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at
+        """,
+        (
+            state.mission_id,
+            state.goal,
+            state.status,
+            int(state.priority),
+            state.assigned_worker or "",
+            state.result_summary or "",
+            json.dumps(state.metadata),
+            state.created_at,
+            state.updated_at,
+        ),
+    )
+
+def rebuild_all_mission_projections(memory: Any = None) -> None:
     journal_dir = DATA_DIR / "missions"
     if not journal_dir.exists():
         return
@@ -267,4 +280,4 @@ def rebuild_all_mission_projections() -> None:
         # Shard files are parts of another mission's journal, not missions of their own.
         if shard_suffix.search(mission_id):
             continue
-        rebuild_mission_projections(mission_id)
+        rebuild_mission_projections(mission_id, memory=memory)

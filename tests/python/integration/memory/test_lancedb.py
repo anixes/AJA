@@ -1,15 +1,15 @@
-import os
+from aja.memory.manager import list_tables_defensive
+from aja.memory.sqlite_store import SQLiteStore
 
 
-def test_lancedb(tmp_path):
-    os.environ["OPENBLAS_NUM_THREADS"] = "1"
-    os.environ["OPENBLAS_MAIN_FREE"] = "1"
-    import lancedb
-
-    db_path = tmp_path / "lancedb"
-    db = lancedb.connect(str(db_path))
-    assert db is not None
-    listed = db.list_tables()
-    tables = listed.tables if hasattr(listed, "tables") else list(listed)
-    assert isinstance(tables, list)
+def test_sqlite_store_smoke(tmp_path):
+    db_path = tmp_path / "aja.db"
+    store = SQLiteStore(db_path)
+    try:
+        assert store is not None
+        assert store.integrity_check() == "ok"
+        tables = list_tables_defensive(store)
+        assert isinstance(tables, list)
+    finally:
+        store.close()
 

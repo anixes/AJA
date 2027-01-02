@@ -17,8 +17,8 @@ os.environ["GOOGLE_API_KEY"] = "test-mock-key"
 # Test run data isolation (both serial and pytest-xdist).
 #
 # MUST run before any `aja` import: aja.config reads AJA_DATA_DIR at import
-# time. Each test runner process gets its own throwaway data directory so LanceDB
-# tables, mission journals, daemon PID files, and goal-engine state files are
+# time. Each test runner process gets its own throwaway data directory so SQLite
+# databases, mission journals, daemon PID files, and goal-engine state files are
 # never shared with production or between concurrently executing tests.
 # ---------------------------------------------------------------------------
 _XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("_PYTEST_XDIST_WORKER")
@@ -87,7 +87,7 @@ def _isolate_global_lesson_ledger(tmp_path):
 # Long test sessions ratcheted a single worker process to 18-22GB virtual:
 # cached LLMGateways pin event loops + connection pools, the global event bus
 # accumulates subscribers, and experience_store retains whole plan/result
-# object graphs. Cheap in-memory resets run after EVERY test; LanceDB-backed
+# object graphs. Cheap in-memory resets run after EVERY test; SQLite-backed
 # singletons (secretary/manager) reset SESSION-scoped only — per-test resets
 # there forced expensive re-init disk IO that hung planning tests.
 # ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ def _reset_leaky_singletons():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _reset_lancedb_singletons_session():
+def _reset_sqlite_singletons_session():
     yield
     if "aja.memory.secretary" in sys.modules:
         try:
@@ -165,18 +165,14 @@ def _reset_lancedb_singletons_session():
                 _fail.db = None
         except Exception:
             pass
-    gc.collect()
-    if "lancedb.background_loop" in sys.modules:
+    if "aja.memory.sqlite_store" in sys.modules:
         try:
-            from lancedb.background_loop import LOOP as _lancedb_loop
+            from aja.memory.sqlite_store import reset_sqlite_connections
 
-            if _lancedb_loop.loop.is_running():
-                _lancedb_loop.loop.call_soon_threadsafe(_lancedb_loop.loop.stop)
-                _lancedb_loop.thread.join(timeout=2.0)
-            if not _lancedb_loop.thread.is_alive() and not _lancedb_loop.loop.is_closed():
-                _lancedb_loop.loop.close()
+            reset_sqlite_connections()
         except Exception:
             pass
+    gc.collect()
 
 
 # ---------------------------------------------------------------------------

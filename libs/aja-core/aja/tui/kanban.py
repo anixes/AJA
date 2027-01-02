@@ -3,13 +3,10 @@ aja/tui/kanban.py
 =================
 Interactive Mission Kanban Board for AJA Swarm.
 Supports keyboard navigation, card status transitions, inline creation,
-and real-time zero-copy synchronization with PyArrow / LanceDB journals.
+and real-time synchronization with SQLite journals.
 """
 
-import time
 from typing import List, Dict, Any, Optional
-import pyarrow as pa
-import pyarrow.compute as pc
 
 from rich.console import Console, RenderableType
 from rich.table import Table
@@ -58,22 +55,18 @@ class KanbanBoard:
         self.modal_message = modal_message
 
     def get_column_data(self) -> Dict[str, List[Dict[str, Any]]]:
-        """Fetch and partition tasks by status using fast Arrow compute."""
-        cols = {s: [] for s in STATUSES}
+        """Fetch and partition tasks by status using SQL."""
+        cols: Dict[str, List[Dict[str, Any]]] = {s: [] for s in STATUSES}
         try:
-            full_table = self.task_manager.manager.get_table(
-                self.task_manager.table_name
-            ).to_arrow()
-            if len(full_table) > 0 and "status" in full_table.schema.names:
-                for s in STATUSES:
-                    filtered = full_table.filter(pc.equal(full_table["status"], s))
-                    if len(filtered) > 0:
-                        ids = filtered["task_id"].to_pylist()
-                        objs = filtered["objective"].to_pylist()
-                        cols[s] = [
-                            {"task_id": tid, "objective": obj}
-                            for tid, obj in zip(ids, objs, strict=True)
-                        ]
+            rows = self.task_manager.manager.db.fetchall(
+                f"SELECT task_id, objective, status FROM {self.task_manager.table_name}"
+            )
+            for row in rows:
+                status = row["status"]
+                if status in cols:
+                    cols[status].append(
+                        {"task_id": row["task_id"], "objective": row["objective"]}
+                    )
         except Exception:
             pass
         return cols

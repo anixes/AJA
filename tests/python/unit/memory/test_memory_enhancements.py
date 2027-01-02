@@ -12,9 +12,9 @@ def test_embedding_service_model_name():
     assert isinstance(model_name, str)
     assert model_name in ("sentence-transformers/all-MiniLM-L6-v2", "mock-bag-of-words")
 
-def test_experience_store_model_verification():
+def test_experience_store_model_verification(tmp_path):
     """Verify that retrieve_similar skips experiences generated with a mismatched embedding model."""
-    store = ExperienceStore()
+    store = ExperienceStore(db_path=tmp_path / "exp_model.db")
     
     # Save a mock plan with a specific active model
     with patch.object(EmbeddingService, "get_model_name", return_value="sentence-transformers/all-MiniLM-L6-v2"):
@@ -38,9 +38,9 @@ def test_experience_store_model_verification():
         results = store.retrieve_similar("test model mismatch goal")
         assert len(results) == 0
 
-def test_experience_store_temporal_decay():
+def test_experience_store_temporal_decay(tmp_path):
     """Verify that temporal decay biases similarity scores toward newer plans."""
-    store = ExperienceStore()
+    store = ExperienceStore(db_path=tmp_path / "exp_decay.db")
     
     # Save experience 1: 100 hours ago
     t_old = time.time() - (100 * 3600.0)

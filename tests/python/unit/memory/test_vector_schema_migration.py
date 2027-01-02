@@ -9,9 +9,9 @@ Verifies that changing embedding model dimension:
 
 import json
 import pytest
-import pyarrow as pa
 from aja.memory.vector import VectorMemory
 from aja.memory import manager as mm
+from aja.memory.sqlite_store import decode_vector
 import aja.memory.vector as vmod
 from aja.embeddings import service as emb
 
@@ -26,7 +26,7 @@ def clean_state():
 @pytest.fixture
 def temp_memory_mgr(tmp_path, monkeypatch):
     monkeypatch.setenv("AJA_MOCK_EMBEDDINGS", "1")
-    mgr = mm.MemoryManager(db_path=tmp_path / "lancedb")
+    mgr = mm.MemoryManager(db_path=tmp_path / "aja.db")
     monkeypatch.setattr(mm, "_instance", mgr)
     monkeypatch.setattr(vmod, "get_memory_manager", lambda: mgr)
     return mgr
@@ -57,14 +57,12 @@ def test_vector_migration_preserves_all_data(temp_memory_mgr, monkeypatch):
     assert vm1024.get_dimension() == 1024
 
     # 4. Verify archive table was created with original 384D vectors
-    archive_tbl = temp_memory_mgr.db.open_table("test_preserve_v384")
-    assert archive_tbl.count_rows() == 5
-    vec_type = archive_tbl.schema.field("vector").type
-    archive_dim = getattr(vec_type, "list_size", getattr(vec_type, "value_length", None))
+    assert temp_memory_mgr.db.count_rows("test_preserve_v384") == 5
+    archive_dim = temp_memory_mgr.db.get_table_vector_dim("test_preserve_v384", "vector")
     assert archive_dim == 384
 
     # 5. Verify records in active table preserved texts and metadata
-    active_rows = temp_memory_mgr.db.open_table("test_preserve").to_arrow().to_pylist()
+    active_rows = [dict(r) for r in temp_memory_mgr.db.fetchall("SELECT * FROM test_preserve ORDER BY rowid ASC")]
     texts = [r["text"] for r in active_rows]
     assert texts == [f"Message {i}" for i in range(5)]
     for r in active_rows:
@@ -96,13 +94,14 @@ def test_vector_migration_fallback_placeholder_when_embedding_fails(temp_memory_
     assert vm768.get_dimension() == 768
 
     # 3. Check that placeholder vector was written and tagged with needs_reindex
-    active_rows = temp_memory_mgr.db.open_table("test_fallback").to_arrow().to_pylist()
+    active_rows = [dict(r) for r in temp_memory_mgr.db.fetchall("SELECT * FROM test_fallback")]
     meta = json.loads(active_rows[0]["metadata"])
     assert meta.get("needs_reindex") is True
     assert meta.get("migrated_from_dim") == 384
     assert meta.get("migrated_to_dim") == 768
-    assert len(active_rows[0]["vector"]) == 768
-    assert all(v == 0.0 for v in active_rows[0]["vector"])
+    vec = decode_vector(active_rows[0]["vector"])
+    assert vec is not None and len(vec) == 768
+    assert all(float(v) == 0.0 for v in vec)
 
 
 def test_search_on_migrated_table_does_not_crash(temp_memory_mgr, monkeypatch):

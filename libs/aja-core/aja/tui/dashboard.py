@@ -85,11 +85,11 @@ def _default_health_check() -> List[Dict[str, Any]]:
     except Exception as e:
         checks.append({"name": "core", "ok": False, "detail": str(e)[:60]})
     try:
-        import lancedb  # noqa: F401
+        import sqlite3  # noqa: F401
 
-        checks.append({"name": "lancedb", "ok": True, "detail": "available"})
+        checks.append({"name": "sqlite", "ok": True, "detail": "available"})
     except Exception:
-        checks.append({"name": "lancedb", "ok": False, "detail": "missing (optional)"})
+        checks.append({"name": "sqlite", "ok": False, "detail": "missing"})
     return checks
 
 

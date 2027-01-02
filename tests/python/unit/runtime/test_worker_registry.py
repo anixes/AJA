@@ -13,6 +13,9 @@ class TestWorkerRegistry(unittest.TestCase):
         self.registry = WorkerRegistry(db_path=self.db_path)
 
     def tearDown(self):
+        from aja.memory.sqlite_store import reset_sqlite_connections
+
+        reset_sqlite_connections()
         self._tmp.cleanup()
 
     def test_registration_and_ranking(self):

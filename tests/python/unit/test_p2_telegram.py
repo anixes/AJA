@@ -732,31 +732,18 @@ async def test_poll_lancedb_events_preserves_routing_fields(monkeypatch):
         }
     ]
 
-    class _Query:
-        def __init__(self, data):
-            self._data = data
-
-        def where(self, expr):
-            return self
-
-        def limit(self, n):
-            return self
-
-        def to_list(self):
-            return list(self._data)
-
-    class _Table:
+    class _FakeDB:
         def __init__(self):
             self.calls = 0
 
-        def search(self):
+        def fetchall(self, sql, params=()):
             self.calls += 1
-            return _Query([] if self.calls == 1 else rows)
+            return [] if self.calls == 1 else list(rows)
 
     import aja.memory.secretary as secretary
 
-    table = _Table()
-    monkeypatch.setattr(secretary, "get_aja_memory", lambda: SimpleNamespace(db=SimpleNamespace(open_table=lambda name: table)))
+    db = _FakeDB()
+    monkeypatch.setattr(secretary, "get_aja_memory", lambda: SimpleNamespace(db=db))
 
     task = asyncio.create_task(adapter._poll_lancedb_events())
     try:

@@ -62,7 +62,7 @@ def cmd_status(agent_mode: bool = False):
             except Exception as e:
                 print(f"[dim]Skipping unreadable baton {b.name}: {e}[/dim]")
 
-    # Recent Tasks from LanceDB / Arrow
+    # Recent Tasks from SQLite
     raw_tasks = []
     try:
         from aja.persistence.tasks import fetch_recent_tasks

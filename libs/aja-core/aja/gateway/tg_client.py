@@ -1149,12 +1149,12 @@ class TelegramAdapter(BasePlatformAdapter):
 
     async def _poll_lancedb_events(self):
         """
-        Polls the LanceDB aja_runtime_events table for new events in a non-blocking background loop.
+        Polls the SQLite aja_runtime_events table for new events in a non-blocking background loop.
         Deduplicates via a local set of recently processed event IDs.
         """
         from collections import OrderedDict
 
-        logger.info("Starting background LanceDB event polling task.")
+        logger.info("Starting background SQLite event polling task.")
         seen_event_ids: OrderedDict[str, None] = OrderedDict()
         last_seen_ts = ""
         last_seen_dt: Optional[datetime] = None
@@ -1192,39 +1192,14 @@ class TelegramAdapter(BasePlatformAdapter):
 
         def _fetch_events(since_ts: str = "", limit: int = 200):
             from aja.memory.secretary import get_aja_memory
+
             memory = get_aja_memory()
-            table = memory.db.open_table("aja_runtime_events")
             fetch_cap = max(limit, 500) if limit else 500
-            rows = None
-            # Prefer count_rows() + offset() tail fetch so we always read the
-            # newest rows (LanceDB search().limit() without offset reads the
-            # oldest rows from the head of the table) and compare UTC timestamps
-            # in Python instead of lexicographical SQL strings.
-            if callable(getattr(table, "count_rows", None)):
-                try:
-                    total = int(table.count_rows())
-                    start = max(0, total - fetch_cap)
-                    query = table.search()
-                    if start > 0 and callable(getattr(query, "offset", None)):
-                        query = query.offset(start)
-                    rows = query.limit(fetch_cap).to_list()
-                except Exception:
-                    rows = None
-            if rows is None:
-                if since_ts:
-                    esc = since_ts.replace("'", "''")
-                    try:
-                        rows = table.search().where(f"timestamp >= '{esc}'").limit(fetch_cap).to_list()
-                    except Exception:
-                        try:
-                            rows = table.search().limit(fetch_cap).to_list()
-                        except Exception:
-                            rows = table.to_arrow().to_pylist()
-                else:
-                    try:
-                        rows = table.search().limit(fetch_cap).to_list()
-                    except Exception:
-                        rows = table.to_arrow().to_pylist()
+            raw_rows = memory.db.fetchall(
+                "SELECT * FROM aja_runtime_events ORDER BY rowid DESC LIMIT ?",
+                (fetch_cap,),
+            )
+            rows = [dict(r) for r in raw_rows]
             rows.sort(key=lambda r: _ts_sort_key(r.get("timestamp")))
             return rows[-limit:] if limit else rows
 

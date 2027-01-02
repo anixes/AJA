@@ -1,10 +1,12 @@
-from aja.config import DATA_DIR
 import logging
 import os
-import pyarrow as pa
-import pyarrow.compute as pc
-from datetime import datetime, timezone, timedelta
-from aja.memory.manager import MemoryManager, get_memory_manager
+from datetime import datetime, timedelta, timezone
+
+from aja.config import DATA_DIR
+from aja.memory.manager import get_memory_manager
+
+logger = logging.getLogger(__name__)
+
 
 class _LazyManagerProxy:
     def __getattr__(self, name: str):
@@ -12,8 +14,6 @@ class _LazyManagerProxy:
 
 
 _manager = _LazyManagerProxy()
-
-logger = logging.getLogger(__name__)
 
 
 def get_system_state() -> dict:
@@ -37,38 +37,32 @@ def get_system_state() -> dict:
             state["loop_status"] = "stopped (flagged)"
             state["circuit_breaker_triggered"] = True
 
-        # ── Task counts via Arrow compute — zero Python-level iteration (PERF-02) ──
-        tasks_table = _manager.get_table("core_tasks")
-        arrow = tasks_table.to_arrow()
-        if len(arrow) > 0:
-            status_col = arrow["status"]
-            state["active_tasks"] = pc.sum(pc.cast(pc.equal(status_col, "RUNNING"), pa.int64())).as_py() or 0
-            state["pending_tasks"] = (
-                pc.sum(pc.cast(pc.equal(status_col, "PENDING"), pa.int64())).as_py() or 0
-            )
-            state["failed_tasks"] = pc.sum(pc.cast(pc.equal(status_col, "FAILED"), pa.int64())).as_py() or 0
-            stalled = pc.sum(pc.cast(pc.equal(status_col, "FAILED_PERMANENT"), pa.int64())).as_py() or 0
-            state["stalled_tasks_exist"] = stalled > 0
+        # ── Task counts via SQL GROUP BY status ──────────────────────────────
+        rows = _manager.db.fetchall(
+            "SELECT status, COUNT(*) AS cnt FROM core_tasks GROUP BY status"
+        )
+        counts = {str(r["status"]): int(r["cnt"]) for r in rows}
+        state["active_tasks"] = counts.get("RUNNING", 0)
+        state["pending_tasks"] = counts.get("PENDING", 0)
+        state["failed_tasks"] = counts.get("FAILED", 0)
+        state["stalled_tasks_exist"] = counts.get("FAILED_PERMANENT", 0) > 0
 
         # ── Trigger count ────────────────────────────────────────────────────
         try:
-            triggers_table = _manager.get_table("core_triggers")
-            active_triggers = (
-                triggers_table.search().where("status = 'ACTIVE'").to_list()
+            state["trigger_count"] = _manager.db.count_rows(
+                "core_triggers", "status = ?", ("ACTIVE",)
             )
-            state["trigger_count"] = len(active_triggers)
         except Exception:
-            logger.debug("Trigger count unavailable (core_triggers table missing?)", exc_info=True)
-
-        # ── Recent events from Arrow event feed ──────────────────────────────
-        try:
-            events_table = _manager.get_table("aja_runtime_events")
-            events = events_table.to_arrow().to_pylist()
-            events.sort(
-                key=lambda e: str(e.get("created_at") or e.get("timestamp") or ""),
-                reverse=True,
+            logger.debug(
+                "Trigger count unavailable (core_triggers table missing?)", exc_info=True
             )
-            recent = events[:20]
+
+        # ── Recent events from SQLite event feed ─────────────────────────────
+        try:
+            ev_rows = _manager.db.fetchall(
+                "SELECT * FROM aja_runtime_events ORDER BY timestamp DESC, rowid DESC LIMIT 20"
+            )
+            recent = [dict(r) for r in ev_rows]
             for ev in recent:
                 etype = ev.get("event_type") or ev.get("kind") or ""
                 ev_ts = ev.get("created_at") or ev.get("timestamp")
@@ -87,7 +81,9 @@ def get_system_state() -> dict:
 
         # ── Loop status from last tick timestamp ─────────────────────────────
         if state["loop_status"] != "stopped (flagged)" and state["last_loop_tick"]:
-            last_tick_dt = datetime.fromisoformat(str(state["last_loop_tick"]).replace("Z", "+00:00"))
+            last_tick_dt = datetime.fromisoformat(
+                str(state["last_loop_tick"]).replace("Z", "+00:00")
+            )
             if last_tick_dt.tzinfo is None:
                 last_tick_dt = last_tick_dt.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc) - last_tick_dt < timedelta(minutes=2):
@@ -106,8 +102,8 @@ def get_system_state() -> dict:
         pt = state["pending_tasks"]
         state["load_level"] = "HIGH" if pt > 20 else "MEDIUM" if pt > 5 else "LOW"
 
-    except Exception as e:
-        print(f"[State] Error retrieving system state: {e}")
+    except Exception as exc:
+        print(f"[State] Error retrieving system state: {exc}")
         state["is_healthy"] = False
 
     return state

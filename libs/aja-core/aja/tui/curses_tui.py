@@ -171,12 +171,12 @@ class TerminalDashboard:
                 {"id": "node-2", "task": "Check soft-dependency package imports", "status": "COMPLETED"},
                 {"id": "node-3", "task": "Scan libs/aja-core/ for core vulnerabilities", "status": "RUNNING"},
                 {"id": "node-4", "task": "Validate Pydantic configurations schema", "status": "PENDING"},
-                {"id": "node-5", "task": "Initialize LanceDB table stores", "status": "PENDING"},
+                {"id": "node-5", "task": "Initialize SQLite table stores", "status": "PENDING"},
                 {"id": "node-6", "task": "Synthesize report and export walkthrough", "status": "PENDING"}
             ]
             self.logs = [
-                "[09:40:01] INFO [BatonManager] Scanning local mmap batons directory...",
-                "[09:40:02] INFO [MemoryManager] LanceDB connection established on ./.aja/lancedb",
+                "[09:40:01] INFO [BatonManager] Scanning local batons directory...",
+                "[09:40:02] INFO [MemoryManager] SQLite connection established on ./.aja/aja.db",
                 "[09:40:03] INFO [doctor] psutil dependency checked successfully (Soft-Dependency verified)",
                 "[09:40:15] INFO [SwarmEngine] Dispatched plan decomposition: 'Perform security audit'",
                 "[09:40:16] SUCCESS [Planner] HTN Decompositions succeeded. Generated 6 primitive steps.",

@@ -40,14 +40,6 @@ def _embedded_vector(text: str, metadata: dict[str, Any]) -> list[float]:
         metadata["embedding_model"] = "none"
         return [0.0] * 384
 
-def _sql_quote(value: Any) -> str:
-    """Escapes a value for safe interpolation into a LanceDB SQL predicate
-    (single-quoted literal, embedded single quotes doubled)."""
-    if isinstance(value, (int, float)):
-        return str(value)
-    safe = str(value).replace("'", "''")
-    return f"'{safe}'"
-
 class JobState:
     def __init__(self, job_id: str):
         self.job_id = job_id
@@ -180,7 +172,12 @@ class SchedulerJournal:
         self.journal_dir.mkdir(parents=True, exist_ok=True)
         self.journal_path = self.journal_dir / "scheduler_journal.jsonl"
 
-    def emit(self, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def emit(
+        self,
+        event_type: str,
+        payload: Dict[str, Any],
+        memory: Any = None,
+    ) -> Dict[str, Any]:
         # Sequence derived from the journal tail (O(1)) instead of a full replay.
         seq = self._last_sequence() + 1
 
@@ -197,7 +194,7 @@ class SchedulerJournal:
             f.write(json.dumps(event) + "\n")
 
         try:
-            rebuild_scheduler_projections(payload.get("job_id"))
+            rebuild_scheduler_projections(payload.get("job_id"), memory=memory)
         except Exception as e:
             logger.warning(
                 f"Failed to update write-through projection for scheduler jobs: {e}"
@@ -248,7 +245,10 @@ class SchedulerJournal:
                     )
         return events
 
-def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
+def rebuild_scheduler_projections(
+    target_job_id: Optional[str] = None,
+    memory: Any = None,
+) -> None:
     journal = SchedulerJournal()
     events = journal.read_events()
     if not events:
@@ -262,13 +262,20 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
     reducer = SchedulerReducer()
     jobs = reducer.reduce(events)
     
-    from aja.runtime.lance_stores import LanceRuntimeStore
-    mem = LanceRuntimeStore().memory
-    table = mem.db.open_table("aja_tasks")
-    
+    from aja.memory.sqlite_store import encode_vector, vector_length
+    if memory is not None:
+        mem = memory
+    else:
+        from aja.runtime.lance_stores import LanceRuntimeStore
+
+        mem = LanceRuntimeStore().memory
+
     for job_id, job in jobs.items():
-        existing = table.search().where(f"task_id = {_sql_quote(job_id)}").limit(2).to_list()
-        
+        existing = mem.db.fetchone(
+            "SELECT metadata_json FROM aja_tasks WHERE task_id = ? LIMIT 1",
+            (job_id,),
+        )
+
         if job.deleted:
             status = "archived"
         elif job.disabled:
@@ -277,14 +284,11 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
             status = "scheduled_paused"
         else:
             status = "scheduled"
-        
-        # Merge with any existing row metadata instead of replacing it, so
-        # keys the reducer does not model (one_shot, run_at, reminder,
-        # chat_id, platform, last_report, ...) survive projection rebuilds.
+
         existing_meta: Dict[str, Any] = {}
         if existing:
             try:
-                loaded = json.loads(existing[0].get("metadata_json") or "{}")
+                loaded = json.loads(existing["metadata_json"] or "{}")
                 if isinstance(loaded, dict):
                     existing_meta = loaded
             except (ValueError, TypeError):
@@ -300,7 +304,7 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
             "schedule_expr": job.schedule_expr,
             "last_run": job.last_run,
             "last_run_tick": job.last_run_tick,
-            "paused": job.paused
+            "paused": job.paused,
         }
         for key in job.unset_keys:
             meta.pop(key, None)
@@ -313,29 +317,44 @@ def rebuild_scheduler_projections(target_job_id: Optional[str] = None) -> None:
         else:
             meta.pop("active_trace_id", None)
 
-        # New rows get a real embedding of the job goal (tagged zero-vector
-        # fallback when the backend is unavailable). Updated rows keep their
-        # existing vector column untouched.
-        vector: list[float] | None = None
-        if not existing:
-            vector = _embedded_vector(job.goal, meta)
-
-        row = {
-            "task_id": job.job_id,
-            "title": f"Scheduled Job: {job.goal}",
-            "context": job.goal,
-            "owner": "scheduler",
-            "status": status,
-            "priority": "medium",
-            "metadata_json": json.dumps(meta),
-            "updated_at": utc_now(),
-        }
-
+        now = utc_now()
         if existing:
-            table.update(where=f"task_id = {_sql_quote(job_id)}", values=row)
+            mem.db.execute(
+                """
+                UPDATE aja_tasks
+                SET title = ?, context = ?, owner = 'scheduler', status = ?,
+                    priority = 'medium', metadata_json = ?, updated_at = ?
+                WHERE task_id = ?
+                """,
+                (
+                    f"Scheduled Job: {job.goal}",
+                    job.goal,
+                    status,
+                    json.dumps(meta),
+                    now,
+                    job_id,
+                ),
+            )
         else:
-            row["created_at"] = utc_now()
-            row["due_date"] = ""
-            row["completion_note"] = ""
-            row["vector"] = vector
-            table.add([row])
+            vector = _embedded_vector(job.goal, meta)
+            mem.db.execute(
+                """
+                INSERT INTO aja_tasks (
+                    task_id, title, context, owner, due_date, priority, status,
+                    created_at, updated_at, completion_note, metadata_json,
+                    vector, vector_dim
+                )
+                VALUES (?, ?, ?, 'scheduler', '', 'medium', ?, ?, ?, '', ?, ?, ?)
+                """,
+                (
+                    job.job_id,
+                    f"Scheduled Job: {job.goal}",
+                    job.goal,
+                    status,
+                    now,
+                    now,
+                    json.dumps(meta),
+                    encode_vector(vector),
+                    vector_length(vector),
+                ),
+            )

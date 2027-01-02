@@ -523,20 +523,23 @@ def _emit_runtime_event(
     metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     try:
-        table = mem.db.open_table("aja_runtime_events")
-        table.add(
-            [
-                {
-                    "event_id": uuid.uuid4().hex[:8],
-                    "kind": kind,
-                    "target": target,
-                    "status": status,
-                    "message": message,
-                    "command": "",
-                    "metadata_json": json.dumps(metadata or {}),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-            ]
+        mem.db.execute(
+            """
+            INSERT INTO aja_runtime_events (
+                event_id, kind, target, status, message, command,
+                metadata_json, timestamp
+            )
+            VALUES (?, ?, ?, ?, ?, '', ?, ?)
+            """,
+            (
+                uuid.uuid4().hex[:8],
+                kind,
+                target,
+                status,
+                message,
+                json.dumps(metadata or {}),
+                datetime.now(timezone.utc).isoformat(),
+            ),
         )
     except Exception as exc:
         logger.debug("Runtime event emit skipped (%s/%s): %s", kind, target, exc)

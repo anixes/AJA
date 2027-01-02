@@ -124,50 +124,67 @@ def test_rebuild_preserves_unknown_metadata_keys(monkeypatch):
             for r in new_rows:
                 rows[r["task_id"]] = dict(r)
 
-    class FakeDB:
-        @staticmethod
-        def open_table(name):
-            return FakeTable()
+    from aja.memory.sqlite_store import SQLiteStore
 
-    fake_lance = types.SimpleNamespace(
-        memory=types.SimpleNamespace(db=FakeDB())
-    )
+    store = SQLiteStore(":memory:")
+    store.ensure_table("aja_tasks")
+    for tid, row in rows.items():
+        store.execute(
+            "INSERT INTO aja_tasks (task_id, title, context, owner, priority, status, metadata_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                tid,
+                row.get("title", ""),
+                row.get("context", ""),
+                row.get("owner", "scheduler"),
+                row.get("priority", "medium"),
+                row.get("status", "scheduled"),
+                row.get("metadata_json", "{}"),
+                row.get("created_at", ""),
+                row.get("updated_at", ""),
+            ),
+        )
+
+    fake_lance = types.SimpleNamespace(memory=types.SimpleNamespace(db=store))
     import aja.runtime.lance_stores as lance_mod
 
     monkeypatch.setattr(lance_mod, "LanceRuntimeStore", lambda: fake_lance)
 
-    # Journal events (register then fire) trigger projection rebuilds.
-    SchedulerJournal().emit(
-        "SCHEDULER_JOB_REGISTERED",
-        {
-            "job_id": job["task_id"],
-            "goal": "ping the ops channel",
-            "schedule_expr": stored_meta["schedule_expr"],
-        },
-    )
-    SchedulerJournal().emit(
-        "SCHEDULER_JOB_FIRED",
-        {
-            "job_id": job["task_id"],
-            "goal": "ping the ops channel",
-            "run_id": "r-test",
-        },
-    )
+    try:
+        # Journal events (register then fire) trigger projection rebuilds.
+        SchedulerJournal().emit(
+            "SCHEDULER_JOB_REGISTERED",
+            {
+                "job_id": job["task_id"],
+                "goal": "ping the ops channel",
+                "schedule_expr": stored_meta["schedule_expr"],
+            },
+        )
+        SchedulerJournal().emit(
+            "SCHEDULER_JOB_FIRED",
+            {
+                "job_id": job["task_id"],
+                "goal": "ping the ops channel",
+                "run_id": "r-test",
+            },
+        )
 
-    rebuild_scheduler_projections(job["task_id"])
+        rebuild_scheduler_projections(job["task_id"])
 
-    stored = rows[job["task_id"]]
-    meta = json.loads(stored["metadata_json"])
-    # Reducer-computed keys present...
-    assert meta["schedule_expr"].startswith("at:")
-    assert meta["paused"] is False
-    # ...and unknown keys survive the rebuild.
-    assert meta.get("reminder") is True
-    assert meta.get("cleanup_after_fire") is True
-    assert meta.get("chat_id") == "chat-123"
-    assert meta.get("platform") == "telegram"
-    assert meta.get("one_shot") is True
-    assert meta.get("run_at") == "2100-01-01T09:00:00"
+        stored = store.fetchone("SELECT metadata_json FROM aja_tasks WHERE task_id = ?", (job["task_id"],))
+        meta = json.loads(stored["metadata_json"])
+        # Reducer-computed keys present...
+        assert meta["schedule_expr"].startswith("at:")
+        assert meta["paused"] is False
+        # ...and unknown keys survive the rebuild.
+        assert meta.get("reminder") is True
+        assert meta.get("cleanup_after_fire") is True
+        assert meta.get("chat_id") == "chat-123"
+        assert meta.get("platform") == "telegram"
+        assert meta.get("one_shot") is True
+        assert meta.get("run_at") == "2100-01-01T09:00:00"
+    finally:
+        store.close()
 
 
 # ---------------------------------------------------------------- Bug 2

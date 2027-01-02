@@ -1,99 +1,76 @@
 import json
 import threading
 import time
-import lancedb
-import pyarrow as pa
-from typing import Dict, Any, Optional
-from aja.config import PROJECT_ROOT
-from aja.memory.manager import get_memory_manager, list_tables_defensive
+from typing import Any, Dict
 
-
-def _sql_quote(value: Any) -> str:
-    """Escapes a value for safe interpolation into a LanceDB SQL predicate.
-
-    Matches secretary.sanitize_value semantics: single-quoted SQL literal with
-    embedded single quotes doubled. Double quotes need no escaping here.
-    """
-    safe = str(value).replace("'", "''")
-    return f"'{safe}'"
+from aja.memory.manager import get_memory_manager
 
 
 class GatewayState:
-    """
-    Manages persistent state for the AJA Gateway using LanceDB and Apache Arrow.
-    Provides zero-copy session handling and high-speed retrieval.
-    """
+    """Manages persistent session state for the AJA Gateway using SQLite."""
 
     def __init__(self, table_name: str = "gateway_sessions"):
+        from aja.memory.sqlite_store import validate_ident
+
         self.mgr = get_memory_manager()
         self.db = self.mgr.db
-        self.table_name = table_name
+        self.table_name = validate_ident(table_name)
         self._lock = threading.Lock()
         self.init_table()
 
-    def init_table(self):
-        """Ensures the gateway session table exists with Arrow schema."""
-        schema = pa.schema([
-            pa.field("chat_id", pa.string()),
-            pa.field("session_json", pa.string()),
-            pa.field("last_updated", pa.float64())
-        ])
-        try:
-            self.db.create_table(self.table_name, schema=schema, exist_ok=True)
-        except Exception:
-            # Fallback if exist_ok is not supported or other issue
-            if self.table_name not in list_tables_defensive(self.db):
-                self.db.create_table(self.table_name, schema=schema)
+    def init_table(self) -> None:
+        """Ensure the gateway session table exists."""
+        if self.table_name == "gateway_sessions":
+            self.db.ensure_table(self.table_name)
+        else:
+            self.db.ensure_table(
+                self.table_name,
+                ddl=(
+                    f"CREATE TABLE IF NOT EXISTS {self.table_name} ("
+                    "chat_id TEXT PRIMARY KEY, "
+                    "session_json TEXT DEFAULT '{}', "
+                    "last_updated REAL DEFAULT 0.0)"
+                ),
+            )
 
     def get_session(self, chat_id: str) -> Dict[str, Any]:
-        """Retrieves session data from LanceDB (targeted lookup, not a full scan)."""
-        table = self.db.open_table(self.table_name)
-        results = (
-            table.search()
-            .where(f"chat_id = {_sql_quote(chat_id)}")
-            .limit(1)
-            .to_list()
+        """Retrieve session data keyed on ``chat_id``."""
+        row = self.db.fetchone(
+            f"SELECT session_json FROM {self.table_name} WHERE chat_id = ? LIMIT 1",
+            (str(chat_id),),
         )
-        if results:
-            raw = results[0].get("session_json")
+        if row:
+            raw = row["session_json"]
             try:
                 parsed = json.loads(raw)
             except (TypeError, ValueError):
                 parsed = None
-            # Post-load shape validation: a valid-but-non-object JSON blob
-            # (null / list / string from an anomalous write) would wedge the
-            # chat on every subsequent .pop()/["history"] access.
             if isinstance(parsed, dict):
                 parsed.setdefault("history", [])
                 parsed.setdefault("metadata", {})
                 return parsed
         return {"history": [], "metadata": {}}
 
-    def update_session(self, chat_id: str, update: Dict[str, Any]):
-        """Atomically upserts session data in LanceDB keyed on chat_id.
-
-        Serializes in-process read-modify-write via a lock and uses
-        merge_insert server-side so concurrent callers cannot lose updates.
-        """
+    def update_session(self, chat_id: str, update: Dict[str, Any]) -> None:
+        """Atomically upsert session data keyed on ``chat_id``."""
         with self._lock:
             session = self.get_session(chat_id)
             session.update(update)
-
-            table = self.db.open_table(self.table_name)
-            data = {
-                "chat_id": str(chat_id),
-                "session_json": json.dumps(session),
-                "last_updated": time.time(),
-            }
-            (
-                table.merge_insert(on="chat_id")
-                .when_matched_update_all()
-                .when_not_matched_insert_all()
-                .execute([data])
+            self.db.execute(
+                f"""
+                INSERT INTO {self.table_name} (chat_id, session_json, last_updated)
+                VALUES (?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    session_json = excluded.session_json,
+                    last_updated = excluded.last_updated
+                """,
+                (str(chat_id), json.dumps(session), time.time()),
             )
 
-    def append_history(self, chat_id: str, entry: Dict[str, Any], max_items: int = 50):
-        """Atomically appends a single history turn under lock and caps length."""
+    def append_history(
+        self, chat_id: str, entry: Dict[str, Any], max_items: int = 50
+    ) -> None:
+        """Atomically append a single history turn under lock and cap length."""
         with self._lock:
             session = self.get_session(chat_id)
             history = list(session.get("history") or [])
@@ -101,16 +78,13 @@ class GatewayState:
             if max_items > 0 and len(history) > max_items:
                 history = history[-max_items:]
             session["history"] = history
-
-            table = self.db.open_table(self.table_name)
-            data = {
-                "chat_id": str(chat_id),
-                "session_json": json.dumps(session),
-                "last_updated": time.time(),
-            }
-            (
-                table.merge_insert(on="chat_id")
-                .when_matched_update_all()
-                .when_not_matched_insert_all()
-                .execute([data])
+            self.db.execute(
+                f"""
+                INSERT INTO {self.table_name} (chat_id, session_json, last_updated)
+                VALUES (?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    session_json = excluded.session_json,
+                    last_updated = excluded.last_updated
+                """,
+                (str(chat_id), json.dumps(session), time.time()),
             )

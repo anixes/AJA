@@ -2,7 +2,7 @@
 tests/python/unit/memory/test_cognitive_memory_persistence.py
 =============================================================
 Unit tests validating persistent CoALA Cognitive Memory (Milestone 3 Target #2).
-Tests experience_store and failure_memory across process/instance recreation in temporary LanceDB databases.
+Tests experience_store and failure_memory across process/instance recreation in temporary SQLite databases.
 """
 
 import pytest
@@ -10,13 +10,13 @@ import time
 from pathlib import Path
 from aja.memory.experience_store import ExperienceStore
 from aja.memory.failure_memory import FailureMemory
-from aja.memory.manager import reset_lancedb_connections, list_tables_defensive
+from aja.memory.manager import reset_sqlite_connections
 
 
 @pytest.fixture(autouse=True)
 def _reset_connections():
     yield
-    reset_lancedb_connections()
+    reset_sqlite_connections()
 
 
 def test_experience_store_persistence_across_recreation(tmp_path):
@@ -40,7 +40,7 @@ def test_experience_store_persistence_across_recreation(tmp_path):
     assert store2.count() == 1
     assert len(store2.store) == 0  # In-memory list is empty until sync
 
-    # Query persistent LanceDB storage via retrieve_similar_experiences
+    # Query persistent SQLite storage via retrieve_similar_experiences
     results = store2.retrieve_similar_experiences("Deploy kubernetes cluster", limit=2)
     assert len(results) == 1
     hit = results[0]
@@ -111,7 +111,7 @@ def test_failure_memory_persistence_across_recreation(tmp_path):
     assert fm2.count() == 1
     assert len(fm2.records) == 0
 
-    # Query matching failures via LanceDB
+    # Query matching failures via SQLite
     matches = fm2.find_matching_failures("PostgreSQL schema", limit=2)
     assert len(matches) == 1
     m = matches[0]
@@ -146,7 +146,7 @@ def test_failure_memory_similarity_to_failed_plans(tmp_path):
     assert len(fm2.records) == 0
 
     penalty = fm2.similarity_to_failed_plans(bad_plan)
-    assert penalty > 0.0, "Should retrieve non-zero similarity penalty from LanceDB"
+    assert penalty > 0.0, "Should retrieve non-zero similarity penalty from SQLite"
 
 
 def test_stores_clear_method(tmp_path):

@@ -2,16 +2,16 @@
 tests/python/unit/core/test_conversation_vector_grounding.py
 ============================================================
 Unit tests for ConversationCore write-through vector grounding and deduplication
-into LanceDB mission_semantic table (Milestone 3 Target #1).
+into SQLite mission_semantic table (Milestone 3 Target #1).
 """
 import asyncio
 from types import SimpleNamespace
 from pathlib import Path
 import pytest
-import lancedb
 
 from aja.core.conversation import ConversationCore, InMemorySessionStore
 from aja.core.events import Final
+from aja.memory.sqlite_store import SQLiteStore
 from aja.messaging.envelope import InboundMessage
 from aja.memory.vector import VectorMemory
 
@@ -47,10 +47,12 @@ def msg(text, chat_id="chat-vg-1", user_id="user-vg-1", surface="test", message_
 
 @pytest.fixture
 def temp_vector_memory(tmp_path):
-    db_path = str(tmp_path / "lancedb_vg")
-    db = lancedb.connect(db_path)
+    db = SQLiteStore(tmp_path / "vg.db")
     vm = VectorMemory(table_name="mission_semantic", db=db)
-    return vm
+    try:
+        yield vm
+    finally:
+        db.close()
 
 
 @pytest.mark.anyio
@@ -69,9 +71,8 @@ async def test_conversation_core_write_through_vector_indexing(temp_vector_memor
     events = [ev async for ev in core.handle(msg("Explain AJA OS kernel design."))]
     assert any(isinstance(ev, Final) for ev in events)
 
-    # Check LanceDB mission_semantic table
-    table = temp_vector_memory.db.open_table("mission_semantic")
-    rows = table.to_arrow().to_pylist()
+    # Check SQLite mission_semantic table
+    rows = [dict(r) for r in temp_vector_memory.db.fetchall("SELECT * FROM mission_semantic")]
     assert len(rows) == 2  # 1 user turn + 1 assistant turn
 
     roles = [r.get("metadata", {}).get("role") if isinstance(r.get("metadata"), dict) else "" for r in rows]
@@ -112,12 +113,11 @@ async def test_conversation_core_turn_deduplication(temp_vector_memory):
     m = msg("Identical turn query", message_id="fixed-msg-001")
     # First handle
     _ = [ev async for ev in core.handle(m)]
-    table = temp_vector_memory.db.open_table("mission_semantic")
-    assert table.count_rows() == 2
+    assert temp_vector_memory.db.count_rows("mission_semantic") == 2
 
     # Second handle with same message_id (e.g. retry / webhook replay)
     _ = [ev async for ev in core.handle(m)]
-    assert table.count_rows() == 2  # Tier 1 in-memory deduplication prevented dupes
+    assert temp_vector_memory.db.count_rows("mission_semantic") == 2  # Tier 1 in-memory deduplication prevented dupes
 
     # Simulate fresh ConversationCore instance pointing to same database
     core2 = ConversationCore(
@@ -130,8 +130,8 @@ async def test_conversation_core_turn_deduplication(temp_vector_memory):
         sync_indexing=True,
     )
     _ = [ev async for ev in core2.handle(m)]
-    # Tier 2 persistent LanceDB check should also prevent duplicate rows
-    assert table.count_rows() == 2
+    # Tier 2 persistent SQLite check should also prevent duplicate rows
+    assert temp_vector_memory.db.count_rows("mission_semantic") == 2
 
 
 @pytest.mark.anyio
@@ -183,5 +183,4 @@ async def test_conversation_core_flush_vector_indexing(temp_vector_memory):
     # Flush pending tasks
     await core.flush_vector_indexing()
 
-    table = temp_vector_memory.db.open_table("mission_semantic")
-    assert table.count_rows() == 2
+    assert temp_vector_memory.db.count_rows("mission_semantic") == 2

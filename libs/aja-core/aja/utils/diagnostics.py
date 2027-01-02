@@ -55,7 +55,7 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
     except Exception as e:
         checks.append(("Execution Transport", False, f"Diagnostics failed: {e}"))
 
-    # 3. LanceDB & Unified Memory Stack
+    # 3. SQLite & Unified Memory Stack
     probe_res: dict = {}
     try:
         from aja.memory.manager import get_memory_manager, list_tables_defensive
@@ -65,11 +65,11 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
         list_tables_defensive = None  # type: ignore[assignment]
 
     try:
-        probe_timeout_s = float(os.getenv("AJA_DOCTOR_LANCEDB_TIMEOUT_S", "15.0"))
+        probe_timeout_s = float(os.getenv("AJA_DOCTOR_DB_TIMEOUT_S", "15.0"))
     except ValueError:
         probe_timeout_s = 15.0
 
-    def _probe_lancedb():
+    def _probe_sqlite():
         if "error" in probe_res:
             return
         try:
@@ -80,7 +80,7 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
         except Exception as e:
             probe_res["error"] = e
 
-    probe_thread = threading.Thread(target=_probe_lancedb, daemon=True)
+    probe_thread = threading.Thread(target=_probe_sqlite, daemon=True)
     probe_thread.start()
     probe_thread.join(timeout=probe_timeout_s)
 
@@ -88,33 +88,36 @@ def run_diagnostics() -> List[Tuple[str, bool, str]]:
         checks.append((
             "Memory Manager",
             False,
-            f"LanceDB probe timed out after {probe_timeout_s:.1f}s (possible sandbox socket/lock deadlock)",
+            f"SQLite probe timed out after {probe_timeout_s:.1f}s (possible lock contention)",
         ))
     elif "error" in probe_res:
-        checks.append(("Memory Manager", False, f"Failed to initialize LanceDB connection: {probe_res['error']}"))
+        checks.append(("Memory Manager", False, f"Failed to initialize SQLite connection: {probe_res['error']}"))
     else:
+        integrity_ok = False
+        missing_tables = set()
         try:
             mgr = probe_res["mgr"]
             tables = probe_res["tables"]
             expected_tables = {"core_tasks", "core_tool_executions", "core_plans", "core_triggers"}
             missing_tables = expected_tables - set(tables)
 
-            # Verify schema of core_plans has float list of size 384
-            plans_tbl = mgr.get_table("core_plans")
-            schema = plans_tbl.schema
-            vector_type = schema.field("vector").type
-            dim = getattr(vector_type, "list_size", getattr(vector_type, "value_length", None))
+            integrity = mgr.db.integrity_check()
+            integrity_ok = integrity.lower() == "ok"
+            dim = mgr.db.get_table_vector_dim("core_plans", "vector")
             if dim == 384:
-                vector_status = "Standard 384D Vector schema verified"
+                vector_status = f"384D vector schema verified, mode={mgr.db.journal_mode}, integrity={integrity}"
             else:
-                vector_status = f"Warning: non-standard vector dimension in core_plans: {vector_type} (dim={dim})"
+                vector_status = f"Warning: non-standard vector dimension in core_plans: dim={dim}, integrity={integrity}"
         except Exception as e:
             vector_status = f"Could not verify vector schema: {e}"
+            integrity_ok = False
 
-        if not missing_tables:
-            checks.append(("Memory Manager", True, f"LanceDB active. All tables verified. ({vector_status})"))
+        if not missing_tables and integrity_ok:
+            checks.append(("Memory Manager", True, f"SQLite active. All tables verified. ({vector_status})"))
+        elif missing_tables:
+            checks.append(("Memory Manager", False, f"SQLite active but missing expected tables: {missing_tables}"))
         else:
-            checks.append(("Memory Manager", False, f"LanceDB active but missing expected tables: {missing_tables}"))
+            checks.append(("Memory Manager", False, f"SQLite integrity/schema check failed ({vector_status})"))
 
     # 4. LLM & Secrets Configuration
     secrets = []

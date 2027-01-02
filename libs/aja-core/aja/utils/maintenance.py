@@ -39,16 +39,13 @@ def run_maintenance_cycle(mem=None, stop_event: Optional[threading.Event] = None
     if stop_event and stop_event.is_set():
         return
 
-    # LanceDB Table Compaction & Version Cleanup
+    # SQLite WAL Checkpoint & Query Planner Optimize
     try:
         core_mgr = get_memory_manager()
-        for tbl in ACTIVE_MAINTENANCE_TABLES:
-            if stop_event and stop_event.is_set():
-                return
-            if core_mgr.compact_table(tbl):
-                logger.info("Compacted and cleaned LanceDB table: %s", tbl)
+        stats = core_mgr.maintenance()
+        logger.info("SQLite maintenance complete: %s", stats)
     except Exception as e:
-        logger.warning("Periodic table compaction encountered an error: %s", e)
+        logger.warning("Periodic SQLite maintenance encountered an error: %s", e)
 
     if stop_event and stop_event.is_set():
         return
@@ -108,7 +105,7 @@ def run_maintenance_cycle(mem=None, stop_event: Optional[threading.Event] = None
 def run_maintenance(stop_event: Optional[threading.Event] = None):
     """
     Background maintenance service for AJA.
-    Cleans up old logs, prunes LanceDB, and verifies system integrity.
+    Cleans up old logs, checkpoints SQLite WAL, and verifies system integrity.
     """
     logger.info("Starting AJA Maintenance Service...")
     mem = get_aja_memory()

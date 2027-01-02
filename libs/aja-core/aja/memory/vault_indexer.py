@@ -1,10 +1,10 @@
 """
-vault_indexer.py - Incremental Heading-Aware Vault Indexer for Obsidian on LanceDB
-===================================================================================
+vault_indexer.py - Incremental Heading-Aware Vault Indexer for Obsidian on SQLite
+==================================================================================
 Scans personal vault (e.g. via AJAPaths), chunks Markdown notes hierarchically
 (H1/H2 -> H3/H4 -> paragraphs), tracks SHA-256 hashes to prevent redundant work,
 generates BGE-M3 1024D embeddings for Markdown notes only (with zero-padded
-gemma_vector placeholders), and indexes them into LanceDB table
+gemma_vector placeholders), and indexes them into SQLite table
 `vault_multimodal_memory`.
 """
 
@@ -161,7 +161,7 @@ class MarkdownHeadingChunker:
 
 class VaultIndexer:
     """
-    Manages incremental indexing of Obsidian Vault into LanceDB.
+    Manages incremental indexing of Obsidian Vault into SQLite.
     """
 
     METADATA_TABLE_NAME = "vault_index_metadata"
@@ -189,48 +189,34 @@ class VaultIndexer:
         self._init_metadata_table()
 
     def _init_metadata_table(self):
-        """Initializes LanceDB table tracking file hashes."""
-        import pyarrow as pa
-        from aja.memory.manager import list_tables_defensive
-
-        db = self.multimodal.db
-        existing = list_tables_defensive(db)
-        if self.METADATA_TABLE_NAME not in existing:
-            schema = pa.schema([
-                pa.field("file_path", pa.string()),
-                pa.field("sha256_hash", pa.string()),
-                pa.field("chunk_count", pa.int32()),
-                pa.field("last_indexed", pa.float64()),
-            ])
-            db.create_table(self.METADATA_TABLE_NAME, schema=schema)
+        """Initialize SQLite table tracking file hashes."""
+        self.multimodal.db.ensure_table(self.METADATA_TABLE_NAME)
 
     def _get_stored_hashes(self) -> Dict[str, str]:
-        """Loads all indexed file_path -> sha256_hash mappings."""
+        """Load all indexed file_path -> sha256_hash mappings."""
         db = self.multimodal.db
         try:
-            tbl = db.open_table(self.METADATA_TABLE_NAME)
-            arr = tbl.to_arrow()
-            res = {}
-            for row in arr.to_pylist():
-                res[row["file_path"]] = row["sha256_hash"]
-            return res
+            rows = db.fetchall(
+                f"SELECT file_path, sha256_hash FROM {self.METADATA_TABLE_NAME}"
+            )
+            return {row["file_path"]: row["sha256_hash"] for row in rows}
         except Exception:
             return {}
 
     def _update_file_hash(self, file_path: str, sha256_hash: str, chunk_count: int):
-        """Upserts a file record in vault_index_metadata."""
-        db = self.multimodal.db
-        tbl = db.open_table(self.METADATA_TABLE_NAME)
-        # Delete existing row for this file_path if present
-        clean_path = file_path.replace("'", "''")
-        with contextlib.suppress(Exception):
-            tbl.delete(f"file_path = '{clean_path}'")
-        tbl.add([{
-            "file_path": file_path,
-            "sha256_hash": sha256_hash,
-            "chunk_count": chunk_count,
-            "last_indexed": time.time(),
-        }])
+        """Upsert a file record in vault_index_metadata."""
+        self.multimodal.db.execute(
+            f"""
+            INSERT INTO {self.METADATA_TABLE_NAME}
+                (file_path, sha256_hash, chunk_count, last_indexed)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                sha256_hash = excluded.sha256_hash,
+                chunk_count = excluded.chunk_count,
+                last_indexed = excluded.last_indexed
+            """,
+            (file_path, sha256_hash, int(chunk_count), time.time()),
+        )
 
     @staticmethod
     def compute_sha256(content: str, rel_path: str) -> str:
@@ -241,13 +227,12 @@ class VaultIndexer:
         return h.hexdigest()
 
     def delete_file_vectors(self, file_path: str):
-        """Deletes vectors from vault_multimodal_memory for a specific file."""
-        clean_path = file_path.replace("'", "''")
-        try:
-            tbl = self.multimodal.db.open_table(self.multimodal.table_name)
-            tbl.delete(f"file_path = '{clean_path}'")
-        except Exception:
-            pass
+        """Delete vectors from vault_multimodal_memory for a specific file."""
+        with contextlib.suppress(Exception):
+            self.multimodal.db.execute(
+                f"DELETE FROM {self.multimodal.table_name} WHERE file_path = ?",
+                (file_path,),
+            )
 
     def scan_vault_files(self) -> Generator[Path, None, None]:
         """Yields all indexable Markdown files in vault."""
@@ -298,12 +283,11 @@ class VaultIndexer:
         for stored_path in list(stored_hashes.keys()):
             if stored_path not in seen_files:
                 self.delete_file_vectors(stored_path)
-                try:
-                    meta_tbl = self.multimodal.db.open_table(self.METADATA_TABLE_NAME)
-                    clean_p = stored_path.replace("'", "''")
-                    meta_tbl.delete(f"file_path = '{clean_p}'")
-                except Exception:
-                    pass
+                with contextlib.suppress(Exception):
+                    self.multimodal.db.execute(
+                        f"DELETE FROM {self.METADATA_TABLE_NAME} WHERE file_path = ?",
+                        (stored_path,),
+                    )
                 deleted_count += 1
 
         # 3. Process batches of chunks
@@ -344,11 +328,13 @@ class VaultIndexer:
             texts_to_embed = [c["content"] for c in redacted_chunks]
             vectors = self.embedding_service.embed_many(texts_to_embed)
 
-            # Insert into LanceDB
-            lancedb_table = self.multimodal.db.open_table(self.multimodal.table_name)
-            rows = []
+            # Insert into SQLite
+            from aja.memory.sqlite_store import encode_vector, vector_length
+
+            params = []
             now_ts = time.time()
             gemma_dim = self.multimodal.DEFAULT_GEMMA_DIM
+            zero_gemma = encode_vector([0.0] * gemma_dim)
 
             for chunk, vec in zip(redacted_chunks, vectors, strict=True):
                 chunk_meta = _redact_value({
@@ -359,19 +345,28 @@ class VaultIndexer:
                     "tags": chunk["tags"],
                     "note_id": md_path.stem,
                 })
-                rows.append({
-                    "bge_vector": vec,
-                    "gemma_vector": [0.0] * gemma_dim,
-                    "content": chunk["content"],
-                    "content_type": "note",
-                    "file_path": rel_path,
-                    "metadata": json.dumps(chunk_meta),
-                    "timestamp": now_ts,
-                })
+                params.append((
+                    encode_vector(vec),
+                    vector_length(vec),
+                    zero_gemma,
+                    gemma_dim,
+                    chunk["content"],
+                    "note",
+                    rel_path,
+                    json.dumps(chunk_meta),
+                    now_ts,
+                ))
 
-            lancedb_table.add(rows)
-            self._update_file_hash(rel_path, file_hash, len(rows))
-            indexed_chunks += len(rows)
+            with self.multimodal.db.transaction() as conn:
+                conn.executemany(
+                    f"INSERT INTO {self.multimodal.table_name} "
+                    "(bge_vector, bge_vector_dim, gemma_vector, gemma_vector_dim, "
+                    "content, content_type, file_path, metadata, timestamp) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params,
+                )
+            self._update_file_hash(rel_path, file_hash, len(params))
+            indexed_chunks += len(params)
             indexed_files += 1
 
         skipped = len(seen_files) - indexed_files

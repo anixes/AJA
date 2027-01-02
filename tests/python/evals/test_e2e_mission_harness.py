@@ -9,14 +9,13 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-import lancedb
-import pyarrow as pa
 import pytest
 
 from aja.core.conversation import ConversationCore, InMemorySessionStore
 from aja.core.events import Final, ToolFinished, ToolStarted
 from aja.evals.case import get_case
 from aja.evals.scoring import score_events
+from aja.memory.sqlite_store import SQLiteStore, encode_vector
 from aja.messaging.envelope import InboundMessage
 from aja.orchestration.tools.native import NativeToolRegistry
 from aja.runtime.mission_journal import MissionJournal, MissionReducer
@@ -76,22 +75,17 @@ async def test_offline_3_turn_mission_harness(tmp_path, monkeypatch):
     ws_token = set_current_workspace(ws_ctx)
 
     try:
-        # 1. Setup isolated directories & LanceDB persistence
-        db_dir = tmp_path / "lancedb_harness"
+        # 1. Setup isolated directories & SQLite persistence
+        db_file = tmp_path / "harness.db"
         journals_dir = tmp_path / "missions"
         journals_dir.mkdir(parents=True, exist_ok=True)
         workspace_dir = tmp_path / "workspace"
         workspace_dir.mkdir(parents=True, exist_ok=True)
         artifact_file = workspace_dir / "mission_token.json"
 
-        db = lancedb.connect(str(db_dir))
-        vector_schema = pa.schema([
-            ("id", pa.string()),
-            ("text", pa.string()),
-            ("vector", pa.list_(pa.float32(), 384)),
-            ("metadata_json", pa.string()),
-        ])
-        semantic_table = db.create_table("mission_semantic", schema=vector_schema)
+        db = SQLiteStore(db_file)
+        from aja.memory.vector import VectorMemory
+        vector_memory = VectorMemory("mission_semantic", db=db)
 
         # 2. Wire deterministic mock gateway responses for 3 turns
         secret_token = "AJA_OFFLINE_SECRET_42"
@@ -116,16 +110,14 @@ async def test_offline_3_turn_mission_harness(tmp_path, monkeypatch):
         executor = RealToolNativeExecutor()
         sessions = InMemorySessionStore()
 
-        # Recall function reading real LanceDB semantic records
+        # Recall function reading real SQLite semantic records
         def recall_fn(query):
-            records = semantic_table.to_arrow().to_pylist()
-            matching = [r["text"] for r in records if secret_token in r.get("text", "")]
+            records = db.fetchall("SELECT text FROM mission_semantic")
+            matching = [r["text"] for r in records if secret_token in (r["text"] or "")]
             if matching:
                 return [{"text": matching[0], "score": 1.0}], []
             return [], []
 
-        from aja.memory.vector import VectorMemory
-        vector_memory = VectorMemory("mission_semantic", db=db)
         task_store = SimpleNamespace(
             create_task=lambda p: {"task_id": "T1"},
             update_task_status=lambda tid, s: None,
@@ -163,15 +155,18 @@ async def test_offline_3_turn_mission_harness(tmp_path, monkeypatch):
         journal.emit("TOOL_CALLED", {"tool": "write_file", "mission_id": mid})
         journal.emit("TOOL_COMPLETED", {"tool": "write_file", "success": True, "exit_code": 0, "mission_id": mid})
 
-        # Persist turn text into LanceDB
-        dummy_vec = [0.0] * 384
-        semantic_table.add([{"id": "turn-1", "text": f"Configuration artifact with secret {secret_token}", "vector": dummy_vec, "metadata_json": "{}"}])
+        # Persist turn text into SQLite
+        dummy_vec = encode_vector([0.0] * 384)
+        db.execute(
+            "INSERT INTO mission_semantic (text, vector, vector_dim, metadata, timestamp) VALUES (?, ?, ?, ?, ?)",
+            (f"Configuration artifact with secret {secret_token}", dummy_vec, 384, "{}", time.time()),
+        )
 
         # --- Turn 2: Query -> Semantic Grounding Recall -> Answer ---
         msg2 = InboundMessage(surface="test", chat_id="chat-1", user_id="u1", text="What secret key was created in Turn 1?")
         events_turn2 = [ev async for ev in core.handle(msg2)]
         turn2_final = [ev for ev in events_turn2 if isinstance(ev, Final)][0]
-        assert secret_token in turn2_final.text, "Turn 2 must successfully recall secret from LanceDB"
+        assert secret_token in turn2_final.text, "Turn 2 must successfully recall secret from SQLite"
 
         # --- Turn 3: Completion & Reflection ---
         msg3 = InboundMessage(surface="test", chat_id="chat-1", user_id="u1", text="/mission complete and reflect")
@@ -195,4 +190,6 @@ async def test_offline_3_turn_mission_harness(tmp_path, monkeypatch):
         duration = time.perf_counter() - t_start
         assert duration < 2.0, f"Harness must run in < 2.0s, took {duration:.3f}s"
     finally:
+        if "db" in locals():
+            db.close()
         reset_current_workspace(ws_token)

@@ -32,7 +32,7 @@ _TERMINAL_OR_ACTIVE_STATUSES = {"ACTIVE", "DONE", "FAILED", "REJECTED"}
 # pre-terminal status. The lock is held across the status flip AND the side
 # effects; the status re-check inside the lock closes the TOCTOU window within
 # a single process. Cross-process callers (multi-process aja serve + workers)
-# remain guarded only by the terminal-status check — LanceDB offers no CAS.
+# remain guarded by the terminal-status check.
 #
 # Short threading.Lock guards the dict read-modify-write for non-GIL safety
 # (never held across await), matching approval_service._APPROVAL_CLAIM_LOCKS.
@@ -92,6 +92,28 @@ def _journal_event(kind: str, mission_id: str, message: str, status: str) -> dic
         "metadata_json": "{}",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _append_approval_event(memory, kind: str, mission_id: str, message: str, status: str) -> None:
+    ev = _journal_event(kind, mission_id, message, status)
+    memory.db.execute(
+        """
+        INSERT INTO aja_runtime_events (
+            event_id, kind, target, status, message, command, metadata_json, timestamp
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ev["event_id"],
+            ev["kind"],
+            ev["target"],
+            ev["status"],
+            ev["message"],
+            ev["command"],
+            ev["metadata_json"],
+            ev["timestamp"],
+        ),
+    )
 
 
 async def resolve_approval(
@@ -163,16 +185,12 @@ async def _resolve_claimed(
         try:
             await asyncio.to_thread(memory.update_mission, mission_id, {"status": "ACTIVE"})
             await asyncio.to_thread(
-                lambda: memory.db.open_table("aja_runtime_events").add(
-                    [
-                        _journal_event(
-                            "NODE_APPROVED",
-                            mission_id,
-                            f"User approved mission {mission_id}",
-                            "SUCCESS",
-                        )
-                    ]
-                )
+                _append_approval_event,
+                memory,
+                "NODE_APPROVED",
+                mission_id,
+                f"User approved mission {mission_id}",
+                "SUCCESS",
             )
         except Exception as e:
             logger.exception("Approval transition failed for %s", mission_id)
@@ -187,16 +205,12 @@ async def _resolve_claimed(
     try:
         await asyncio.to_thread(memory.update_mission, mission_id, {"status": "REJECTED"})
         await asyncio.to_thread(
-            lambda: memory.db.open_table("aja_runtime_events").add(
-                [
-                    _journal_event(
-                        "NODE_REJECTED",
-                        mission_id,
-                        f"User rejected mission {mission_id}",
-                        "ERROR",
-                    )
-                ]
-            )
+            _append_approval_event,
+            memory,
+            "NODE_REJECTED",
+            mission_id,
+            f"User rejected mission {mission_id}",
+            "ERROR",
         )
     except Exception as e:
         logger.exception("Rejection transition failed for %s", mission_id)
