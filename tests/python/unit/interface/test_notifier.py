@@ -53,3 +53,37 @@ def test_notifier_telegram_comma_separated_chat_id(monkeypatch):
         payload = mock_post.call_args[1]["json"]
         # Must pick first chat id stripped
         assert payload["chat_id"] == "111"
+
+
+def test_notifier_redacts_telegram_token_in_exception_output(monkeypatch, capsys):
+    import requests
+
+    real_like_token = "123456789:AA" + "x" * 33
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", real_like_token)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "999888")
+
+    with patch(
+        "requests.post",
+        side_effect=requests.RequestException(
+            f"HTTPSConnectionPool failed for /bot{real_like_token}/sendMessage"
+        ),
+    ):
+        _send_telegram("Alert message")
+
+    out = capsys.readouterr().out
+    assert real_like_token not in out
+    assert f"bot{real_like_token}" not in out
+    assert "***REDACTED***" in out
+
+
+def test_notifier_redacts_short_custom_token_in_exception_output(monkeypatch, capsys):
+    short_token = "123:test_token"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", short_token)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "999888")
+
+    with patch("requests.post", side_effect=RuntimeError(f"boom {short_token}")):
+        _send_telegram("Alert message")
+
+    out = capsys.readouterr().out
+    assert short_token not in out
+    assert "[REDACTED_BOT_TOKEN]" in out

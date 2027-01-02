@@ -89,7 +89,12 @@ def _install_signal_handlers(stop_event: asyncio.Event):
     return _cleanup
 
 
-async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
+async def serve(
+    host_stop_event: Optional[asyncio.Event] = None,
+    *,
+    bridge_host: Optional[str] = None,
+    bridge_port: Optional[int] = None,
+) -> None:
     """Run gateway + autonomy loop + cron scheduler until ``host_stop_event``
     is set (or a shutdown signal arrives).
 
@@ -97,6 +102,21 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
     signal-driven stop, or an unexpected child crash) tears down all others.
     """
     stop_event = host_stop_event if host_stop_event is not None else asyncio.Event()
+    if bridge_port is not None:
+        bridge_port = int(bridge_port)
+        if not (1 <= bridge_port <= 65535):
+            raise ValueError(
+                f"Invalid bridge_port {bridge_port}: must be between 1 and 65535."
+            )
+    if bridge_host is not None:
+        from aja.api.bridge import API_TOKEN, DEFAULT_API_TOKEN, is_loopback_host
+
+        if not is_loopback_host(bridge_host) and API_TOKEN == DEFAULT_API_TOKEN:
+            raise SystemExit(
+                "Refusing to bind the AJA bridge to a non-loopback address with the "
+                "default API token. Set AJA_API_TOKEN explicitly (or drop "
+                "AJA_BRIDGE_HOST to bind 127.0.0.1 for local development)."
+            )
     restore_signals = _install_signal_handlers(stop_event)
 
     gateway_task = asyncio.create_task(run_gateway(), name="aja-serve-gateway")
@@ -194,16 +214,40 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
 
     # Web Dashboard & API Bridge Server
     bridge_server = None
+    bridge_task: Optional[asyncio.Task] = None
     try:
         import uvicorn
         from aja.api.app_context import get_app_context
-        from aja.api.bridge import app as bridge_app, resolve_bridge_bind
+        from aja.api.bridge import (
+            API_TOKEN,
+            DEFAULT_API_TOKEN,
+            app as bridge_app,
+            is_loopback_host,
+            resolve_bridge_bind,
+        )
         import os
 
         if shared_core is not None:
             bridge_app.state.core = shared_core
         os.environ["AJA_BRIDGE_BACKGROUND_DISABLED"] = "1"
-        b_host, b_port = resolve_bridge_bind()
+        os.environ["AJA_BRIDGE_PUSH_BUS_ENABLED"] = "1"
+        if bridge_host is not None:
+            b_host = bridge_host
+            b_port = (
+                bridge_port
+                if bridge_port is not None
+                else int(os.getenv("AJA_BRIDGE_PORT", "8000"))
+            )
+        else:
+            b_host, b_port = resolve_bridge_bind()
+            if bridge_port is not None:
+                b_port = bridge_port
+        if not is_loopback_host(b_host) and API_TOKEN == DEFAULT_API_TOKEN:
+            raise SystemExit(
+                "Refusing to bind the AJA bridge to a non-loopback address with the "
+                "default API token. Set AJA_API_TOKEN explicitly (or drop "
+                "AJA_BRIDGE_HOST to bind 127.0.0.1 for local development)."
+            )
         ctx = get_app_context()
         uv_config = uvicorn.Config(
             bridge_app,
@@ -312,6 +356,17 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
                 await mcp_boot_task
         if bridge_server is not None:
             bridge_server.should_exit = True
+            if bridge_task is not None and not bridge_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(bridge_task), timeout=5.0)
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "Bridge server did not exit gracefully within 5s; cancelling."
+                    )
+                except (asyncio.CancelledError, Exception) as exc:
+                    logger.debug(
+                        "Bridge server exited during graceful shutdown wait: %s", exc
+                    )
         if file_watcher is not None:
             file_watcher.stop()
         for task in children:

@@ -261,3 +261,323 @@ async def test_serve_and_bridge_shutdown_flush_vector_indexing(fake_components, 
         stopper.cancel()
 
     assert flushed["serve"] == 1
+
+
+def test_cmd_serve_help_exits_without_starting_server(capsys, monkeypatch):
+    from aja.cli.commands.serve_cmd import cmd_serve
+
+    called = {"serve": False}
+
+    async def fake_serve(**kw):
+        called["serve"] = True
+
+    monkeypatch.setattr(serve_mod, "serve", fake_serve)
+    cmd_serve(["--help"])
+    out = capsys.readouterr().out
+    assert "usage: aja serve" in out
+    assert "--host" in out
+    assert "--port" in out
+    assert called["serve"] is False
+
+
+def test_cmd_serve_forwards_host_and_port_overrides(monkeypatch):
+    from aja.cli.commands.serve_cmd import cmd_serve
+
+    captured = {}
+
+    async def fake_serve(host_stop_event=None, *, bridge_host=None, bridge_port=None):
+        captured["bridge_host"] = bridge_host
+        captured["bridge_port"] = bridge_port
+
+    monkeypatch.setattr(serve_mod, "serve", fake_serve)
+    cmd_serve(["--host", "127.0.0.1", "--port", "18765"])
+    assert captured == {"bridge_host": "127.0.0.1", "bridge_port": 18765}
+
+
+@pytest.mark.parametrize("bad_port", ["0", "65536", "-1", "abc"])
+def test_cmd_serve_rejects_invalid_port(bad_port, monkeypatch):
+    from aja.cli.commands.serve_cmd import cmd_serve
+
+    async def fake_serve(**kw):
+        raise AssertionError("serve() must not be called on invalid port")
+
+    monkeypatch.setattr(serve_mod, "serve", fake_serve)
+    with pytest.raises(SystemExit) as exc:
+        cmd_serve(["--port", bad_port])
+    assert exc.value.code == 2
+
+
+def test_cmd_reindex_embeddings_help_and_unknown_flag(capsys, monkeypatch):
+    from aja.cli.commands.reindex_embeddings import cmd_reindex_embeddings
+    import aja.memory.manager as mgr_mod
+
+    monkeypatch.setattr(
+        mgr_mod,
+        "get_memory_manager",
+        lambda: (_ for _ in ()).throw(AssertionError("DB must not be opened for --help")),
+    )
+    cmd_reindex_embeddings(["--help"])
+    out = capsys.readouterr().out
+    assert "usage: aja reindex-embeddings" in out
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_reindex_embeddings(["--unknown-flag"])
+    assert exc.value.code == 2
+
+
+def test_registry_forwards_args_to_serve_and_reindex(monkeypatch):
+    from aja.cli.registry import registry
+    import aja.cli.commands.serve_cmd as serve_cmd_mod
+    import aja.cli.commands.reindex_embeddings as reindex_mod
+
+    seen = {}
+    monkeypatch.setattr(serve_cmd_mod, "cmd_serve", lambda args=None: seen.setdefault("serve", args))
+    monkeypatch.setattr(
+        reindex_mod,
+        "cmd_reindex_embeddings",
+        lambda args=None: seen.setdefault("reindex", args),
+    )
+
+    registry.dispatch(["serve", "--host", "127.0.0.1", "--port", "18765"])
+    registry.dispatch(["reindex-embeddings", "--help"])
+    assert seen["serve"] == ["--host", "127.0.0.1", "--port", "18765"]
+    assert seen["reindex"] == ["--help"]
+
+
+@pytest.mark.anyio
+async def test_serve_applies_bridge_overrides_and_sets_push_bus_env(fake_components, monkeypatch):
+    import uvicorn
+
+    captured = {}
+
+    class CapturingServer:
+        def __init__(self, config):
+            captured["host"] = config.host
+            captured["port"] = config.port
+            self.should_exit = False
+
+        async def serve(self):
+            while not self.should_exit:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(uvicorn, "Server", CapturingServer)
+    monkeypatch.delenv("AJA_BRIDGE_PUSH_BUS_ENABLED", raising=False)
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.05)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await asyncio.wait_for(
+            serve_mod.serve(stop_event, bridge_host="127.0.0.1", bridge_port=18765),
+            timeout=5.0,
+        )
+    finally:
+        stopper.cancel()
+
+    import os
+
+    assert captured == {"host": "127.0.0.1", "port": 18765}
+    assert os.environ.get("AJA_BRIDGE_BACKGROUND_DISABLED") == "1"
+    assert os.environ.get("AJA_BRIDGE_PUSH_BUS_ENABLED") == "1"
+
+
+@pytest.mark.anyio
+async def test_serve_refuses_non_loopback_override_with_default_token(fake_components, monkeypatch):
+    import aja.api.bridge as bridge_mod
+
+    monkeypatch.setattr(bridge_mod, "API_TOKEN", bridge_mod.DEFAULT_API_TOKEN)
+    stop_event = asyncio.Event()
+    with pytest.raises(SystemExit):
+        await serve_mod.serve(stop_event, bridge_host="0.0.0.0", bridge_port=18765)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bg_val,push_val,expect_bus",
+    [
+        ("1", None, False),
+        ("1", "0", False),
+        ("1", "false", False),
+        ("1", "1", True),
+        ("1", "true", True),
+        ("0", None, True),
+        ("false", "0", True),
+    ],
+)
+async def test_bridge_lifespan_push_bus_flag_semantics(monkeypatch, bg_val, push_val, expect_bus):
+    import aja.api.bridge as bridge_mod
+
+    monkeypatch.setenv("AJA_BRIDGE_BACKGROUND_DISABLED", bg_val)
+    if push_val is None:
+        monkeypatch.delenv("AJA_BRIDGE_PUSH_BUS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("AJA_BRIDGE_PUSH_BUS_ENABLED", push_val)
+    monkeypatch.setattr(bridge_mod, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(bridge_mod, "run_maintenance", lambda stop_event=None: None)
+
+    recorded = {}
+
+    class FakeDispatcher:
+        async def start(self, subscribe_bus=None):
+            recorded["subscribe_bus"] = subscribe_bus
+
+        async def close(self):
+            recorded["closed"] = True
+
+    old_dispatcher = getattr(bridge_mod.app.state, "push_dispatcher", None)
+    had_dispatcher = hasattr(bridge_mod.app.state, "push_dispatcher")
+    bridge_mod.app.state.push_dispatcher = FakeDispatcher()
+    try:
+        async with bridge_mod.lifespan(bridge_mod.app):
+            pass
+    finally:
+        if had_dispatcher:
+            bridge_mod.app.state.push_dispatcher = old_dispatcher
+        else:
+            delattr(bridge_mod.app.state, "push_dispatcher")
+
+    if expect_bus:
+        assert recorded["subscribe_bus"] is bridge_mod.bus
+    else:
+        assert recorded["subscribe_bus"] is None
+    assert recorded.get("closed") is True
+
+
+@pytest.mark.anyio
+async def test_serve_awaits_bridge_graceful_exit_before_cancelling(fake_components, monkeypatch):
+    import uvicorn
+
+    events = []
+    bridge_cancelled = {"value": False}
+
+    class GracefulServer:
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        async def serve(self):
+            try:
+                while not self.should_exit:
+                    await asyncio.sleep(0.01)
+                events.append("should_exit_observed")
+                await asyncio.sleep(0.05)
+                events.append("lifespan_teardown_complete")
+            except asyncio.CancelledError:
+                bridge_cancelled["value"] = True
+                raise
+
+    monkeypatch.setattr(uvicorn, "Server", GracefulServer)
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.03)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await asyncio.wait_for(serve_mod.serve(stop_event), timeout=5.0)
+    finally:
+        stopper.cancel()
+
+    assert bridge_cancelled["value"] is False
+    assert events == ["should_exit_observed", "lifespan_teardown_complete"]
+
+
+@pytest.mark.anyio
+async def test_serve_invalid_bridge_port_raises_value_error(fake_components):
+    stop_event = asyncio.Event()
+    with pytest.raises(ValueError, match="Invalid bridge_port"):
+        await serve_mod.serve(stop_event, bridge_port=0)
+    with pytest.raises(ValueError, match="Invalid bridge_port"):
+        await serve_mod.serve(stop_event, bridge_port=65536)
+
+
+@pytest.mark.anyio
+async def test_serve_loopback_host_override_beats_non_loopback_env(
+    fake_components, monkeypatch
+):
+    import uvicorn
+    import aja.api.bridge as bridge_mod
+
+    monkeypatch.setenv("AJA_BRIDGE_HOST", "0.0.0.0")
+    monkeypatch.setattr(bridge_mod, "API_TOKEN", bridge_mod.DEFAULT_API_TOKEN)
+
+    captured = {}
+
+    class CapturingServer:
+        def __init__(self, config):
+            captured["host"] = config.host
+            captured["port"] = config.port
+            self.should_exit = False
+
+        async def serve(self):
+            while not self.should_exit:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(uvicorn, "Server", CapturingServer)
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.03)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await asyncio.wait_for(
+            serve_mod.serve(stop_event, bridge_host="127.0.0.1", bridge_port=18766),
+            timeout=5.0,
+        )
+    finally:
+        stopper.cancel()
+
+    assert captured == {"host": "127.0.0.1", "port": 18766}
+
+
+@pytest.mark.anyio
+async def test_serve_bridge_shutdown_timeout_falls_back_to_cancel(
+    fake_components, monkeypatch
+):
+    import uvicorn
+
+    bridge_cancelled = {"value": False}
+    real_wait_for = asyncio.wait_for
+
+    async def fast_wait_for(awaitable, timeout=None):
+        if timeout == 5.0:
+            return await real_wait_for(awaitable, timeout=0.05)
+        return await real_wait_for(awaitable, timeout=timeout)
+
+    class HungServer:
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        async def serve(self):
+            try:
+                await asyncio.sleep(10.0)
+            except asyncio.CancelledError:
+                bridge_cancelled["value"] = True
+                raise
+
+    monkeypatch.setattr(uvicorn, "Server", HungServer)
+    monkeypatch.setattr(serve_mod.asyncio, "wait_for", fast_wait_for)
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.02)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await real_wait_for(serve_mod.serve(stop_event), timeout=3.0)
+    finally:
+        stopper.cancel()
+
+    assert bridge_cancelled["value"] is True

@@ -123,13 +123,16 @@ class TestCommandGuardStrictDeny:
         assert is_known_safe("rm -rf build/../important", "rm", ["-rf", "build/../important"]) is False
         assert is_known_safe("rm -rf important/tmp", "rm", ["-rf", "important/tmp"]) is False
         assert is_known_safe("rm -rf C:\\tmp\\old", "rm", ["-rf", "C:\\tmp\\old"]) is False
-        assert is_known_safe("rm -rf build/cache_tmp", "rm", ["-rf", "build/cache_tmp"]) is True
-        assert is_known_safe("rm -rf ./dist", "rm", ["-rf", "./dist"]) is True
-        assert is_known_safe("rm -rf node_modules", "rm", ["-rf", "node_modules"]) is True
+        assert is_known_safe("rm -rf build/cache_tmp", "rm", ["-rf", "build/cache_tmp"]) is False
+        assert is_known_safe("rm -rf ./dist", "rm", ["-rf", "./dist"]) is False
+        assert is_known_safe("rm -rf node_modules", "rm", ["-rf", "node_modules"]) is False
+        assert is_known_safe("rm build/cache_tmp", "rm", ["build/cache_tmp"]) is True
+        assert is_known_safe("rm ./dist/bundle.js", "rm", ["./dist/bundle.js"]) is True
+        assert is_known_safe("rm -f node_modules/tmp.txt", "rm", ["-f", "node_modules/tmp.txt"]) is True
 
     def test_npm_and_gh_and_pip_strict_subcommand_matching(self):
         assert is_known_safe("npm exec -- i", "npm", ["exec", "--", "i"]) is False
-        assert is_known_safe("npm install", "npm", ["install"]) is True
+        assert is_known_safe("npm install", "npm", ["install"]) is False
         assert is_known_safe("npm list --depth=0", "npm", ["list", "--depth=0"]) is True
         assert is_known_safe("gh repo viewevil", "gh", ["repo", "viewevil"]) is False
         assert is_known_safe("gh repo view owner/repo", "gh", ["repo", "view", "owner/repo"]) is True
@@ -141,7 +144,7 @@ class TestCommandGuardStrictDeny:
         assert is_known_safe("python -m pip install --target /tmp/out requests", "python", ["-m", "pip", "install", "--target", "/tmp/out", "requests"]) is False
         assert is_known_safe("python -m pip install ./evil_pkg", "python", ["-m", "pip", "install", "./evil_pkg"]) is False
         assert is_known_safe("python -m pip install /tmp/evil.whl", "python", ["-m", "pip", "install", "/tmp/evil.whl"]) is False
-        assert is_known_safe("python -m pip install requests", "python", ["-m", "pip", "install", "requests"]) is True
+        assert is_known_safe("python -m pip install requests", "python", ["-m", "pip", "install", "requests"]) is False
 
     def test_health_check_uses_shell_false(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock

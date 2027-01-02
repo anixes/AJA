@@ -169,6 +169,10 @@ def get_or_create_conversation_core(target_app: FastAPI | None = None):
         return core
 
 
+def _env_truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure app.state.core attribute exists without eagerly booting an LLM
@@ -179,7 +183,10 @@ async def lifespan(app: FastAPI):
     # Startup: Launch Telegram Poller if token is available. Opt-out for
     # tests/headless embeds: a second poller steals Telegram getUpdates
     # from the live gateway (Conflict -> dropped messages).
-    background_disabled = bool(os.getenv("AJA_BRIDGE_BACKGROUND_DISABLED"))
+    background_disabled = _env_truthy("AJA_BRIDGE_BACKGROUND_DISABLED")
+    push_bus_enabled = (not background_disabled) or _env_truthy(
+        "AJA_BRIDGE_PUSH_BUS_ENABLED"
+    )
     polling_task = None
     if TELEGRAM_BOT_TOKEN and not background_disabled:
         print("[*] AJA Voice Gateway: Initializing Telegram Poller...")
@@ -203,7 +210,7 @@ async def lifespan(app: FastAPI):
     push_dispatcher = getattr(app.state, "push_dispatcher", None)
     if push_dispatcher is not None:
         await push_dispatcher.start(
-            subscribe_bus=None if background_disabled else bus
+            subscribe_bus=bus if push_bus_enabled else None
         )
 
     yield

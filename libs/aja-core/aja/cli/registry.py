@@ -294,7 +294,7 @@ class CommandRegistry:
         elif cmd == "serve":
             from aja.cli.commands.serve_cmd import cmd_serve
 
-            cmd_serve()
+            cmd_serve(args[1:])
 
         elif cmd == "eval":
             from aja.cli.commands.eval_cmd import cmd_eval
@@ -383,7 +383,7 @@ class CommandRegistry:
         elif cmd == "reindex-embeddings":
             from aja.cli.commands.reindex_embeddings import cmd_reindex_embeddings
 
-            cmd_reindex_embeddings()
+            cmd_reindex_embeddings(args[1:])
 
         elif cmd == "rebuild-projections":
             # Deprecated: projections verification lives under `aja doctor`.

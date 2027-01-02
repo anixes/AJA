@@ -110,7 +110,12 @@ WINDOWS_ASK_PATTERNS = {
     ),
     "stop-process-force": re.compile(r"\bstop-process\b.*\b-(?:force|f)\b", re.IGNORECASE),
     "cmd-recursive-delete": re.compile(r"\b(?:del|rmdir|rd)\b.*\s/[sq]\b", re.IGNORECASE),
-    "bypass-execution-policy": re.compile(r"\s-executionpolicy\s+bypass\b", re.IGNORECASE),
+    "bypass-execution-policy": re.compile(
+        r"(?:^|\s)-e(?:p|x|xe|xec|xecu|xecut|xecuti|xecutio|xecution"
+        r"|xecutionp|xecutionpo|xecutionpol|xecutionpoli|xecutionpolic|xecutionpolicy)"
+        r"(?:\s+|=|:)[\"']?(?:bypass|unrestricted)(?:[\"']|\b)",
+        re.IGNORECASE,
+    ),
 }
 
 WINDOWS_PATTERN_REASONS = {
@@ -137,6 +142,11 @@ INLINE_SCRIPT_FLAGS = {
 }
 
 
+_PS_COMMAND_FLAG_PREFIXES = {
+    "-c", "-co", "-com", "-comm", "-comma", "-comman", "-command",
+}
+
+
 def _is_ps_disallowed_flag(flag: str) -> bool:
     low = flag.lower()
     if low in {"-file", "-f", "-fi", "-fil", "-encodedcommand", "-enc", "-ec", "-e", "-en", "-encod", "-encode", "-encoded", "-encodedc", "-encodedco", "-encodedcom", "-encodedcomm", "-encodedcomma", "-encodedcomman"}:
@@ -146,14 +156,46 @@ def _is_ps_disallowed_flag(flag: str) -> bool:
     return False
 
 
+def _is_inline_script_flag_for_root(root: str, flag: str) -> bool:
+    low = flag.lower()
+    if low in INLINE_SCRIPT_FLAGS:
+        return True
+    if root in ("powershell", "pwsh"):
+        head = low.split(":", 1)[0]
+        return head in _PS_COMMAND_FLAG_PREFIXES
+    return False
+
+
 def _has_inline_script_flag(root: str, args: List[str]) -> bool:
     if root not in INTERPRETER_ROOTS:
         return False
     return any(
-        a.lower() in INLINE_SCRIPT_FLAGS
+        _is_inline_script_flag_for_root(root, a)
         or (root in ("powershell", "pwsh") and _is_ps_disallowed_flag(a))
         for a in args
     )
+
+
+_SENSITIVE_PATH_RE = re.compile(
+    r"(?:"
+    r"(?:^|[\s\"'/\\=:])\.env(?:\.[A-Za-z0-9_\-]+)*(?=$|[\s\"'/\\;|&)])"
+    r"|\benv:"
+    r"|%[A-Za-z0-9_]*(?:key|secret|pass(?:word)?|token|cred|auth|dsn)[A-Za-z0-9_]*%"
+    r"|\.(?:pem|key|pfx|p12)\b"
+    r"|\.(?:ssh)\b"
+    r"|\bid_(?:rsa|ed25519|dsa|ecdsa)\b"
+    r"|\bcredentials\b"
+    r"|\bsecrets?\b"
+    r"|\bpwa_vapid\.json\b"
+    r"|\btoken(?:s|\b|\.[A-Za-z0-9_\-]+|_)"
+    r"|_token\b"
+    r"|\bwin\.ini\b"
+    r"|[\\/]windows[\\/](?:system32|syswow64|win\.ini)\b"
+    r"|[\\/](?:etc|root|proc)[\\/]"
+    r"|\bshadow\b|\bpasswd\b|\bsam\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 _PS_READONLY_CMDLET_RE = re.compile(
@@ -190,11 +232,15 @@ def _inner_payload_allows_fast_path(root: str, command: str) -> bool:
     if any(op in stripped for op in (";", "&&", "||", "&", "\n", "\r", "`", "$(")):
         return False
     if root in ("powershell", "pwsh"):
+        if _SENSITIVE_PATH_RE.search(stripped):
+            return False
         return bool(_PS_READONLY_CMDLET_RE.match(stripped.lstrip())) and not bool(
             _PS_DESTRUCTIVE_CMDLET_RE.search(stripped)
         )
     if root == "cmd":
         if "|" in stripped or "<" in stripped or ">" in stripped:
+            return False
+        if _SENSITIVE_PATH_RE.search(stripped):
             return False
         return bool(re.match(r"^\s*(?:dir|type|echo|where)(?:\s|$)", stripped, re.IGNORECASE))
     # Arbitrary code execution — never fast-path for python/python3.
@@ -226,61 +272,55 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
         return False
 
     if root in {"python", "python3"}:
-        if args == ["--version"] or args == ["-V"]:
-            return True
-        return (
-            len(args) >= 3
-            and args[:3] == ["-m", "pip", "install"]
-            and not any(
-                a in {
-                    "-e", "--editable", "--index-url", "-i",
-                    "--extra-index-url", "--find-links", "-f", "--trusted-host",
-                    "-r", "--requirement", "-c", "--constraint",
-                    "-t", "--target", "--prefix", "--no-index",
-                    "-C", "--config-settings",
-                }
-                or a.startswith((
-                    "--index-url=", "--extra-index-url=", "--find-links=",
-                    "--trusted-host=", "-e=", "--editable=",
-                    "--requirement=", "-r=", "--constraint=", "-c=",
-                    "--target=", "-t=", "--prefix=", "--config-settings=", "-C=",
-                ))
-                for a in args[3:]
-            )
-            and not any(
-                "://" in a
-                or a.startswith(("git+", "hg+", "svn+", "bzr+", "file:", "/", "\\", "~", "."))
-                or bool(re.match(r"^[a-zA-Z]:", a))
-                or ".." in re.split(r"[/\\]+", a)
-                for a in args[3:]
-            )
-        )
+        return args == ["--version"] or args == ["-V"]
     if root == "npm":
         subcommand = next((a for a in args if not a.startswith("-")), "")
-        return subcommand in {"install", "i", "list"}
+        return subcommand in {"list", "ls"}
     if root == "gh":
         return len(args) >= 2 and args[:2] in (["repo", "view"], ["issue", "list"])
     if root == "git":
-        # Strict allowlist: only common safe subcommands; -c / --config-env injection is denied.
+        # Strict allowlist: only read-only/local-inspection subcommands.
+        # Reject -c / --config-env injection and force flags.
         if any(
             a == "-c"
             or a.startswith("-c")
             or a == "--config-env"
             or a.startswith("--config-env=")
+            or a in {"--force", "-f", "--force-with-lease"}
+            or a.startswith("--force-with-lease=")
             for a in args
         ):
             return False
         subcommand = next((a for a in args if not a.startswith("-")), "")
-        return subcommand.lower() in {
-            "status", "log", "diff", "show", "branch", "add", "commit",
-            "push", "pull", "fetch", "checkout", "stash", "tag", "remote",
-            "clone", "init",
-        }
+        sub_low = subcommand.lower()
+        if sub_low not in {
+            "status", "log", "diff", "show", "branch", "remote", "fetch", "stash",
+        }:
+            return False
+        sub_idx = args.index(subcommand)
+        sub_args = args[sub_idx + 1:]
+        sub_args_low = [a.lower() for a in sub_args]
+        if sub_low == "branch" and any(
+            a in {"-d", "-m", "-c", "--delete", "--move", "--copy"}
+            or a.startswith("--delete=")
+            or (a.startswith("-") and not a.startswith("--") and any(ch in a[1:] for ch in ("d", "D", "m", "M", "C")))
+            for a in sub_args
+        ):
+            return False
+        if sub_low == "stash":
+            stash_verb = next((a for a in sub_args_low if not a.startswith("-")), "")
+            if stash_verb in {"drop", "clear", "pop", "apply", "branch"}:
+                return False
+        if sub_low == "remote":
+            remote_verb = next((a for a in sub_args_low if not a.startswith("-")), "")
+            if remote_verb in {"add", "remove", "rm", "rename", "set-url", "set-head", "set-branches", "prune", "update"}:
+                return False
+        return True
     if root in {"powershell", "pwsh"}:
         # Read-only inspection cmdlets only. Reject -File / -EncodedCommand (and
-        # PowerShell prefix abbreviations like -fi / -ec / -en) and require the
-        # payload itself to begin with a read-only cmdlet with no destructive
-        # cmdlet/alias or subexpression anywhere in it.
+        # PowerShell prefix abbreviations like -fi / -ec / -en), sensitive file
+        # reads, and require the payload itself to begin with a read-only cmdlet
+        # with no destructive cmdlet/alias or subexpression anywhere in it.
         if any(_is_ps_disallowed_flag(a) for a in args):
             return False
         inner = _extract_inline_script(command)
@@ -294,6 +334,8 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
             payload = payload[1:-1].strip()
         if any(op in payload for op in (";", "&&", "||", "&", "\n", "\r", "`", "$(")):
             return False
+        if _SENSITIVE_PATH_RE.search(payload):
+            return False
         return bool(_PS_READONLY_CMDLET_RE.match(payload)) and not bool(
             _PS_DESTRUCTIVE_CMDLET_RE.search(payload)
         )
@@ -306,8 +348,19 @@ def is_known_safe(command: str, root: str, args: List[str]) -> bool:
             payload = payload[1:-1].strip()
         if any(op in payload for op in (";", "&&", "||", "&", "|", "<", ">", "\n", "\r", "`")):
             return False
+        if _SENSITIVE_PATH_RE.search(payload):
+            return False
         return bool(re.match(r"^(?:dir|type|echo|where)(?:\s|$)", payload, re.IGNORECASE))
     if root == "rm":
+        # Recursive removes always require confirmation.
+        for a in args:
+            if a == "--":
+                break
+            low_flag = a.split("=", 1)[0].lower()
+            if low_flag.startswith("--r") and "--recursive".startswith(low_flag):
+                return False
+            if a.startswith("-") and not a.startswith("--") and "r" in a.lower():
+                return False
         # Every non-flag operand must be a strictly relative path rooted in a
         # known-safe directory, with no traversal, absolute prefix, drive letter,
         # globbing, or environment variable expansion.
@@ -463,7 +516,7 @@ def _classify_single(command: str) -> Dict[str, Any]:
             else:
                 allow_oob = getattr(CONFIG.swarm_settings, "allow_out_of_bounds_paths", False)
         else:
-            allow_oob = getattr(CONFIG.swarm_settings, "allow_out_of_bounds_paths", True)
+            allow_oob = getattr(CONFIG.swarm_settings, "allow_out_of_bounds_paths", False)
 
         if not allow_oob:
             if _TRAVERSAL_RE.search(command):
@@ -603,8 +656,11 @@ def _inline_script_info(segment: str) -> Optional[tuple]:
     if root not in INTERPRETER_ROOTS:
         return None
     for i, tok in enumerate(tokens[1:], start=1):
-        low = tok.lower()
-        if low in INLINE_SCRIPT_FLAGS:
+        if _is_inline_script_flag_for_root(root, tok):
+            if root in ("powershell", "pwsh") and ":" in tok:
+                _, _, inline = tok.partition(":")
+                rest = ([inline] if inline else []) + tokens[i + 1:]
+                return (root, " ".join(rest) if rest else None)
             rest = tokens[i + 1:]
             return (root, " ".join(rest) if rest else None)
     return None

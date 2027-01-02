@@ -7,8 +7,10 @@ different models live in incompatible spaces and are filtered out at search
 time until reindexed.
 """
 
+import argparse
 import json
 import logging
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +131,22 @@ def _reindex_territory_knowledge() -> dict[str, int]:
     return {"aja_territory_knowledge": len(params)}
 
 
-def cmd_reindex_embeddings() -> None:
+def cmd_reindex_embeddings(args: Optional[List[str]] = None) -> None:
     """Rebuild all persisted vector stores with the current embedding model."""
+    parser = argparse.ArgumentParser(
+        prog="aja reindex-embeddings",
+        description=(
+            "Rebuild all persisted SQLite vector stores with the currently "
+            "configured embedding model."
+        ),
+    )
+    try:
+        parser.parse_args(list(args) if args is not None else [])
+    except SystemExit as exc:
+        if exc.code == 0:
+            return
+        raise
+
     from rich.console import Console
     from rich.panel import Panel
 

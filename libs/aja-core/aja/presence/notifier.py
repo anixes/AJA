@@ -121,7 +121,12 @@ def _send_telegram(message: str):
             }
             requests.post(url, json=plain_payload, timeout=5)
     except Exception as e:
-        print(f"[Notifier] Telegram send failed: {e}")
+        from aja.utils.redact import redact_secrets
+
+        safe_err = redact_secrets(str(e))
+        if token:
+            safe_err = safe_err.replace(token, "[REDACTED_BOT_TOKEN]")
+        print(f"[Notifier] Telegram send failed: {safe_err}")
 
 def send_notification(event_type: str, payload: dict):
     """
