@@ -1414,6 +1414,7 @@ class ConversationCore:
                     logger.debug("Embedding failed for turn '%s': %s", turn_id, e)
                     continue
 
+                get_model_name = getattr(embed_service, "get_model_name", None)
                 rec_metadata = {
                     "role": role,
                     "content": content,
@@ -1422,6 +1423,7 @@ class ConversationCore:
                     "timestamp": now_iso,
                     "user_id": metadata.get("user_id", ""),
                     "surface": metadata.get("surface", ""),
+                    "embedding_model": get_model_name() if callable(get_model_name) else "unknown",
                 }
                 try:
                     vm.add(text=content, vector=vec, metadata=rec_metadata)

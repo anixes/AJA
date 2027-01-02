@@ -209,6 +209,13 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    core = getattr(app.state, "core", None)
+    flush_fn = getattr(core, "flush_vector_indexing", None) if core is not None else None
+    if callable(flush_fn):
+        try:
+            await asyncio.wait_for(flush_fn(), timeout=5.0)
+        except Exception as exc:
+            logger.debug("flush_vector_indexing during bridge shutdown failed: %s", exc)
     if push_dispatcher is not None:
         await push_dispatcher.close()
     maintenance_stop.set()

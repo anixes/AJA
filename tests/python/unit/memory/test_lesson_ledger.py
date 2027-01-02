@@ -109,3 +109,21 @@ def test_lesson_persistence_roundtrip(tmp_path: Path):
     lessons = ledger2.query_lessons(tags=["websocket"])
     assert len(lessons) == 1
     assert lessons[0].mitigation_rule == "Add exponential backoff retry to websocket connect."
+
+
+def test_lesson_query_no_match_ignores_hit_count_and_dedupes_tags(tmp_path: Path):
+    """Zero tag/keyword overlap must return [] even with high hit_count; tags dedupe on record."""
+    ledger = LessonLedger(tmp_path / "lessons.json")
+    lesson = ledger.record_failure(
+        task_objective="ladder verification syntax check",
+        error_message="SyntaxError: invalid syntax",
+        error_type="ladder",
+        domain_tags=["ladder", "ladder", "  ", "Syntax"],
+        mitigation_rule="Fix syntax error.",
+    )
+    assert lesson.domain_tags == ["ladder", "syntax"]
+
+    lesson.hit_count = 50
+    assert ledger.query_lessons(objective="completely unrelated cooking recipe") == []
+    assert ledger.query_lessons(tags=["docker"]) == []
+    assert ledger.query_lessons() == []

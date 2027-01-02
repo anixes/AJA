@@ -22,7 +22,7 @@ import contextlib
 
 logger = logging.getLogger(__name__)
 
-# Excluded folders within Obsidian vaults
+# Excluded folders within Obsidian vaults (matched case-insensitively)
 DEFAULT_EXCLUDED_DIRS = {
     ".obsidian",
     ".smart-env",
@@ -30,7 +30,13 @@ DEFAULT_EXCLUDED_DIRS = {
     ".git",
     "Templates",
     ".system_generated",
+    "api keys",
+    "api_keys",
+    "secrets",
+    "credentials",
+    ".secrets",
 }
+_EXCLUDED_DIRS_LOWER = frozenset(d.lower() for d in DEFAULT_EXCLUDED_DIRS)
 
 
 class MarkdownHeadingChunker:
@@ -249,8 +255,12 @@ class VaultIndexer:
             return
 
         for root, dirs, files in os.walk(self.vault_path):
-            # Prune excluded directories in-place
-            dirs[:] = [d for d in dirs if d not in DEFAULT_EXCLUDED_DIRS and not d.startswith(".")]
+            # Prune excluded directories in-place (case-insensitive)
+            dirs[:] = [
+                d
+                for d in dirs
+                if d.lower() not in _EXCLUDED_DIRS_LOWER and not d.startswith(".")
+            ]
             for f in files:
                 if f.endswith(".md") and not f.endswith(".lock"):
                     yield Path(root) / f
@@ -317,8 +327,21 @@ class VaultIndexer:
                 self._update_file_hash(rel_path, file_hash, 0)
                 continue
 
+            from aja.memory.obsidian_store import _redact_value
+            from aja.utils.redact import redact_secrets
+
+            # Redact secrets before embedding or persisting into LanceDB
+            redacted_chunks = [
+                {
+                    **c,
+                    "content": redact_secrets(c["content"]),
+                    "tags": [str(_redact_value(t)) for t in (c.get("tags") or [])],
+                }
+                for c in chunks
+            ]
+
             # Batch embeddings
-            texts_to_embed = [c["content"] for c in chunks]
+            texts_to_embed = [c["content"] for c in redacted_chunks]
             vectors = self.embedding_service.embed_many(texts_to_embed)
 
             # Insert into LanceDB
@@ -327,21 +350,22 @@ class VaultIndexer:
             now_ts = time.time()
             gemma_dim = self.multimodal.DEFAULT_GEMMA_DIM
 
-            for chunk, vec in zip(chunks, vectors, strict=True):
+            for chunk, vec in zip(redacted_chunks, vectors, strict=True):
+                chunk_meta = _redact_value({
+                    "heading": chunk["heading"],
+                    "heading_hierarchy": chunk["heading_hierarchy"],
+                    "chunk_index": chunk["chunk_index"],
+                    "total_chunks": chunk["total_chunks"],
+                    "tags": chunk["tags"],
+                    "note_id": md_path.stem,
+                })
                 rows.append({
                     "bge_vector": vec,
                     "gemma_vector": [0.0] * gemma_dim,
                     "content": chunk["content"],
                     "content_type": "note",
                     "file_path": rel_path,
-                    "metadata": json.dumps({
-                        "heading": chunk["heading"],
-                        "heading_hierarchy": chunk["heading_hierarchy"],
-                        "chunk_index": chunk["chunk_index"],
-                        "total_chunks": chunk["total_chunks"],
-                        "tags": chunk["tags"],
-                        "note_id": md_path.stem,
-                    }),
+                    "metadata": json.dumps(chunk_meta),
                     "timestamp": now_ts,
                 })
 

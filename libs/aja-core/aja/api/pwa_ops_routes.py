@@ -198,7 +198,7 @@ def _validate_vault_category(raw_category: str) -> str:
     cleaned = (raw_category or "facts").strip().replace("\\", "/").strip("/")
     if not cleaned or "\x00" in cleaned:
         raise HTTPException(status_code=400, detail="Invalid vault category.")
-    from aja.memory.vault_indexer import DEFAULT_EXCLUDED_DIRS
+    from aja.memory.vault_indexer import _EXCLUDED_DIRS_LOWER
 
     parts = [p for p in cleaned.split("/") if p]
     if not parts or len(parts) > 4:
@@ -207,7 +207,7 @@ def _validate_vault_category(raw_category: str) -> str:
         if (
             part in (".", "..")
             or part.startswith(".")
-            or part in DEFAULT_EXCLUDED_DIRS
+            or part.lower() in _EXCLUDED_DIRS_LOWER
             or not _SAFE_CATEGORY_SEGMENT_RE.match(part)
         ):
             raise HTTPException(status_code=400, detail=f"Disallowed vault category segment: {part!r}")
@@ -372,10 +372,14 @@ def _serialize_vault_note(
         mtime_iso = note.updated_at.isoformat()
         has_frontmatter = False
 
+    from aja.memory.obsidian_store import _redact_value
+    from aja.utils.redact import redact_secrets
+
+    safe_content = redact_secrets(note.content or "")
     category = _note_category_from_path(store, md_file)
     title = str(note.metadata.get("title") or "").strip()
     if not title:
-        for line in (note.content or "").splitlines():
+        for line in safe_content.splitlines():
             stripped = line.strip()
             if stripped.startswith("#"):
                 title = stripped.lstrip("#").strip()[:120]
@@ -384,27 +388,35 @@ def _serialize_vault_note(
             title = note.id or md_file.stem
 
     preview_lines = []
-    for raw_line in (note.content or "").splitlines():
+    for raw_line in safe_content.splitlines():
         s = raw_line.strip()
         if not s:
             continue
         if s.startswith("#") and s.lstrip("#").strip() == title:
             continue
-        cleaned = re.sub(r"[#*_`]+", "", s).strip()
+        cleaned = re.sub(
+            r"\*{3}REDACTED\*{3}|[#*_`]+",
+            lambda m: m.group(0) if m.group(0) == "***REDACTED***" else "",
+            s,
+        ).strip()
         if cleaned:
             preview_lines.append(cleaned)
         if sum(len(x) for x in preview_lines) >= 220:
             break
-    preview = " ".join(preview_lines)[:220]
+
+    safe_preview = " ".join(preview_lines)[:220]
+    safe_title = redact_secrets(title)
+    safe_tags = [str(_redact_value(t)) for t in (note.tags or [])]
+    safe_metadata = _redact_value(dict(note.metadata or {}))
     payload: Dict[str, Any] = {
         "id": note.id or md_file.stem,
         "file_stem": md_file.stem,
-        "title": title,
+        "title": safe_title,
         "category": category,
         "relative_path": rel_path,
-        "tags": list(note.tags or []),
-        "preview": preview,
-        "metadata": dict(note.metadata or {}),
+        "tags": safe_tags,
+        "preview": safe_preview,
+        "metadata": safe_metadata,
         "has_frontmatter": has_frontmatter,
         "etag": etag,
         "mtime": mtime_iso,
@@ -413,7 +425,7 @@ def _serialize_vault_note(
         "updated_at": note.updated_at.isoformat(),
     }
     if include_content:
-        payload["content"] = note.content
+        payload["content"] = safe_content
     return payload
 
 

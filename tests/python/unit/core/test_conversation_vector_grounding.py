@@ -93,6 +93,7 @@ async def test_conversation_core_write_through_vector_indexing(temp_vector_memor
     assert user_meta["content"] == "Explain AJA OS kernel design."
     assert user_meta["chat_id"] == "chat-vg-1"
     assert "turn_id" in user_meta
+    assert user_meta.get("embedding_model")
 
 
 @pytest.mark.anyio

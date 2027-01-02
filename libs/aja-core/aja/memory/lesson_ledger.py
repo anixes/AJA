@@ -144,7 +144,11 @@ class LessonLedger:
         """
         sig = _compute_failure_signature(error_type, error_message)
         now_iso = datetime.now(timezone.utc).isoformat()
-        tags = [t.lower().strip() for t in (domain_tags or [])]
+        tags = list(
+            dict.fromkeys(
+                t.lower().strip() for t in (domain_tags or []) if t and t.strip()
+            )
+        )
 
         if sig in self._lessons:
             existing = self._lessons[sig]
@@ -193,7 +197,7 @@ class LessonLedger:
         if not self._lessons:
             return []
 
-        filter_tags = {t.lower().strip() for t in (tags or [])}
+        filter_tags = {t.lower().strip() for t in (tags or []) if t and t.strip()}
         obj_tokens = set(re.findall(r"\w+", objective.lower())) if objective else set()
 
         scored: List[Tuple[float, Lesson]] = []
@@ -201,6 +205,7 @@ class LessonLedger:
             score = 0.0
             # Tag match bonus
             lesson_tags = set(lesson.domain_tags)
+            matched_tags: Set[str] = set()
             if filter_tags:
                 matched_tags = filter_tags.intersection(lesson_tags)
                 score += len(matched_tags) * 3.0
@@ -208,16 +213,18 @@ class LessonLedger:
                     continue  # Strict tag filter when no objective provided
 
             # Keyword overlap in objective or lesson context
+            common: Set[str] = set()
             if obj_tokens:
                 lesson_text = f"{lesson.task_objective} {lesson.lesson_learned} {' '.join(lesson.domain_tags)}"
                 lesson_tokens = set(re.findall(r"\w+", lesson_text.lower()))
                 common = obj_tokens.intersection(lesson_tokens)
                 score += len(common) * 1.0
 
-            # Frequency bonus: lessons that recur often carry higher priority
-            score += min(lesson.hit_count, 10) * 0.5
+            # Frequency bonus: only break ties when there is an actual match
+            if matched_tags or common:
+                score += min(lesson.hit_count, 10) * 0.5
 
-            if score > 0 or not (filter_tags or obj_tokens):
+            if score > 0:
                 scored.append((score, lesson))
 
         # Sort descending by score, then hit_count

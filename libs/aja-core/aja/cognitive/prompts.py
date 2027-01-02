@@ -3,7 +3,7 @@
 AJA Cognitive Architecture: Tiered System Prompt Synthesis Engine
 =============================================================================
 Synthesizes cutting-edge multi-tier system prompts based on:
-1. Stable Persona Tier (Loaded from ~/.aja/SOUL.md or default AJA soul)
+1. Stable Persona Tier (Loaded from active workspace .aja/SOUL.md, ~/.aja/SOUL.md, or default AJA soul)
 2. Action Space & CodeAct Engine Guidance (ICML 2024 Executable Code Actions)
 3. Project-Specific Operating Context (AGENTS.md / CLAUDE.md / .cursorrules)
 4. CoALA Tripartite Memory Substrates (Semantic facts, Procedural skills, Episodic recall)
@@ -41,7 +41,7 @@ You are **AJA**, an ambient Autonomous Cognitive Agent OS and execution kernel d
    - Use CodeAct blocks (` ```python ` or ` ```bash `) for execution, tests, package commands, and diagnostics.
    - For web access, always use dedicated search/fetch tools rather than raw shell network commands.
    - To ping, alert, or send a message to the operator via Telegram, use the native `send_telegram_message` tool.
-    - For long-term memory, query and record knowledge via `search_vault`, `read_memory_note`, `record_memory`, `patch_note_section`, and `vault_health`.
+   - For long-term memory, query and record knowledge via `search_vault`, `read_memory_note`, `record_memory`, `patch_note_section`, and `vault_health`.
 5. **Verify & Reflect**: Run appropriate validation/test commands after changes. Record critique and lessons learned from failures into episodic memory.
 
 ## Long-Term Memory Protocol

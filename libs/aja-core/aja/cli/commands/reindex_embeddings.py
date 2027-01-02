@@ -101,10 +101,13 @@ def _reindex_territory_knowledge() -> dict[str, int]:
         except (TypeError, ValueError):
             metadata = {}
         metadata["embedding_model"] = service.get_model_name()
+        norm_path = str(row.get("path") or "").replace("\\", "/")
+        if isinstance(metadata.get("rel_path"), str):
+            metadata["rel_path"] = metadata["rel_path"].replace("\\", "/")
         payload.append(
             {
                 "id": row.get("id"),
-                "path": row.get("path"),
+                "path": norm_path,
                 "content": row.get("content"),
                 "metadata_json": json.dumps(metadata),
                 "updated_at": row.get("updated_at"),

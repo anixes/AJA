@@ -476,7 +476,7 @@ async def _run_verification_checks(
                     task_objective=str(files_to_check or "verification"),
                     error_message=l_res.details or l_res.summary or "",
                     error_type=l_res.error_type or l_res.check_type,
-                    domain_tags=["ladder", l_res.check_type],
+                    domain_tags=list(dict.fromkeys(["ladder", l_res.check_type])),
                     lesson_learned=l_res.summary,
                     mitigation_rule=f"Resolve {l_res.check_type} failure before declaring task completion.",
                 )

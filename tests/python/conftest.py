@@ -64,6 +64,23 @@ def clear_activity_context():
     set_activity_context(None)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_global_lesson_ledger(tmp_path):
+    """Redirect the process-global LessonLedger away from the real .aja/lesson_ledger.json."""
+    try:
+        from aja.memory import lesson_ledger as _ll_mod
+    except ImportError:
+        yield
+        return
+
+    prev = _ll_mod._GLOBAL_LEDGER
+    _ll_mod._GLOBAL_LEDGER = _ll_mod.LessonLedger(tmp_path / "lesson_ledger.json")
+    try:
+        yield
+    finally:
+        _ll_mod._GLOBAL_LEDGER = prev
+
+
 # ---------------------------------------------------------------------------
 # Memory-leak containment (see docs/plans/MEMORY_LEAK_FINDINGS.md).
 #

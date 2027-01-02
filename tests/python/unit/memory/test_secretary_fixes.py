@@ -164,3 +164,113 @@ def test_log_worker_execution_integer_counters_no_drift(memory):
     )
     assert isinstance(raw["success_count"], int)
     assert isinstance(raw["fail_count"], int)
+
+
+@pytest.mark.anyio
+async def test_territory_clear_and_posix_paths_with_embedding_model(memory, monkeypatch, tmp_path):
+    """clear_territory_knowledge wipes both POSIX '/' and legacy '\\' prefixes;
+    TerritoryScanner stores POSIX '/' paths and stamps metadata['embedding_model']."""
+    import aja.memory.territory as territory_mod
+
+    vec = [0.1] * 384
+    table = memory.db.open_table("aja_territory_knowledge")
+    # Insert legacy backslash row directly to simulate pre-fix Windows data
+    table.add([
+        {
+            "id": "legacy1",
+            "path": r"libs\aja-core\aja\old.py",
+            "content": "legacy",
+            "metadata_json": json.dumps({"rel_path": r"libs\aja-core\aja\old.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "posix1",
+            "path": "libs/aja-core/aja/new.py",
+            "content": "posix",
+            "metadata_json": json.dumps({"rel_path": "libs/aja-core/aja/new.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "mixed1",
+            "path": r"libs\aja-core/aja/mixed.py",
+            "content": "mixed",
+            "metadata_json": json.dumps({"rel_path": r"libs\aja-core/aja/mixed.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "wild_target",
+            "path": "libs/aja_core/d.py",
+            "content": "underscore dir",
+            "metadata_json": json.dumps({"rel_path": "libs/aja_core/d.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "wild_keep",
+            "path": "libs/ajaxcore/keep.py",
+            "content": "must not match underscore wildcard",
+            "metadata_json": json.dumps({"rel_path": "libs/ajaxcore/keep.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "other1",
+            "path": "docs/keep.md",
+            "content": "keep",
+            "metadata_json": json.dumps({"rel_path": "docs/keep.md"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+        {
+            "id": "sibling1",
+            "path": "libs/aja-core-extra/keep.py",
+            "content": "keep sibling",
+            "metadata_json": json.dumps({"rel_path": "libs/aja-core-extra/keep.py"}),
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "vector": vec,
+        },
+    ])
+
+    memory.clear_territory_knowledge("libs/aja-core")
+    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep", "wild_target"]
+
+    # Underscore must be treated literally (not as SQL LIKE wildcard)
+    memory.clear_territory_knowledge("libs/aja_core")
+    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep"]
+
+    # Slash-only prefix must be a safe no-op
+    memory.clear_territory_knowledge("/")
+    memory.clear_territory_knowledge("\\")
+    remaining = memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+    assert sorted(r["id"] for r in remaining) == ["other1", "sibling1", "wild_keep"]
+
+    # TerritoryScanner writes POSIX paths + embedding_model stamp
+    proj = tmp_path / "proj"
+    sub = proj / "libs" / "sample"
+    sub.mkdir(parents=True)
+    (sub / "mod.py").write_text("print('hi')\n", encoding="utf-8")
+
+    monkeypatch.setattr(territory_mod, "PROJECT_ROOT", proj)
+    monkeypatch.setattr(territory_mod, "get_aja_memory", lambda: memory)
+    monkeypatch.setattr(territory_mod, "get_embedding_model", lambda: "test-embed-v1")
+    monkeypatch.setattr(territory_mod, "get_text_embedding", lambda _t: vec)
+
+    scanner = territory_mod.TerritoryScanner(territories=[{"path": "libs/sample"}])
+    await scanner.scan_all()
+
+    rows = [
+        r
+        for r in memory.db.open_table("aja_territory_knowledge").to_arrow().to_pylist()
+        if r["id"] not in ("other1", "sibling1", "wild_keep")
+    ]
+    assert len(rows) == 1
+    assert rows[0]["path"] == "libs/sample/mod.py"
+    assert "\\" not in rows[0]["path"]
+    meta = json.loads(rows[0]["metadata_json"])
+    assert meta["rel_path"] == "libs/sample/mod.py"
+    assert meta["embedding_model"] == "test-embed-v1"

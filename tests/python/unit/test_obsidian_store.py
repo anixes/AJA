@@ -914,5 +914,151 @@ class TestAutonomousScribe:
         assert results["AJA OS"] is True
         assert results["NonExistentTool"] is False
 
+    @pytest.mark.anyio
+    async def test_secret_dirs_excluded_and_boundary_redaction_preserves_update(self, tmp_path: Path):
+        """Secret dirs are excluded case-insensitively across store/indexer/capability/PWA;
+        reads/serialization redact secrets while update_memory_note preserves raw text."""
+        from aja.api.pwa_ops_routes import _serialize_vault_note, _validate_vault_category
+        from aja.capabilities.obsidian import ObsidianCapability
+        from aja.memory.vault_indexer import VaultIndexer
+        from fastapi import HTTPException
+
+        vault_path = tmp_path / "vault"
+        store = ObsidianVaultStore(vault_path=vault_path)
+        fake_key = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+
+        # Seed secret folders in varied casings
+        for folder in ("API KEYS", "api_keys", "secrets", "credentials", ".secrets"):
+            d = vault_path / folder
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{folder.replace(' ', '_')}_leak.md").write_text(
+                f"---\nid: leak_{folder.replace(' ', '_')}\ntags: [key]\n---\n\nkey={fake_key}\n",
+                encoding="utf-8",
+            )
+
+        # Seed legacy unredacted note in a normal folder (bypassing record_memory redaction)
+        legacy_file = vault_path / "facts" / "legacy_secret.md"
+        legacy_file.write_text(
+            f"---\nid: legacy_secret\ntags: [notes, \"{fake_key}\"]\ntitle: \"Header {fake_key}\"\n---\n\n"
+            f"Token is {fake_key}\n",
+            encoding="utf-8",
+        )
+
+        # 1. Store exclusions & create rejection
+        listed = store.list_all_notes()
+        listed_ids = [n.id for n in listed]
+        assert not any(i.startswith("leak_") for i in listed_ids)
+        assert store.search_vault("key", semantic=False) == []
+        for n in listed:
+            if n.id == "legacy_secret":
+                assert fake_key not in n.content
+                assert fake_key not in " ".join(n.tags)
+                assert fake_key not in str(n.metadata)
+        for bad in ("API KEYS", "api_keys", "secrets", "Credentials", ".secrets"):
+            with pytest.raises(ValueError):
+                store._get_note_path("new_secret_note", target_folder=bad)
+
+        # 2. Boundary redaction on read/search/export without corrupting raw update
+        read_note = store.read_memory_note("legacy_secret")
+        assert read_note is not None
+        assert fake_key not in read_note.content
+        assert fake_key not in " ".join(read_note.tags)
+        assert fake_key not in str(read_note.metadata)
+
+        summary = store.export_vault_summary()
+        assert fake_key not in summary
+
+        # update_memory_note uses _read_memory_note_raw (keeps untouched body unmutated on disk)
+        raw_before = legacy_file.read_text(encoding="utf-8")
+        assert store.update_memory_note("legacy_secret", tags=["updated"])
+        raw_after = legacy_file.read_text(encoding="utf-8")
+        assert "Token is " + fake_key in raw_after
+        assert raw_before != raw_after
+        assert fake_key not in store.read_memory_note("legacy_secret").content
+
+        # 3. VaultIndexer skips secret dirs case-insensitively and redacts indexed chunks
+        class FakeEmbed:
+            def embed_many(self, texts):
+                return [[0.0] * 1024 for _ in texts]
+
+        import lancedb
+        from aja.memory.vector import MultimodalVectorMemory
+
+        mm = MultimodalVectorMemory(db=lancedb.connect(str(tmp_path / "lancedb")))
+        indexer = VaultIndexer(vault_path=vault_path, multimodal_memory=mm, embedding_service=FakeEmbed())
+        scanned = [p.name for p in indexer.scan_vault_files()]
+        assert "legacy_secret.md" in scanned
+        assert not any(n.endswith("_leak.md") for n in scanned)
+
+        indexer.index_vault(force=True)
+        tbl_rows = mm.db.open_table(mm.table_name).to_arrow().to_pylist()
+        assert tbl_rows
+        assert all(fake_key not in (r["content"] or "") for r in tbl_rows)
+        assert all(fake_key not in (r["metadata"] or "") for r in tbl_rows)
+
+        # 4. ObsidianCapability excludes secret dirs and redacts read/write
+        cap = ObsidianCapability(vault_path=str(vault_path))
+        res_list = await cap.execute("list_notes")
+        assert res_list.success
+        assert not any(n.endswith("_leak") for n in res_list.output)
+        res_bad = await cap.execute("read_note", name="API KEYS/API_KEYS_leak")
+        assert not res_bad.success
+        res_read = await cap.execute("read_note", name="facts/legacy_secret")
+        assert res_read.success
+        assert fake_key not in res_read.output
+        res_write = await cap.execute("write_note", name="facts/cap_write", content=f"secret {fake_key}")
+        assert res_write.success
+        assert fake_key not in (vault_path / "facts" / "cap_write.md").read_text(encoding="utf-8")
+
+        # 5. pwa_ops_routes rejects excluded categories case-insensitively and redacts serialization
+        for bad_cat in ("API_KEYS", "secrets", "CREDENTIALS"):
+            with pytest.raises(HTTPException) as exc_info:
+                _validate_vault_category(bad_cat)
+            assert exc_info.value.status_code == 400
+
+        raw_note = store._read_memory_note_raw("legacy_secret")
+        serialized = _serialize_vault_note(store, legacy_file, raw_note, include_content=True)
+        assert fake_key not in serialized["content"]
+        assert fake_key not in serialized["preview"]
+        assert fake_key not in serialized["title"]
+        assert fake_key not in " ".join(serialized["tags"])
+        assert fake_key not in str(serialized["metadata"])
+
+        # Preview must redact underscore tokens (e.g. ghp_...) and tokens crossing char 220
+        gh_tok = "ghp_" + "A1b2C3d4E5" * 4
+        gh_file = vault_path / "facts" / "gh_boundary.md"
+        gh_file.write_text(
+            f"---\nid: gh_boundary\ntags: [test]\n---\n\n{gh_tok}\n",
+            encoding="utf-8",
+        )
+        gh_raw = store._read_memory_note_raw("gh_boundary")
+        gh_ser = _serialize_vault_note(store, gh_file, gh_raw, include_content=True)
+        assert "ghp_" not in gh_ser["preview"]
+        assert "ghp_" not in gh_ser["content"]
+        assert "***REDACTED***" in gh_ser["preview"]
+        assert "ghpA1b2" not in gh_ser["preview"]
+
+        pad_file = vault_path / "facts" / "gh_slice.md"
+        pad_file.write_text(
+            f"---\nid: gh_slice\ntags: [test]\n---\n\n{'x' * 210} {gh_tok}\n",
+            encoding="utf-8",
+        )
+        pad_raw = store._read_memory_note_raw("gh_slice")
+        pad_ser = _serialize_vault_note(store, pad_file, pad_raw, include_content=True)
+        assert "ghp" not in pad_ser["preview"]
+        assert "A1b2" not in pad_ser["preview"]
+
+        # 6. vault_health ignores excluded dirs in category counts and flags aged .locks/*.lock
+        import os, time
+
+        old_lock = vault_path / ".locks" / "stale_internal.lock"
+        old_lock.parent.mkdir(parents=True, exist_ok=True)
+        old_lock.touch()
+        old_ts = time.time() - 7200
+        os.utime(old_lock, (old_ts, old_ts))
+        health = store.vault_health()
+        assert health["stale_lock_files"] >= 1
+        assert health["status"] == "degraded"
+
 
 

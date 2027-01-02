@@ -182,7 +182,15 @@ def _time_recall_lancedb(cutoff: datetime) -> list[dict]:
 
     memory = get_aja_memory()
     table = memory.db.open_table("aja_runtime_events")
-    rows = table.search().limit(1000).to_list()
+    where_clause = "kind IN ('TOOL_COMPLETED', 'MISSION_COMPLETED')"
+    window = 1000
+    total = table.count_rows(filter=where_clause)
+    if total <= 0:
+        return []
+    query = table.search().where(where_clause)
+    if total > window:
+        query = query.offset(total - window)
+    rows = query.limit(window).to_list()
 
     hits = []
     for row in rows:
@@ -203,6 +211,7 @@ def _time_recall_lancedb(cutoff: datetime) -> list[dict]:
                 "tool": row.get("target", ""),
                 "success": row.get("status") != "failed",
             }
+        event.setdefault("event_type", row.get("kind"))
         hits.append({
             "event_type": row.get("kind"),
             "timestamp": row.get("timestamp", ""),

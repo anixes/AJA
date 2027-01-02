@@ -134,6 +134,18 @@ def _redact_value(value: Any) -> Any:
     return value
 
 
+def _redact_note(note: MemoryNote) -> MemoryNote:
+    """Return a copy of MemoryNote with secrets redacted at read/export boundaries."""
+    return MemoryNote(
+        id=note.id,
+        content=redact_secrets(note.content),
+        tags=[str(_redact_value(t)) for t in note.tags],
+        created_at=note.created_at,
+        updated_at=note.updated_at,
+        metadata=_redact_value(note.metadata),
+    )
+
+
 class ObsidianVaultStore:
     """
     A production-grade Obsidian-compatible vault store for long-term memory.
@@ -196,12 +208,12 @@ class ObsidianVaultStore:
         """Return True if md_file is a lock file or lives under a dot/excluded dir inside the vault."""
         if md_file.name.endswith(".lock"):
             return True
-        from aja.memory.vault_indexer import DEFAULT_EXCLUDED_DIRS
+        from aja.memory.vault_indexer import _EXCLUDED_DIRS_LOWER
         try:
             rel_parts = md_file.resolve().relative_to(self._vault_path.resolve()).parts
         except (OSError, ValueError):
             rel_parts = md_file.parts
-        return any(part.startswith(".") or part in DEFAULT_EXCLUDED_DIRS for part in rel_parts)
+        return any(part.startswith(".") or part.lower() in _EXCLUDED_DIRS_LOWER for part in rel_parts)
 
     def _rebuild_index_cache(self) -> None:
         """Scan all markdown files in the vault to populate note ID-to-Path and stem-to-Path cache."""
@@ -312,6 +324,15 @@ class ObsidianVaultStore:
 
         if not target_dir.is_relative_to(vault_root):
             raise ValueError(f"Path escapes Obsidian vault root: {target_dir}")
+        from aja.memory.vault_indexer import _EXCLUDED_DIRS_LOWER
+        rel_target_parts = target_dir.relative_to(vault_root).parts
+        if any(
+            part.startswith(".") or part.lower() in _EXCLUDED_DIRS_LOWER
+            for part in rel_target_parts
+        ):
+            raise ValueError(
+                f"Cannot create note inside excluded/secret directory: {target_dir}"
+            )
 
         target_dir.mkdir(parents=True, exist_ok=True)
         return target_dir / f"{safe_id}.md"
@@ -519,9 +540,19 @@ class ObsidianVaultStore:
                 
         return target_path
     
+    def _read_memory_note_raw(self, note_id: str) -> Optional[MemoryNote]:
+        """Internal unredacted read used by update_memory_note to avoid mutating benign text."""
+        file_path = self._get_note_path(note_id)
+        if not file_path.exists():
+            return None
+        try:
+            return MemoryNote.from_file(file_path)
+        except (FileNotFoundError, ValueError):
+            return None
+
     def read_memory_note(self, note_id: str) -> Optional[MemoryNote]:
         """
-        Read a specific memory note by its ID.
+        Read a specific memory note by its ID with boundary secret redaction.
         
         Args:
             note_id: The unique identifier of the note to read.
@@ -529,15 +560,10 @@ class ObsidianVaultStore:
         Returns:
             MemoryNote object if found, None otherwise.
         """
-        file_path = self._get_note_path(note_id)
-        
-        if not file_path.exists():
+        raw_note = self._read_memory_note_raw(note_id)
+        if raw_note is None:
             return None
-        
-        try:
-            return MemoryNote.from_file(file_path)
-        except (FileNotFoundError, ValueError):
-            return None
+        return _redact_note(raw_note)
     
     def update_memory_note(
         self,
@@ -558,7 +584,7 @@ class ObsidianVaultStore:
         Returns:
             True if update succeeded, False if note not found.
         """
-        existing_note = self.read_memory_note(note_id)
+        existing_note = self._read_memory_note_raw(note_id)
         if existing_note is None:
             return False
         
@@ -881,7 +907,7 @@ class ObsidianVaultStore:
         # Sort by relevance score descending, then updated_at descending
         scored_results.sort(key=lambda x: (x[0], x[1]), reverse=True)
         
-        return [note for _, _, note in scored_results[:limit]]
+        return [_redact_note(note) for _, _, note in scored_results[:limit]]
     
     def list_all_notes(self, limit: int = 1000) -> List[MemoryNote]:
         """
@@ -910,7 +936,7 @@ class ObsidianVaultStore:
                 continue
         
         results.sort(key=lambda n: n.created_at, reverse=True)
-        return results[:limit]
+        return [_redact_note(n) for n in results[:limit]]
     
     def vault_health(self) -> Dict[str, Any]:
         """
@@ -955,7 +981,11 @@ class ObsidianVaultStore:
         base_dir = (self._vault_path / self._namespace) if self._namespace else self._vault_path
         for sub in ("episodes", "facts", "skills", "missions", "reflections"):
             cat_p = base_dir / sub
-            category_counts[sub] = len(list(cat_p.glob("*.md"))) if cat_p.exists() else 0
+            category_counts[sub] = (
+                len([f for f in cat_p.glob("*.md") if not self._is_excluded_path(f)])
+                if cat_p.exists()
+                else 0
+            )
         health_report["categories"] = category_counts
         
         for md_file in md_files:
@@ -976,15 +1006,25 @@ class ObsidianVaultStore:
             with contextlib.suppress(OSError):
                 health_report["total_size_bytes"] += md_file.stat().st_size
         
-        # Check for stale lock files (ignore hidden internal .locks directory)
-        lock_files = [
+        # Check for stale lock files (legacy *.md.lock outside dot dirs,
+        # plus aged internal .locks/*.lock files exceeding stale threshold).
+        legacy_lock_files = [
             f
             for f in self._vault_path.rglob("*.md.lock")
             if not any(part.startswith(".") for part in f.relative_to(self._vault_path).parts)
         ]
-        health_report["stale_lock_files"] = len(lock_files)
-        if lock_files:
-            health_report["issues"].append(f"Found {len(lock_files)} stale lock file(s)")
+        stale_internal_locks: List[Path] = []
+        locks_dir = self._vault_path / ".locks"
+        if locks_dir.is_dir():
+            stale_cutoff = datetime.now().timestamp() - 3600.0
+            for lf in locks_dir.glob("*.lock"):
+                with contextlib.suppress(OSError):
+                    if lf.stat().st_mtime < stale_cutoff:
+                        stale_internal_locks.append(lf)
+        total_stale = len(legacy_lock_files) + len(stale_internal_locks)
+        health_report["stale_lock_files"] = total_stale
+        if total_stale:
+            health_report["issues"].append(f"Found {total_stale} stale lock file(s)")
         
         # Determine overall status
         if health_report["corrupted_notes"] > 0 or health_report["stale_lock_files"] > 0:
@@ -1019,9 +1059,11 @@ class ObsidianVaultStore:
         lines = [f"Obsidian Vault Summary ({len(notes)} notes shown)", "=" * 40]
         
         for note in notes:
-            tags_str = ", ".join(note.tags) if note.tags else "no tags"
-            preview = note.content[:100].replace("\n", " ")
-            if len(note.content) > 100:
+            safe_tags = [str(_redact_value(t)) for t in note.tags]
+            tags_str = ", ".join(safe_tags) if safe_tags else "no tags"
+            safe_content = redact_secrets(note.content)
+            preview = safe_content[:100].replace("\n", " ")
+            if len(safe_content) > 100:
                 preview += "..."
             lines.append(f"\nID: {note.id}")
             lines.append(f"Tags: {tags_str}")

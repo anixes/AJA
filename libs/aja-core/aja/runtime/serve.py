@@ -323,6 +323,13 @@ async def serve(host_stop_event: Optional[asyncio.Event] = None) -> None:
                 r, (asyncio.CancelledError, KeyboardInterrupt)
             ):
                 logger.error("Serve component failed during shutdown: %r", r)
+        if shared_core is not None and callable(
+            getattr(shared_core, "flush_vector_indexing", None)
+        ):
+            try:
+                await asyncio.wait_for(shared_core.flush_vector_indexing(), timeout=5.0)
+            except Exception as exc:
+                logger.debug("flush_vector_indexing during serve shutdown failed: %s", exc)
         try:
             from aja.api.mcp_client import get_default_mcp_manager
 

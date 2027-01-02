@@ -198,3 +198,66 @@ async def test_serve_starts_and_stops_file_watcher_when_rules_configured(fake_co
     assert events["started"] is True
     assert events["stopped"] is True
     assert len(events["rules"]) == 1
+
+
+@pytest.mark.anyio
+async def test_serve_and_bridge_shutdown_flush_vector_indexing(fake_components, monkeypatch, tmp_path):
+    """Both serve() and bridge lifespan shutdown invoke core.flush_vector_indexing()."""
+    import aja.api.bridge as bridge_mod
+    import aja.automation.file_watcher as fw_mod
+    import aja.config as config_mod
+    import aja.core.conversation as conv_mod
+    import aja.llm as llm_mod
+    from aja.config_schema import FileWatcherRule as SchemaRule, FileWatcherSettings
+
+    flushed = {"serve": 0, "bridge": 0}
+
+    class FakeCore:
+        def __init__(self, key):
+            self._key = key
+
+        async def flush_vector_indexing(self):
+            flushed[self._key] += 1
+
+    # 1. Bridge lifespan shutdown
+    bridge_mod.app.state.core = FakeCore("bridge")
+    monkeypatch.setenv("AJA_BRIDGE_BACKGROUND_DISABLED", "1")
+    async with bridge_mod.lifespan(bridge_mod.app):
+        pass
+    assert flushed["bridge"] == 1
+    delattr(bridge_mod.app.state, "core")
+
+    # 2. serve() shutdown
+    class NoopWatcher:
+        def __init__(self, rules=None, core=None):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(fw_mod, "FileWatcherService", NoopWatcher)
+    monkeypatch.setattr(conv_mod, "ConversationCore", lambda **kw: FakeCore("serve"))
+    monkeypatch.setattr(
+        config_mod.CONFIG,
+        "file_watchers",
+        FileWatcherSettings(rules=[SchemaRule(path=str(tmp_path), patterns=["*.py"], goal="Check")]),
+    )
+    monkeypatch.setattr(llm_mod, "resolve_active_model_string", lambda *a, **kw: "copilot:gpt-4o")
+    monkeypatch.setattr(llm_mod, "get_gateway_for_model", lambda *a, **kw: (object(), "copilot:gpt-4o"))
+
+    stop_event = asyncio.Event()
+
+    async def stop_later():
+        await asyncio.sleep(0.05)
+        stop_event.set()
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await asyncio.wait_for(serve_mod.serve(stop_event), timeout=5.0)
+    finally:
+        stopper.cancel()
+
+    assert flushed["serve"] == 1

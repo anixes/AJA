@@ -1689,11 +1689,15 @@ class AJAMemory:
         self, path: str, content: str, metadata: Dict[str, Any], vector: List[float]
     ):
         table = self.db.open_table("aja_territory_knowledge")
+        norm_path = str(path).replace("\\", "/")
+        meta = dict(metadata or {})
+        if "rel_path" in meta and isinstance(meta["rel_path"], str):
+            meta["rel_path"] = meta["rel_path"].replace("\\", "/")
         row = {
             "id": uuid.uuid4().hex[:8],
-            "path": path,
+            "path": norm_path,
             "content": content,
-            "metadata_json": json.dumps(metadata),
+            "metadata_json": json.dumps(meta),
             "updated_at": utc_now(),
             "vector": vector,
         }
@@ -1708,9 +1712,17 @@ class AJAMemory:
     def clear_territory_knowledge(self, path_prefix: str = ""):
         table = self.db.open_table("aja_territory_knowledge")
         if path_prefix:
-            # Safely delete entries starting with the given path prefix
-            # Note: LanceDB 'delete' uses SQL-like filters
-            table.delete(f"path LIKE {sanitize_value(path_prefix + '%')}")
+            # Normalize both stored paths and prefix to POSIX '/' so mixed/legacy
+            # Windows separators match and SQL LIKE wildcards ('_', '%') stay literal.
+            norm_prefix = path_prefix.replace("\\", "/").strip("/")
+            if not norm_prefix:
+                return
+            prefix_val = sanitize_value(norm_prefix)
+            prefix_slash_val = sanitize_value(norm_prefix + "/")
+            table.delete(
+                f"replace(path, '\\', '/') = {prefix_val} "
+                f"OR starts_with(replace(path, '\\', '/'), {prefix_slash_val})"
+            )
         else:
             table.delete("true")
 

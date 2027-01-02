@@ -90,6 +90,7 @@ class TerritoryScanner:
 
     async def _scan_directory(self, root: Path):
         mem = get_aja_memory()
+        model_name = get_embedding_model() or "unknown"
         for path in root.rglob("*"):
             if any(part in self.EXCLUDE_DIRS for part in path.parts):
                 continue
@@ -100,21 +101,23 @@ class TerritoryScanner:
                     if not content.strip():
                         continue
 
+                    rel_posix = path.relative_to(PROJECT_ROOT).as_posix()
                     # For now, we chunk by lines or simple blocks
                     chunks = self._chunk_content(content)
                     for i, chunk in enumerate(chunks):
                         metadata = {
                             "filename": path.name,
-                            "rel_path": str(path.relative_to(PROJECT_ROOT)),
+                            "rel_path": rel_posix,
                             "chunk_index": i,
                             "extension": path.suffix,
+                            "embedding_model": model_name,
                         }
 
                         # Get real semantic embedding
                         vector = self._get_embedding(chunk)
 
                         mem.add_knowledge_chunk(
-                            path=str(path.relative_to(PROJECT_ROOT)),
+                            path=rel_posix,
                             content=chunk,
                             metadata=metadata,
                             vector=vector,
